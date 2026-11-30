@@ -5,8 +5,9 @@ Groups identify prerequisites. Tasks within a group are ordered. Use portable fi
 ## 1. Boot and recover the reference host
 
 - [ ] 1.1 Select a reference Pi and pin the NixOS inputs, boot firmware and image build. Record the board, memory, medium, build invocation and image digest. Verify a cold boot on the **physical Pi**.
-- [ ] 1.2 Package a minimal supervised OTP release as a restricted systemd service. Verify the release identity, OS account, automatic start and restart after killing its BEAM on a booted host.
+- [x] 1.2 Package a minimal supervised OTP release as a restricted systemd service. Verify the release identity, OS account, automatic start and restart after killing its BEAM on a booted host.
 - [ ] 1.3 Provision protected persistent directories and document an operator recovery route. On the **physical Pi**, stop the release, recover using that route and verify the agent account cannot read credentials or write policy.
+- [ ] 1.4 Package the portable release for Docker, LXC and a generic Linux VM. Boot each deployment, verify the non-root application and shutdown or restart, and document the commands and evidence per target.
 
 ## 2. Capability contracts and dispatch
 

@@ -6,6 +6,20 @@ Defines how a reference Raspberry Pi boots, preserves managed state and can be r
 
 ## ADDED Requirements
 
+### Requirement: Portable management runtime
+
+The ExOS core SHALL start independently of Pi hardware on supported Linux hosts, in Docker application containers, in LXC system containers and in Linux VMs. Hardware-specific boot configuration SHALL belong to the host profile. Running ExOS inside a guest SHALL scope its management authority to the resources granted there.
+
+#### Scenario: Foreground runtime in Docker
+
+- **WHEN** an operator starts the ExOS image as its non-root user without a host control socket, host device mounts or privileged mode
+- **THEN** the release starts its OTP supervision tree and terminates cleanly on container shutdown.
+
+#### Scenario: Linux system environments
+
+- **WHEN** a configured LXC system container or generic Linux VM boots with the ExOS service enabled and no Raspberry Pi devices
+- **THEN** its service manager starts the same application under the ExOS account and can restart it independently.
+
 ### Requirement: Reproducible reference host
 
 The reference Raspberry Pi SHALL cold boot from a documented, pinned NixOS configuration and automatically start the Elixir/OTP release as a restricted system service.

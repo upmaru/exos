@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  mix:
+    name: Mix (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: '27.3.4.18'
+          elixir-version: '1.18.4'
+      - run: mix format --check-formatted
+      - run: mix compile --warnings-as-errors
+        env:
+          MIX_ENV: test
+      - run: mix test --warnings-as-errors
+      - run: MIX_ENV=prod mix release
+
+  openspec:
+    name: OpenSpec
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: npx --yes --package=@fission-ai/openspec@1.14.0 openspec validate --all --strict
+
+  docker:
+    name: Docker (ARM64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build -t exos:ci .
+      - name: Verify startup, service identity and shutdown
+        shell: bash
+        run: |
+          docker run -d --name exos --read-only --tmpfs /tmp --cap-drop ALL --network none exos:ci
+          trap 'docker logs exos; docker rm -f exos >/dev/null' EXIT
+          timeout 45 bash -c 'until docker logs exos 2>&1 | grep -q "Starting ExOS "; do sleep 1; done'
+          test "$(docker exec exos id -u)" = 10001
+          test "$(docker exec exos cat /proc/1/comm)" = beam.smp
+          docker stop --timeout 15 exos
+          test "$(docker inspect --format '{{.State.ExitCode}}' exos)" = 0
+
+  nix:
+    name: NixOS profiles and service recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Enable KVM for the Nix build users
+        run: sudo chmod 666 /dev/kvm
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Evaluate Linux packages and host profiles
+        run: |
+          nix flake check --all-systems --no-build --no-update-lock-file
+          nix eval --raw --no-update-lock-file .#nixosConfigurations.pi4.config.system.build.sdImage.drvPath
+      - name: Boot NixOS and exercise the service
+        run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.service

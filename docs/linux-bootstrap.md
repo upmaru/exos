@@ -1,0 +1,66 @@
+# Linux bootstrap
+
+The core is a Mix application with a named OTP supervisor. It starts without a network listener, hardware probe or shell command. Deploy the same application in a foreground container or as a system service. Each environment determines its own devices, mounts and privileges. Raspberry Pi firmware belongs in the SD image profile.
+
+## Local development
+
+Use Elixir 1.18 or later in the 1.x series and a compatible OTP. Run these from the checkout.
+
+```sh
+mix format --check-formatted
+mix test
+mix run --no-halt
+```
+
+The last command logs the ExOS release version and stays in the foreground. To assemble the distributable runtime, run `MIX_ENV=prod mix release`. Build a release on the OS and architecture where it will run. The Nix outputs below package a Linux release with its own Erlang runtime.
+
+## Docker
+
+```sh
+docker build -t exos:bootstrap .
+docker run --rm --name exos --read-only --tmpfs /tmp --cap-drop ALL --network none exos:bootstrap
+```
+
+Expect `Starting ExOS 0.1.0-dev`. In another terminal, `docker exec exos id` shows the service user and `docker stop exos` requests a graceful shutdown. The bootstrap needs no host devices or Docker socket. A later stateful deployment can attach a writable volume at `/var/lib/exos` for UID 10001.
+
+## NixOS, LXC and virtual machines
+
+Use Nix with `nix-command` and `flakes` enabled. The flake exposes release, VM and LXC packages for `aarch64-linux` and `x86_64-linux`. From macOS, use a Linux builder for the desired architecture. The Pi SD image requires an ARM64 Linux builder or equivalent build support. Allow disk space for both unpacked closures and image assembly.
+
+- **Existing NixOS host.** Import `nixosModules.exos` from this flake, set `services.exos.enable = true;` in the host configuration and activate it through the host's usual deployment process. The service starts at multi-user boot, runs as `exos` and owns the private state directory `/var/lib/exos`.
+- **Generic Linux VM.** Run `nix build .#vm -o result-vm` on a Linux builder matching the guest architecture. On that Linux host run `result-vm/bin/run-*-vm` from a writable directory. The text console logs in an unprivileged observer with journal access. Use `journalctl -b -u exos` to see startup. The VM uses its own kernel and virtual disk.
+- **LXC system container.** The flake builds a root filesystem with systemd and separate metadata for import with Incus. The container uses the Linux kernel of its host. Run the following with the intended local Incus remote selected.
+
+```sh
+nix build .#lxc-rootfs -o result-lxc-build
+nix build .#lxc-metadata -o result-meta-build
+incus image import result-meta-build/tarball/*.tar.xz result-lxc-build/tarball/*.tar.xz --alias exos-bootstrap
+incus launch exos-bootstrap exos-dev
+incus exec exos-dev -- systemctl status exos
+incus exec exos-dev -- journalctl -b -u exos
+```
+
+## Raspberry Pi boot and recovery
+
+The initial image profile targets a Pi 4 Model B and microSD. Board RAM, card capacity and cold-boot evidence are recorded at hardware qualification. The flake lock pins the NixOS source that supplies the ARM64 SD image module, Pi boot firmware and U-Boot. Build and hash the image before writing it to dedicated test media.
+
+```sh
+nix build .#nixosConfigurations.pi4.config.system.build.sdImage -o result-pi
+sha256sum result-pi/sd-image/*.img.zst
+```
+
+Before the first boot, mount the card's Linux root partition on a trusted Linux system. Provision a root-owned, mode-0700 directory `/var/lib/exos-recovery` **on that partition**. Place a login password hash for the `operator` account in `operator.hash` inside it, owned by root with mode 0600. Generate the hash interactively with `mkpasswd -m yescrypt` and store it outside the repository and Nix store. Unmount the card, boot the Pi and sign in as `operator` using a local keyboard and display. Test this login before relying on it for recovery.
+
+For an operator with sudo on the Pi, inspect with `systemctl status exos` and `journalctl -b -u exos`. In a controlled test stop the service, confirm the independent console still works, then run `sudo systemctl start exos`. Check that `sudo -u exos test -r /var/lib/exos-recovery/operator.hash` returns nonzero. Keep the board, image digest, release version and cold-boot and recovery observations with the qualification record.
+
+## Bootstrap evidence
+
+| Target | Verified in this checkout |
+| --- | --- |
+| Local release | Mix tests and production release assembly on Apple silicon macOS |
+| Docker | ARM64 Linux, version logged, BEAM as PID 1 and UID 10001, read-only root, no network, clean exit on stop |
+| LXC | Built the pinned ARM64 Nix package and container image, imported it into local Incus and booted the instance. systemd enabled the service, the BEAM ran as UID 998 and the state directory was mode 0700. Killing the main process produced a new PID and one automatic restart |
+| Generic VM | Evaluated the ARM64 QEMU runner derivation. Building and booting the VM still require verification |
+| Raspberry Pi | Evaluated the pinned ARM64 SD image derivation. Image build, digest, physical boot and independent recovery still require verification |
+
+The [MVP checklist](../openspec/changes/establish-raspberry-pi-mvp/tasks.md) tracks the remaining implementation and hardware acceptance work.
