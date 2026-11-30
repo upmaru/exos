@@ -8,6 +8,8 @@ Search and execution have different consistency needs. An index can be rebuilt f
 
 ## Ownership and boundaries
 
+The table describes the Pi foundation. On a Mac, launchd supervises the host service and a per-user helper opens approved apps in the selected graphical session. A Linux VM has its own process, filesystem and privilege boundaries. The shared dispatcher binds each targeted operation and its audit event to the authorized environment. See the [macOS and Linux environment design](../openspec/changes/support-macos-and-linux-environments/design.md).
+
 | Owner | State or responsibility | Restart behavior |
 | --- | --- | --- |
 | NixOS and Nix | Boot configuration, management release, pinned package inputs and activated package generations | Boot the declared system and recover the active generation |

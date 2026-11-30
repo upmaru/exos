@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-Only the first milestone has proposed normative requirements. The later phases identify candidate changes and their prerequisites. Each row can be demonstrated and reviewed independently once its prerequisites land.
+The Pi foundation and the subsequent macOS and Linux execution milestone have proposed normative requirements. The remaining phases identify candidate changes and their prerequisites.
 
 | Phase | Increment | Exit evidence |
 | --- | --- | --- |
@@ -10,6 +10,7 @@ Only the first milestone has proposed normative requirements. The later phases i
 | 1d · Executables | Add scoped process inspection and constrained invocation | Observe exit status, separate bounded streams, termination and timeout cleanup |
 | 1e · Software | Add a pinned agent profile and generation changes, then register a Git adapter | Repeatable install plan, rollback and authorized clone through structured arguments |
 | 1f · Hardware acceptance | Integrate the preceding slices with an external coding agent | On the reference Pi, install Git and clone over MCP, reboot and recover from a management-plane failure. Record the qualification evidence in the [task checklist](../openspec/changes/establish-raspberry-pi-mvp/tasks.md) |
+| 1g · Mac and Linux environments | Add explicit target selection, macOS app launch and execution in a preprovisioned Linux guest | On one Apple silicon Mac, use the same MCP endpoint to open a real Mac GUI app and run a Linux executable in the guest. From a Pi, verify local Linux and remote Mac placement. See the [hardware checks](../openspec/changes/support-macos-and-linux-environments/tasks.md) |
 | 2 · Host operations | Extend package scopes and Git adapters. Add persistent external service definitions, restart policies, desired-state reconciliation, device/sensor inspection, GPIO and bounded log access | Demonstrate service convergence after reboot, device-specific authorization and host/user package separation |
 | 3 · Network and storage | Add network mutation after independent recovery is qualified. Add destructive storage operations after target identity and approval are available | Stage a route change with a timed revert unless independently confirmed. Demonstrate an expired confirmation restores connectivity. Show an unapproved destructive storage plan leaves the disk intact |
 | 4 · Remote console | Add SSH-compatible management with OTP SSH and the shared capability dispatcher | Console and MCP enforce the same permissions. Exercise break-glass recovery with the BEAM down. Grant unrestricted IEx only as explicit administrative access |
