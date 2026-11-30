@@ -9,6 +9,10 @@
     in {
       nixosModules.exos = import ./nix/modules/exos.nix;
 
+      checks.x86_64-linux.service = import ./nix/tests/service.nix {
+        pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      };
+
       packages = nixpkgs.lib.genAttrs linuxSystems (system:
         let
           host = profile: (nixpkgs.lib.nixosSystem {
