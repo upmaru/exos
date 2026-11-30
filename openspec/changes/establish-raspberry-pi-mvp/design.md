@@ -1,0 +1,44 @@
+# Raspberry Pi MVP design
+
+## Context
+
+This is a greenfield repository. The [proposal](proposal.md) defines the first deliverable and the [architecture](../../../docs/architecture.md) assigns ownership of durable and runtime state. A cheap mistake to make on a small host is to let a single network-facing process own credentials, command execution and recovery. These interfaces must be testable independently.
+
+## Goals / Non-Goals
+
+A client should be able to discover a permitted operation, inspect its contract and invoke it using the same identity and policy as a local caller. A privileged effect should be attributable even if the release crashes during execution. First qualification covers a single reference Pi, an operator-provisioned agent profile and workspace, and an explicitly enabled Git adapter. System-wide package upgrades, general shell access, arbitrary code workloads and multi-host orchestration are later work.
+
+## Decisions
+
+1. **Place the release under NixOS and systemd.** Pin inputs for the image and release, provision the management service with its own account, and keep protected state on persistent storage. OTP supervises the registry, dispatcher and workers. The host supervises the BEAM and contains external child processes. The alternative of making the BEAM responsible for boot and recovery would couple host repair to a successful release start.
+2. **Use one execution boundary.** Each Elixir behaviour implementation supplies a descriptor and a structured invocation. Treat registry IDs as stable API names. Keep implementation bindings private. Authorize discovery and invocation independently, authorize each concrete resource, and have privileged helpers constrain their own operating scope. A per-transport executor would make policy drift possible.
+3. **Use Dex through a transport adapter.** Choose the Dex integration against an external client's two-tool transcript. Search returns enough documentation and JSON Schema to construct a valid call. For example, `execute` can take `{"operation":"package.install","arguments":{"name":"git"}}` when the principal has a single bound profile and policy permits the action. Return a structured result such as the active generation and package identity. A subsequent search for cloning yields `git.clone` with its source and workspace destination schema. A stale search hit always passes through live authorization and dispatch.
+4. **Pin executable identity and constrain what it can do.** For the MVP expose operator-defined argument schemas and a controlled environment, working directory and binary path. Keep interpreters, general-purpose command launchers and unrestricted Git arguments outside the default policy. The Git adapter constructs its own argument vector, enforces allowed sources/destinations and controls configuration and external helpers. Isolate workload execution before admitting arbitrary agent code.
+5. **Activate software per profile.** Resolve a plan against the active generation and pinned sources. Serialize activation per profile, reject stale plans, and reconcile the active generation before publishing its adapter view. Scope rollback to profile membership and adapter availability. A clone already written to a workspace is a separate effect. Preserve prior generations over the qualification window.
+6. **Journal decisions and reconcile interrupted effects.** Write an authorized mutation intent before dispatch, correlate the terminal outcome with that intent and protect records against agent writes. After restart, compare active generations or other observable effects with the intent. If completion cannot be established, surface an indeterminate outcome for operator review. Blind replay risks duplicating effects. Return stable error categories for denied, invalid, approval-required, unavailable, limit and indeterminate outcomes without leaking internal bindings.
+7. **Build a native filesystem backend with resource-aware authorization.** Treat the workspace root as an operator-owned boundary. Perform authorization against the actual object used for the operation, including both endpoints of a move or copy. Use descriptor-relative operations or an equivalent race-safe facility when the standard file APIs alone cannot preserve that boundary. Apply byte, entry and time budgets during traversal and transfer.
+
+## Risks / Trade-offs
+
+| Risk | Mitigation and evidence |
+| --- | --- |
+| SD-card space, writes or memory pressure during builds and indexing | Prefer available substitutes, bound search/output and retention, record image size, free space and peak memory for the install/clone run |
+| Partial Nix activation or durable audit failure | Preserve prior generation, fail closed before new effects, exercise a crash across activation and recover without replay |
+| Secret disclosure through package, process or filesystem results | Limit resource scopes, environment inheritance and output, redact configured secrets and exclude protected host paths |
+| Service restart hides a persistent fault | Qualify normal automatic recovery and deliberate operator repair while the service cannot start |
+| A native library crashes the VM | Isolate complex integrations and demonstrate helper failure containment before using a privileged helper |
+
+## Deployment and recovery
+
+Start with disposable media on the reference board. Record the board, boot path, image inputs and a known-good host generation. Provision credentials outside the image, establish a local recovery login or serial route, and verify it before enabling remote mutations. Update the host release as a NixOS generation. Keep agent profiles and durable state distinct from that host generation. Rehearse operator repair and boot of a known-good configuration, and check policy, audit history, workspace and agent generation after recovery.
+
+## Open questions
+
+| Decision point | Alternatives and selection evidence |
+| --- | --- |
+| Reference hardware | Pi model, RAM, storage medium and serial versus local console affect image and recovery testing. Record one supported configuration after a cold boot and independent login |
+| Dex integration and index | Evaluate the available Dex API and packaging against the two-tool contract. In-memory search simplifies startup for a small catalog. SQLite FTS5 can improve ranking and indexing at the cost of a rebuildable on-disk index. Compare latency, memory and permission filtering on the Pi |
+| Authentication and approval transport | Operator-provisioned credentials keep bring-up small. A delegated identity provider enables revocation and multiple clients. Select a method compatible with the external MCP client, protected transport, rotation and independent approval by an authorized actor |
+| Durable state backend | A transactional local store can couple approvals, intents and audit state. A protected journal can simplify writes but needs replay and compaction. Select after restart, full-disk and corruption tests |
+| Nix API and generation implementation | A pinned Nix executable with argv and machine-readable output isolates failures. A library helper can expose richer typed results with tighter version coupling. Prove generation selection, interruption handling and rollback before binding to either interface |
+| Packaging and resource budgets | Choose concrete OS, OTP, MCP protocol, Dex and Nix revisions plus byte, time and concurrency ceilings during their slices. Publish the tested combination and measured Pi resource use. Budgets must be enforceable and visible to the caller |
