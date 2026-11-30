@@ -7,6 +7,7 @@ An agent needs a small, discoverable interface to operate a Linux host without s
 ## What Changes
 
 - Boot a pinned NixOS configuration on a documented Pi and run a supervised Elixir/OTP release with an independent recovery path.
+- Package the hardware-independent runtime for Docker, LXC system containers and a generic Linux VM. Verify service startup in each environment.
 - Define the shared capability registry, execution policy and audit contract. Expose authorized capabilities through the two Dex tools over authenticated MCP.
 - Deliver workspace files, host inspection, constrained process execution and basic Nix package generations in an agent profile.
 - Qualify an external coding agent installing Git and cloning an approved repository, then verify reboot and recovery on the same host.

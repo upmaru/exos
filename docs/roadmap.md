@@ -5,6 +5,7 @@ The Pi foundation and the subsequent macOS and Linux execution milestone have pr
 | Phase | Increment | Exit evidence |
 | --- | --- | --- |
 | 1a · Host | Select the reference Pi, pin and boot NixOS, deploy a supervised OTP release and establish independent recovery | Cold boot and recovery transcript with the release stopped |
+| 1a · Deployment | Package the core for Docker, LXC and generic Linux VMs | An unprivileged Docker run and booted system-container and VM service checks. The [bootstrap guide](linux-bootstrap.md) records evidence per target |
 | 1b · Contracts | Add the registry and policy dispatcher, then authenticated MCP discovery and execution | A fixture capability succeeds for one identity, is hidden and denied for another, and produces a redacted audit record |
 | 1c · Host reads and workspace | Add Linux/BEAM inspection, then bounded filesystem operations | Native measurements and authorized workspace round-trips, including link escape and size-limit tests |
 | 1d · Executables | Add scoped process inspection and constrained invocation | Observe exit status, separate bounded streams, termination and timeout cleanup |

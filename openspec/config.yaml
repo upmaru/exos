@@ -2,6 +2,9 @@ schema: spec-driven
 context: |
   ExOS is a standalone open-source, MCP-native operating environment for both
   macOS applications and Linux workloads. Bind execution to an authorized target.
+  Keep the OTP core independent of board, bootloader and deployment topology.
+  The Linux runtime targets bare metal, Docker, LXC system containers and VMs.
+  Expose only the capabilities available and authorized within that environment.
   Plan the first release for a physical Raspberry Pi running NixOS. A particular
   LLM, local inference runtime or orchestration service must never be required.
   Use MCP over Streamable HTTP and Dex search/execute for on-demand discovery.

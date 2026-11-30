@@ -30,6 +30,8 @@ A client should be able to discover a permitted operation, inspect its contract 
 
 ## Deployment and recovery
 
+Docker runs the release in the foreground under a non-root account. NixOS hosts, LXC system containers and generic QEMU VMs share a service module. Only the SD image imports the Pi boot configuration. Each deployment operates on its own granted resources. Provisioning or managing other workloads is a later capability.
+
 Start with disposable media on the reference board. Record the board, boot path, image inputs and a known-good host generation. Provision credentials outside the image, establish a local recovery login or serial route, and verify it before enabling remote mutations. Update the host release as a NixOS generation. Keep agent profiles and durable state distinct from that host generation. Rehearse operator repair and boot of a known-good configuration, and check policy, audit history, workspace and agent generation after recovery.
 
 ## Open questions

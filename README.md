@@ -2,7 +2,9 @@
 
 ExOS is a proposed open-source operating environment for running Mac apps and Linux workloads through MCP. An agent uses two tools, `search` and `execute`, to discover permitted operations and run them in the selected environment. The first milestone boots NixOS on a Raspberry Pi. The next qualifies a native Mac app and a Linux VM side by side on one Apple silicon Mac.
 
-This repository currently contains the project design and an open MVP proposal. The operating environment and Pi image are planned deliverables.
+The first implementation is a hardware-independent Elixir/OTP release. Run it locally with `mix test` or `mix run --no-halt`. For Linux, use the Docker image or the shared NixOS service module in a Pi image, LXC system container or QEMU VM. The bootstrap starts the supervision tree and logs the release version. MCP and the management capabilities are subsequent milestones.
+
+See the [Linux bootstrap guide](docs/linux-bootstrap.md) for build, launch and recovery commands.
 
 - [Project vision](docs/vision.md) describes the operator experience and the project's scope.
 - [Architecture](docs/architecture.md) describes ownership of system state, capability domains and trust boundaries.

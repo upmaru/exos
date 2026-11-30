@@ -1,0 +1,31 @@
+{
+  description = "ExOS management runtime and Linux host profiles";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+
+  outputs = { self, nixpkgs }:
+    let
+      linuxSystems = [ "aarch64-linux" "x86_64-linux" ];
+    in {
+      nixosModules.exos = import ./nix/modules/exos.nix;
+
+      packages = nixpkgs.lib.genAttrs linuxSystems (system:
+        let
+          host = profile: (nixpkgs.lib.nixosSystem {
+            inherit system;
+            modules = [ profile ];
+          }).config.system.build;
+          lxc = host ./nix/hosts/lxc.nix;
+        in {
+          default = nixpkgs.legacyPackages.${system}.callPackage ./nix/package.nix {};
+          vm = (host ./nix/hosts/vm.nix).vm;
+          lxc-rootfs = lxc.tarball;
+          lxc-metadata = lxc.metadata;
+        });
+
+      nixosConfigurations.pi4 = nixpkgs.lib.nixosSystem {
+        system = "aarch64-linux";
+        modules = [ ./nix/hosts/pi4.nix ];
+      };
+    };
+}
