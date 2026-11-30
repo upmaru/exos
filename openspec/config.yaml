@@ -9,6 +9,8 @@ context: |
   Elixir/OTP owns live orchestration. Nix owns pinned software and declarative
   generations where supported. The selected OS supplies devices and system state.
   Use full macOS for Mac apps and Linux hosts or guests for Linux workloads.
+  ExOS SHALL be shell-independent, but is not required to be shell-free.
+  Core management capabilities SHALL operate without constructing or interpreting shell commands.
   Keep systemd, Bash and Linux utilities where the base system needs them.
   Core operations accept structured arguments and return structured results.
   Prefer Elixir/Erlang APIs. Contain risky native integrations behind Ports or

@@ -33,3 +33,17 @@ All invocation paths SHALL apply the same descriptor validation, policy, impleme
 
 - **WHEN** an authorized principal supplies a field of the wrong type
 - **THEN** the call returns a structured validation error and no handler runs.
+
+### Requirement: Shell-independent core management
+
+ExOS SHALL be shell-independent, but is not required to be shell-free. Core management capabilities SHALL operate without constructing or interpreting shell commands.
+
+#### Scenario: Management service has no shell access
+
+- **WHEN** an authorized agent inspects the host and writes a workspace file while the management service and its capability handlers cannot invoke a shell
+- **THEN** both operations succeed through their structured interfaces and the file contains the supplied bytes.
+
+#### Scenario: Direct executable invocation preserves literal arguments
+
+- **WHEN** a core capability invokes an approved argument-reporting executable with the schema-valid values `two words` and `*.txt` in a directory containing a matching file
+- **THEN** the executable receives exactly those two literal arguments and the handler starts it directly without a shell.
