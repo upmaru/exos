@@ -69,6 +69,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Enable KVM for the Nix build users
         run: sudo chmod 666 /dev/kvm
+      - name: Allow user namespaces for systemd-repart
+        # Ubuntu 24.04 blocks unprivileged user namespaces with AppArmor; the NixOS
+        # image builder runs systemd-repart under unshare inside the Nix sandbox.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: Evaluate Linux packages and host profiles
         run: |
@@ -85,6 +89,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Allow user namespaces for systemd-repart
+        # Ubuntu 24.04 blocks unprivileged user namespaces with AppArmor; the NixOS
+        # image builder runs systemd-repart under unshare inside the Nix sandbox.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: Build the ARM64 disk image without a VM
         run: |
