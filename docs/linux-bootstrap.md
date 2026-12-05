@@ -40,6 +40,24 @@ incus exec exos-dev -- systemctl status exos
 incus exec exos-dev -- journalctl -b -u exos
 ```
 
+## Apple Virtualization.framework guests
+
+`nixosModules.vz-guest` turns a NixOS configuration into a guest for Virtualization.framework, or any EFI hypervisor with the same virtio devices. Macus imports it for its Incus appliance. The profile:
+
+- boots a unified kernel image through systemd-boot from the EFI system partition, so nothing updates the boot loader in place;
+- sends kernel and service output to the virtio console `hvc0`, which VZ attaches as the serial port;
+- names the NAT interface `eth0` and configures it by DHCPv4 with systemd-networkd;
+- loads the virtio vsock transport;
+- has no SSH and no login. Recover a broken guest by replacing its root disk from the host;
+- builds a GPT disk image with systemd-repart, without a VM. The root partition grows to fill the disk at boot.
+
+```sh
+nix build .#packages.aarch64-linux.vz-image -o result-vz
+ls result-vz/   # exos-vz_<version>.raw
+```
+
+Attach the raw file as a VZ block device with an EFI boot loader and a virtio console. `nix build .#checks.x86_64-linux.vz-image` boots the same profile under QEMU with UEFI and checks the boot loader, root growth, DHCPv4 on `eth0`, the exOS service and the absence of SSH. Under QEMU the test sends console output to `ttyS0` through `exos.vzGuest.console`, because the test driver owns `hvc0`.
+
 ## Raspberry Pi boot and recovery
 
 The initial image profile targets a Pi 4 Model B and microSD. Board RAM, card capacity and cold-boot evidence are recorded at hardware qualification. The flake lock pins the NixOS source that supplies the ARM64 SD image module, Pi boot firmware and U-Boot. Build and hash the image before writing it to dedicated test media.
@@ -61,6 +79,7 @@ For an operator with sudo on the Pi, inspect with `systemctl status exos` and `j
 | Docker | ARM64 Linux, version logged, BEAM as PID 1 and UID 10001, read-only root, no network, clean exit on stop |
 | LXC | Built the pinned ARM64 Nix package and container image, imported it into local Incus and booted the instance. systemd enabled the service, the BEAM ran as UID 998 and the state directory was mode 0700. Killing the main process produced a new PID and one automatic restart |
 | Generic VM | Evaluated the ARM64 QEMU runner derivation. Building and booting the VM still require verification |
+| VZ guest image | Built the x86-64 image and booted it under QEMU UEFI in the NixOS test: UKI boot, root growth, DHCPv4, exOS service, no SSH. Evaluated the ARM64 image. Booting on Virtualization.framework still requires verification on Apple silicon |
 | Raspberry Pi | Evaluated the pinned ARM64 SD image derivation. Image build, digest, physical boot and independent recovery still require verification |
 
 The [MVP checklist](../openspec/changes/establish-raspberry-pi-mvp/tasks.md) tracks the remaining implementation and hardware acceptance work.

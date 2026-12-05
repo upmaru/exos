@@ -8,9 +8,15 @@
       linuxSystems = [ "aarch64-linux" "x86_64-linux" ];
     in {
       nixosModules.exos = import ./nix/modules/exos.nix;
+      nixosModules.vz-guest = import ./nix/modules/vz-guest.nix;
 
-      checks.x86_64-linux.service = import ./nix/tests/service.nix {
-        pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      checks.x86_64-linux = {
+        service = import ./nix/tests/service.nix {
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+        };
+        vz-image = import ./nix/tests/vz-image.nix {
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+        };
       };
 
       packages = nixpkgs.lib.genAttrs linuxSystems (system:
@@ -23,6 +29,7 @@
         in {
           default = nixpkgs.legacyPackages.${system}.callPackage ./nix/package.nix {};
           vm = (host ./nix/hosts/vm.nix).vm;
+          vz-image = (host ./nix/hosts/vz.nix).image;
           lxc-rootfs = lxc.tarball;
           lxc-metadata = lxc.metadata;
         });
