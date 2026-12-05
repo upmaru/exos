@@ -32,8 +32,11 @@ in
     boot.loader.grub.enable = false;
 
     # Virtualization.framework exposes its serial port as a virtio console.
-    # The last console= is /dev/console, so boot and service output reach hvc0.
+    # The last console= is /dev/console, so kernel and boot output reach hvc0.
     boot.kernelParams = [ "console=tty0" "console=${config.exos.vzGuest.console}" ];
+    # Services log to the journal, which console= does not reach; forward it,
+    # so a host reading the serial port sees service output and errors too.
+    services.journald.console = "/dev/${config.exos.vzGuest.console}";
     boot.initrd.availableKernelModules = [
       "virtio_pci"
       "virtio_mmio"

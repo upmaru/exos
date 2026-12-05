@@ -62,6 +62,8 @@ pkgs.testers.runNixOSTest {
     with subtest("Starts the ExOS runtime"):
       machine.wait_for_unit("exos.service")
       machine.wait_until_succeeds("journalctl -b -u exos | grep 'Starting ExOS '")
+      # The journal is forwarded to the selected console, which the host reads.
+      machine.wait_for_console_text("Starting ExOS ")
 
     with subtest("Offers no remote login and loads the vsock transport"):
       machine.fail("systemctl cat sshd.service")
