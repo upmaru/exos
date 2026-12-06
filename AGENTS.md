@@ -1,0 +1,3 @@
+# Project instructions
+
+Open agent-authored pull requests as drafts while preparing the change. When the change is ready for hosted review, mark the PR ready yourself before starting the Greptile review loop. Respect a user request to keep a specific PR in draft. If Greptile does not start automatically, comment `@greptileai review`. Address actionable feedback, reply to and resolve review threads, and request another hosted review after fixes if Greptile is idle. Verify Greptile 5/5 on the current head, green CI, and zero unresolved threads before an authorized merge. Leave design proposals for the user to merge.
