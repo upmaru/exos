@@ -44,6 +44,16 @@ Policy SHALL grant principals, targets, operations, projects, image identities, 
 - **WHEN** a grant lists no `security.nesting` key and a request sets it
 - **THEN** ExOS refuses the request before provider submission
 
+#### Scenario: Restricted input admitted through the shared handler
+
+- **WHEN** a governed provider invokes the handler’s restricted-input check
+- **THEN** only the settings explicitly granted in the admitted plan and covered by its verified approval may pass
+
+#### Scenario: Host-path disk excluded by policy
+
+- **WHEN** a create attaches a disk sourced from a host path outside the grant, directly or through a profile
+- **THEN** ExOS denies the prepared plan and sends no native write
+
 #### Scenario: Restricted setting without approval
 
 - **WHEN** a grant lists `security.privileged` and a request sets it without a valid approval
@@ -89,11 +99,11 @@ ExOS SHALL record with each governed decision the identity of the policy that go
 
 ### Requirement: Bounded use of disconnected policy
 
-An enrolled host SHALL enforce the authenticated expiry of its last verified policy, including after restart. It SHALL persist a time high-water mark with that policy and treat the policy as unusable when the clock moves behind it. A host that loses its protected policy storage SHALL hold no policy or enrollment until it re-enrolls with a new enrollment generation.
+An enrolled host SHALL enforce the authenticated expiry of its last verified policy, including after restart. It SHALL persist a time high-water mark with that policy and treat the policy as unusable when the clock moves behind it. After restart, disconnected use SHALL require continuity evidence outside the restorable disk for the current generation and policy revision. Hosts without this evidence SHALL refresh online before admitting governed work. A host that loses its protected policy storage SHALL hold no policy or enrollment until it re-enrolls with a new enrollment generation.
 
 #### Scenario: Host restarts while disconnected
 
-- **WHEN** a host restarts while disconnected from its central authority and its last verified policy remains valid
+- **WHEN** a host restarts while disconnected from its central authority and its last verified policy remains valid and the host verifies its revision and generation against an independent rollback-resistant record
 - **THEN** reachable, otherwise authorized calls can use that policy until expiry
 
 #### Scenario: Policy expires during disconnection

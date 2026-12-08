@@ -41,7 +41,7 @@ Trusted deployment configuration selects the mode. Changing the mode discards th
 
 **Activation and in-flight work.** Activation is atomic. An admission records the policy identity it was decided under. A new policy applies to admissions whose final check starts after activation commits. An admission that already passed its final check completes under the earlier identity and its audit says so.
 
-**Expiry and clocks.** An `enrolled` host persists the last verified revision, digest, expiry and a time high-water mark in protected storage. Time that moves behind the high-water mark makes the policy unusable until the host refreshes it. Losing protected storage leaves the host without policy or enrollment, and it must re-enroll with a new enrollment generation. This prevents a restored disk from accepting an older revision.
+**Expiry and clocks.** An `enrolled` host persists the last verified revision, digest, expiry and a time high-water mark in protected storage. Time that moves behind the high-water mark makes the policy unusable until the host refreshes it. Losing protected storage leaves the host without policy or enrollment, and it must re-enroll with a new enrollment generation. A disk snapshot can roll back the policy and its high-water mark together. To admit writes after a disconnected restart, the host must verify policy continuity against a rollback-resistant revision and generation outside the restorable disk. Deployments without this facility must confirm the current revision and generation online before serving governed work after restart.
 
 **Missing policy.** Without a valid policy, governed operations are hidden from discovery and both governed reads and writes are refused. ExOS core capabilities that do not depend on a governed provider continue to work.
 
@@ -51,7 +51,7 @@ Provisioning selects a trusted provider package already installed on the executi
 
 Macus selects and pins the guest Mix release in its appliance image. Opsmaru does the same for its cloud host image. Both can include the same optional OTP application, `:exos_incus`, with its verified cassette. The provider implements the ExOS prepare/submit interface and depends on `:opsmaru_incus` for the Incus client, shared schemas and native operation handling. ExOS core builds and boots without either package. Provisioning binds the installed provider to local Incus with a host-specific scoped credential. In standalone mode the local operator selects the composition.
 
-The first governed operation uses the shared `incus_instance_create` contract. Expose preparation and prepared-plan submission in `:opsmaru_incus` so the provider can pause for admission and existing direct callers can use the same implementation.
+For restricted inputs the adapter satisfies the shared handler’s `allow_restricted?` hook only for settings covered by the host’s admitted plan and validated approval. A gateway scope alone cannot satisfy that hook. The first governed operation uses the shared `incus_instance_create` contract. Expose preparation and prepared-plan submission in `:opsmaru_incus` so the provider can pause for admission and existing direct callers can use the same implementation.
 
 The adapter runs in the ExOS process, which the architecture keeps unprivileged. Its Incus credential is a restricted client certificate limited to the governed projects. It never uses an unrestricted certificate or the local admin socket, because either is equivalent to root on the host. Each governed project is an Incus restricted project, so Incus enforces hard limits and rejects privileged settings even if ExOS admits them by mistake. A provider whose credential or project is not restricted does not register.
 
@@ -96,19 +96,23 @@ Agents connect to their gateway rather than to each ExOS host. The gateway alrea
 | `POST /executions/{id}/approvals` | Relay the authenticated human’s signed decision for the pending step and plan digest. The host records the decision against the existing execution. |
 | `GET /executions/{id}/events?after={sequence}` | Return committed events in sequence order after the exclusive cursor. A reachable host can also stream them as server-sent events. |
 
-Route paths are unversioned. The gateway chooses a supported operation version from discovery and signs it into the submission. ExOS rejects an unsupported version before admission. HTTP 202 acknowledges host receipt. The existing governed stage `accepted` requires Incus to have returned a native operation ID. The gateway maps host outcomes to the agent-facing Dex examples below.
+Route paths are unversioned. The bootstrap response from `GET /capabilities` advertises `execution_api_versions` for the execution, approval, status and event envelopes, separately from the per-operation contract versions. A gateway selects a common API version for subsequent private requests and binds it in the assertion. It also signs the selected operation version on submission. An incompatible peer or unknown envelope version gets a protocol error before an execution is created. HTTP 202 acknowledges host receipt. The existing governed stage `accepted` requires Incus to have returned a native operation ID. The gateway maps host outcomes to the agent-facing Dex examples below.
 
-The host assigns one execution ID per authenticated dispatch. The durable record binds the original request digest and caller to this ID. A matching redelivery returns that execution even if its step is already complete. The step’s admission transaction still owns approval consumption and the mutation intent. Closing the HTTP connection does not cancel the execution.
+The host assigns one execution ID per authenticated dispatch. The durable record binds the original request digest and caller to this ID. A matching redelivery returns that execution even if its step is already complete. The step’s admission transaction still owns approval consumption and the mutation intent. Closing the HTTP connection does not cancel the execution. The first submission fixes an admission deadline. Fresh assertion expiry authenticates a redelivery but cannot extend that deadline. At the admission transaction the host checks the deadline again. If it has elapsed, an unadmitted step closes as `not_submitted`. Once admitted, work is observed or reconciled independently of that deadline.
 
 ExOS records committed state transitions with a monotonically increasing sequence per execution. Status, event replay and live subscriptions check current access to the caller’s execution on the bound target and generation. The gateway resumes after its last processed sequence and deduplicates by execution ID and sequence. If the cursor has aged out, it reads the authoritative status and resumes from the sequence in that snapshot. Macus and Opsmaru can relay these events on an authorized Phoenix Channel for UI clients or as MCP progress notifications for an active agent request. An outbound-only host can carry the same messages over the Opsmaru connector.
+
+The submitter needs a current policy grant to read their own execution. An assigned approver can read the pending preview, digest and expiry for their decision. Reading other callers’ full histories requires an explicit operator grant scoped to the target. Apply the same visibility rules to MCP lookup, replay and live delivery. An execution ID alone grants no access.
 
 **Follow-on for multiple steps.** ExOS owns bounded, ordered work on one host. Validate the complete list and supported contract versions before starting. Check current policy and required approvals at each step, with a stable receipt per step. Stop on denial, failure or an indeterminate outcome. Preserve completed effects and report which later steps never started. Redelivery returns the existing execution. Qualify this in a separate change by disconnecting the gateway after the first of two creates and recovering both outcomes with exactly two native submissions. Cross-host placement, migration and failover stay with the central authority.
 
 ### 4. Select the target with an input field
 
-The Dex `execute` tool accepts only `cassette`, `operation_id` and `input`, and rejects extra properties. The agent therefore names the target inside `input`. Following Opsmaru's compute proposal, the shared schema gains an optional `target_id`. A central gateway requires it for writes. A gateway with one local target accepts an omitted or matching value and refuses a different one. The gateway moves `target_id` into the signed forwarding assertion, ExOS binds it as the execution target and the provider never receives it. The `support-macos-and-linux-environments` change selects targets with an `environment` argument. The two should converge on one reserved selector name before either is implemented.
+The Dex `execute` tool accepts only `cassette`, `operation_id` and `input`, and rejects extra properties. The agent therefore names the target inside `input`. Following Opsmaru's compute proposal, the shared schema gains an optional `target_id`. A central gateway requires it for writes. A gateway with one local target accepts an omitted or matching value and refuses a different one. The gateway moves `target_id` into the signed forwarding assertion, ExOS binds it as the execution target and the provider never receives it. The `support-macos-and-linux-environments` change selects targets with an `environment` argument. At this gateway boundary the public selector is `target_id`. Any adapter for the environment contract maps its selected environment to the same trusted dispatcher target and rejects conflicting selectors.
 
-Governance metadata is an optional, additive `governance` object in the shared result and error schemas. Ungoverned callers never see it. Existing fields keep their meaning.
+Governance metadata is an optional, additive `governance` object in the shared result and error schemas. Ungoverned callers never see it. Existing native result fields keep their meaning. Every response about a recorded execution carries its `execution_id`. A request rejected before recording has no execution ID. For a bounded wait ending before a native outcome exists, the negotiated governed response schema accepts a `result` with governance metadata alone. The read-only `execution_status` operation in the gateway’s own cassette takes `target_id` and `execution_id` through ordinary Dex execute and reads the host snapshot under the caller's current authority.
+
+For a governed write the caller supplies an opaque `idempotency_key` inside Dex `input`. Before forwarding, the gateway atomically binds (gateway, authenticated principal, target, key) to a stable dispatch ID, original generation, deadline and digest of the canonical request (operation, contract version and arguments). A matching repeat recovers the same execution. Different content conflicts and a replaced host cannot inherit the submission. This binding is gateway routing state. ExOS owns the execution history. Strip the routing key and selector before passing arguments to the provider. Standalone MCP performs the same mapping locally.
 
 Request through Opsmaru `/mcp`:
 
@@ -118,6 +122,7 @@ Request through Opsmaru `/mcp`:
   "operation_id": "incus_instance_create",
   "input": {
     "target_id": "tgt_7c1f9e",
+    "idempotency_key": "build-request-42",
     "project": "agents",
     "name": "build-42",
     "image": { "remote": "images", "alias": "debian/12" },
@@ -145,6 +150,17 @@ For that call, the private `POST /executions` body on the selected host is:
 
 The signed assertion binds the target, selected contract version, body digest and dispatch ID. After recording the request, ExOS returns HTTP 202 with `Location: /executions/ex_42` and `{"execution_id":"ex_42"}`. The gateway uses that resource to recover the execution and render the following MCP outcomes.
 
+If the bounded MCP wait expires before admission, the response still identifies the recorded execution:
+
+```json
+{
+  "cassette": "opsmaru_incus",
+  "operation_id": "incus_instance_create",
+  "source": "opsmaru_incus",
+  "result": { "governance": { "execution_id": "ex_42", "stage": "pending", "target_id": "tgt_7c1f9e", "enrollment_generation": 3, "dispatch_id": "dsp_51a0…", "correlation_id": "cor_93d2…" } }
+}
+```
+
 Native acceptance, observed to completion:
 
 ```json
@@ -158,6 +174,7 @@ Native acceptance, observed to completion:
     "operation": { "…": "native Operation snapshot" },
     "waited_seconds": 4,
     "governance": {
+      "execution_id": "ex_42",
       "stage": "completed",
       "target_id": "tgt_7c1f9e",
       "enrollment_generation": 3,
@@ -182,7 +199,7 @@ Denial before native submission:
     "error": {
       "kind": "policy_denied",
       "message": "config key security.nesting is not granted",
-      "governance": { "stage": "not_submitted", "target_id": "tgt_7c1f9e", "policy": { "…": "…" }, "dispatch_id": "dsp_51a0…", "correlation_id": "cor_93d2…" }
+      "governance": { "execution_id": "ex_42", "stage": "not_submitted", "enrollment_generation": 3, "target_id": "tgt_7c1f9e", "policy": { "…": "…" }, "dispatch_id": "dsp_51a0…", "correlation_id": "cor_93d2…" }
     }
   }
 }
@@ -200,12 +217,12 @@ Uncertain submission:
     "operation_id": null,
     "operation": null,
     "waited_seconds": 0,
-    "governance": { "stage": "indeterminate", "target_id": "tgt_7c1f9e", "plan_digest": "sha256:…", "dispatch_id": "dsp_51a0…", "correlation_id": "cor_93d2…" }
+    "governance": { "execution_id": "ex_42", "stage": "indeterminate", "enrollment_generation": 3, "policy": { "issuer": "opsmaru", "revision": 18, "digest": "sha256:…" }, "target_id": "tgt_7c1f9e", "plan_digest": "sha256:…", "dispatch_id": "dsp_51a0…", "correlation_id": "cor_93d2…" }
   }
 }
 ```
 
-Dex sets `dispatched: true` on every executor error, because it only knows that the gateway executor ran. `governance.stage` is the authoritative outcome for governed calls. `not_submitted` means no native request was sent. `accepted` means Incus returned an operation ID that was not yet observed to finish. `completed` means the outcome was observed. `indeterminate` means a native request may have been accepted. Operation documentation tells agents to read the stage. A Dex error kind that executors can mark as not dispatched would remove the mismatch and is an open question.
+Dex sets `dispatched: true` on every executor error, because it only knows that the gateway executor ran. `governance.stage` is the authoritative outcome for governed calls. `pending` means durably recorded work has no observed native outcome yet and can still proceed. `awaiting_approval` identifies a paused step and its expiring plan-bound approval request. `not_submitted` is terminal and means the work will never be sent. `accepted` means Incus returned an operation ID that was not yet observed to finish. `completed` means the outcome was observed. `indeterminate` means a native request may have been accepted. Operation documentation tells agents to read the stage. The governed stage works with the existing Dex error contract.
 
 ### 5. Prepare, approve and submit one exact plan
 
@@ -213,7 +230,7 @@ Execution has three steps.
 
 1. **Prepare.** A read-only adapter step resolves every policy-relevant value: project, instance name, type, full image fingerprint and remote, the ordered profiles and the config and devices they expand to, explicit config and devices, and the start flag. An ambiguous fingerprint prefix or an unresolvable alias is refused. The result is a canonical plan and its digest.
 2. **Decide.** ExOS evaluates the plan, including expanded profile contents, against the allowlist and checks any approval bound to the plan digest.
-3. **Submit.** The adapter sends exactly the planned body. It sends the full fingerprint, never the alias. Submission refuses to run if the plan digest does not match the admitted one.
+3. **Submit.** For governed create the adapter materializes approved profile config and devices in the native body with an explicitly empty profile list, or refuses plans it cannot represent faithfully. This prevents mutable profile names or implicit defaults from changing the admitted effect. The adapter sends exactly the planned body. It sends the full fingerprint, never the alias. Submission refuses to run if the plan digest does not match the admitted one.
 
 Moving an alias after approval therefore cannot change what reaches Incus. If the approved fingerprint is no longer available, the submission fails without falling back to the alias.
 
@@ -223,9 +240,14 @@ The execution host’s database is authoritative for governed requests and reque
 
 ### 6. Claim a durable receipt before submission
 
-ExOS reuses Opsmaru's dispatch ID and receipt contract. The gateway persists a stable dispatch ID before forwarding. ExOS keys receipts by gateway, target generation and dispatch ID. In one transaction it claims the ID, binds it to the principal, target generation, plan digest and policy identity, records the mutation intent, and consumes any approval. Only then does it submit.
+The host makes two durable commits:
 
-An identical redelivery returns the stored receipt and its current stage. Reusing a dispatch ID with a different plan is rejected. Concurrent deliveries contend for the same claim, so at most one submits. After a restart, a claimed receipt without a terminal outcome is reconciled from the stored native operation ID or by looking up the planned instance name in the planned project. Incus rejects a second instance with the same name in a project, which backs up the receipt if it were lost. Nothing resubmits automatically.
+1. **Execution record, before HTTP 202.** Uniquely claim (gateway, target generation, dispatch ID) for the request digest and authenticated principal. Return the same execution ID on an authorized repeat. Reject a different digest before preparing a plan. A new execution starts as `pending`.
+2. **Step receipt, at admission.** Uniquely claim (execution ID, step ID), bind the canonical plan digest and active policy identity, consume the verified approval when required, and record mutation intent in one transaction. Only the winner submits. Duplicate deliveries or workers observe the recorded state. A crash after this commit may leave the native outcome indeterminate.
+
+Persist the native operation ID as soon as available. Reconcile with that ID or other evidence tying the observed effect to this specific dispatch. A matching project and instance name alone cannot establish who created it. Without attributable evidence keep the outcome indeterminate and never resubmit automatically.
+
+Publish a reconciliation window. Retain unfinished and indeterminate executions, step receipts, approval history and reconciliation evidence until resolved, then for at least the full window after resolution. Replay cursors may expire earlier when the snapshot and durable history can recover state. After detailed terminal records expire, retain a compact used-key/dispatch marker that rejects stale repeats without creating work. Apply compatible retention to the gateway key mapping so cleanup cannot turn a repeat into a new dispatch.
 
 ### 7. Close alternative write paths in governed mode
 
@@ -245,10 +267,6 @@ Governing only `create` would be undone by an ungoverned update or exec. While g
 2. Enable governed create on an isolated Macus appliance and an isolated Opsmaru-managed ExOS cloud host. Close the alternative write paths for governed credentials on those targets at the same time. Qualify supported workload images.
 3. On rollback, withdraw governed discovery and reject new governed writes. Keep workload state, receipts and audit data until uncertain work is reconciled. Authorized operators continue to use the independent recovery path.
 
-## Open Questions
+## First-slice defaults
 
-| Question | Options and evidence |
-| --- | --- |
-| Not-dispatched errors in Dex | Add a Dex error kind that an executor can mark as not dispatched, or keep `governance.stage` as the only signal. Decide with the tama-dex maintainers before task 2.5. |
-| Reserved target selector name | `target_id` follows Opsmaru. The macOS and Linux environment change uses `environment`. Pick one name before either change is implemented. |
-| Allowlist defaults | Decide which config keys and device types the default baseline grants, starting from the keys `opsmaru-incus` allows without host approval. |
+Use the existing Dex error wrapper and report the authoritative outcome in `governance.stage`. Publish `target_id` in the governed operation contract. Provision explicit allowlists for the qualified workload, with unlisted config, devices and restricted settings denied by default.

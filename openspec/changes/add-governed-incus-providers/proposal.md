@@ -10,7 +10,7 @@ After the ExOS MVP ships, Macus and Opsmaru need a common way to govern agent-dr
 - Give each policy revision one meaning, record the effective policy identity with each decision, and bound disconnected use with an expiry and a clock high-water mark.
 - Register an optional Incus provider with a verified Tama Dex cassette, a trusted target binding and a restricted Incus credential limited to restricted projects. The optional guest OTP application `:exos_incus` implements the ExOS provider interface and delegates Incus operations to `:opsmaru_incus`. The core-only release builds and runs without either package.
 - In managed deployments Macus or Opsmaru serves agent MCP and calls the selected host’s private HTTP/JSON execution API. Standalone ExOS serves MCP directly. Both adapters use the same dispatcher. Gateways discover operation contract versions, submit signed requests, and recover status and progress by execution ID.
-- Prepare an exact native plan, decide and approve against its digest, claim a durable receipt keyed by the gateway's dispatch ID, then submit that plan once. Report a governed outcome stage alongside the shared Incus result.
+- At HTTP 202, claim a durable execution by dispatch ID and request digest. At admission, commit the step receipt, plan digest, intent and single-use approval together. Expose the execution ID and stage to the agent. Recover a lost MCP reply with the same caller key and query status through the gateway cassette.
 - Qualify `incus_instance_create` first, selected by an optional `target_id` input field. While governed mode is active for a target, close every other mutating Incus path to governed credentials.
 
 ## Capabilities
@@ -25,8 +25,8 @@ After the ExOS MVP ships, Macus and Opsmaru need a common way to govern agent-dr
 ## Impact
 
 - ExOS extends the post-MVP registry, dispatcher, policy and audit interfaces. The proposal depends on MVP authentication, approvals and audit being qualified, and on the persistent storage and operation history from `record-system-operations`.
-- `opsmaru-incus` needs a read-only preparation step for instance create, submission of a prepared plan, and additive `target_id` and `governance` fields in its shared schemas.
-- Tama Dex reports every executor error as dispatched. Governed calls report their real stage in `governance.stage` until Dex can express a non-dispatched executor error.
+- `opsmaru-incus` needs a read-only preparation step for instance create, submission of a prepared plan, and a negotiated governed schema for routing metadata, caller idempotency keys and asynchronous outcomes. The native Incus body receives only workload arguments.
+- Tama Dex reports every executor error as dispatched. Governed calls report their real stage in `governance.stage` through the existing Dex wrapper.
 - Macus provisions the guest release and baseline, authenticates callers and presents approval prompts. Its macOS gateway keeps `:opsmaru_incus` for the native Incus client mount at `/1.0`. For a governed target, its `/mcp` gets all Incus descriptors and execution from ExOS, including reads. ExOS owns the database record of each governed request, approval, step, receipt and outcome. The existing macOS runtime and operator recovery paths remain independently available when the guest is down.
 - Opsmaru owns the enrolled-host registry, policy distribution, dispatch IDs and relayed approvals. Its [compute substrate](https://github.com/upmaru/opsmaru/tree/develop/openspec/changes/add-compute-substrate) and cloud provisioning proposals need a governed ExOS target mode, including booting a cloud image with ExOS and Incus.
 - The first slice qualifies a one-step execution on an explicitly selected target. A follow-on change will qualify bounded, ordered multi-step executions on one host. Automatic placement, capability federation from workload instances, and governance of the native operator and Docker APIs for operators are outside this change.

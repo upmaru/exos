@@ -102,6 +102,13 @@ The private `GET /capabilities` route SHALL return the operations and supported 
 
 For a governed target, ExOS SHALL be the sole source for discovery and execution of agent-facing Incus operations, including reads. The gateway SHALL exclude its direct native and composite Incus MCP executors for that target. An unavailable operation SHALL remain unavailable to the agent across alternate entry points.
 
+Discovery SHALL advertise supported execution API envelope versions independently of operation versions. After discovery, the gateway SHALL bind the selected envelope version to each signed request. An unsupported version SHALL fail before recording work.
+
+#### Scenario: Compatible operation, incompatible execution API
+
+- **WHEN** the peers support the same create contract but cannot agree on the execution API version
+- **THEN** the gateway reports incompatibility and no execution or native submission occurs
+
 #### Scenario: Same Incus ID available in guest and host libraries
 
 - **WHEN** the host gateway bundles the same Incus operation ID that the guest advertises and the agent invokes it on the governed target
@@ -123,6 +130,12 @@ The private API SHALL expose unversioned resource paths. In this slice `POST /ex
 - **THEN** ExOS returns the existing execution ID and state, including after restart, and Incus receives at most one create
 - **AND** reuse with different content or by a different principal cannot dispatch work or disclose the existing execution
 
+#### Scenario: First agent-facing reply lost
+
+- **WHEN** the MCP client loses its reply and repeats a governed create with the same `input.idempotency_key`, principal, target and request after a gateway restart
+- **THEN** the gateway reuses the original dispatch ID and generation, and the authorized caller receives the original `execution_id` and current stage with at most one native submission
+- **AND** changed content under that key yields a conflict and a changed target generation never reroutes the original request
+
 #### Scenario: Batch submitted to a single-step host
 
 - **WHEN** a submission contains zero or multiple steps
@@ -131,6 +144,16 @@ The private API SHALL expose unversioned resource paths. In this slice `POST /ex
 ### Requirement: Authorized execution status and resumable progress
 
 ExOS SHALL serve authoritative execution and per-step status at `GET /executions/{id}`, including the latest committed event sequence. It SHALL expose committed transitions at `GET /executions/{id}/events?after={sequence}` in increasing sequence order after the supplied cursor. Status reads, replay and live delivery SHALL enforce current caller, target and applicable generation authorization. Gateways SHALL relay only events their client may observe.
+
+Governed MCP writes SHALL require a caller-supplied idempotency key scoped to the authenticated principal and target. The gateway SHALL persist its binding before forwarding and exclude the key from provider input. The gateway SHALL expose a read-only `execution_status` operation through its own cassette for recorded executions. Standalone MCP SHALL provide equivalent recovery and lookup through the local dispatcher.
+
+A submitter SHALL need a current own-execution read grant. An assigned approver SHALL receive only the pending decision preview, plan digest and expiry under an approval grant. Access to another caller’s history SHALL require an explicit target-scoped operator read grant. These rules SHALL apply to lookup, redelivery, event replay and live delivery.
+
+#### Scenario: Lookup after the MCP session ends
+
+- **WHEN** the submitter starts a new session and calls `execution_status` with the target and execution ID while their own-execution read grant remains valid
+- **THEN** the gateway returns ExOS’s authoritative stage and available outcome without executing the workload again
+- **AND** a different caller without a matching grant cannot obtain the snapshot or subscribe by guessing the ID
 
 #### Scenario: Gateway reconnects during a create
 
@@ -151,6 +174,11 @@ Before deciding a governed create, ExOS SHALL obtain from the provider a read-on
 
 - **WHEN** an image alias is moved to a different image after the plan was approved
 - **THEN** the only fingerprint submitted to Incus is the approved one, or the submission fails without using the alias
+
+#### Scenario: Profile changes after approval
+
+- **WHEN** an administrator edits a named or default profile between preparation and native submission
+- **THEN** Incus receives only the materialized configuration and devices from the approved plan with no mutable profile reference, or the provider refuses the create before any write
 
 #### Scenario: Ambiguous image reference
 
@@ -196,16 +224,24 @@ For governed executions the ExOS database SHALL be the authoritative record of t
 
 ### Requirement: Durable receipt per governed write
 
-ExOS SHALL key each governed write by gateway, target generation and the gateway's dispatch ID. In one transaction it SHALL claim the dispatch ID, bind it to the principal, target generation, plan digest and policy identity, record the mutation intent and consume any approval before submitting. ExOS SHALL return the stored receipt for an identical redelivery, reject reuse of a dispatch ID with a different plan, and submit each claimed plan at most once. ExOS SHALL reconcile an unfinished receipt from the stored native operation ID or the planned instance name, and SHALL NOT resubmit automatically.
+Before HTTP 202, ExOS SHALL uniquely claim the execution by gateway, target generation and dispatch ID and bind the caller, original request digest and admission deadline. At admission, it SHALL atomically claim a separate receipt by execution ID and step ID, bind the plan digest and policy identity, record intent and consume any required approval. Only the winning claim SHALL submit. ExOS SHALL reconcile an unfinished receipt using evidence attributable to that dispatch, and SHALL NOT repeat a possible native submission.
+
+ExOS SHALL retain unfinished or indeterminate executions, their receipts and reconciliation evidence until resolved and for at least the published reconciliation window thereafter. Expiring event cursors SHALL preserve authoritative status and audit history. Compaction at either hop SHALL preserve duplicate detection for used keys and dispatch IDs.
+
+#### Scenario: Retention during an uncertain outcome
+
+- **WHEN** an execution is indeterminate beyond the normal history window and the only instance found shares the planned name
+- **THEN** its receipt and evidence remain available, the name alone cannot establish success, and redelivery causes no native submission
+- **AND** after resolution and expiry of detailed records, reuse of the retired key cannot create a new execution
 
 #### Scenario: Concurrent delivery
 
 - **WHEN** two deliveries with the same dispatch ID arrive concurrently
-- **THEN** exactly one claims the receipt, Incus receives at most one create submission, and both callers receive the same receipt
+- **THEN** both authorized deliveries reference one execution, at most one worker claims the step receipt, and Incus receives at most one create submission
 
 #### Scenario: Conflicting reuse
 
-- **WHEN** a dispatch ID already claimed for one plan arrives with a different plan
+- **WHEN** a dispatch ID already claimed for one request arrives with a different request digest
 - **THEN** ExOS rejects the call and submits nothing
 
 #### Scenario: Restart after native acceptance
@@ -220,7 +256,27 @@ ExOS SHALL key each governed write by gateway, target generation and the gateway
 
 ### Requirement: Governed outcome stages
 
-Each governed result and error SHALL carry an optional, additive `governance` object with the stage, target ID, enrollment generation where applicable, policy identity, plan digest when known, dispatch ID and correlation ID, while the shared Incus result fields keep their meaning. The stage SHALL be `not_submitted` when no native request was sent, `accepted` when Incus returned an operation ID not yet observed to finish, `completed` when the outcome was observed, and `indeterminate` when a native request may have been accepted.
+Every governed response about recorded work SHALL identify the execution, stage, target, applicable enrollment generation, dispatch and correlation IDs. It SHALL include the policy identity and plan digest when known. The envelope SHALL support a governance-only result before a native outcome exists and preserve native fields when one exists.
+
+| Stage | Meaning |
+| --- | --- |
+| `pending` | ExOS recorded the request and processing can continue. |
+| `awaiting_approval` | ExOS persisted the plan and approval request and is waiting for a decision on this step. |
+| `not_submitted` | Terminal refusal, denial or pre-admission expiry. The step will never submit. |
+| `accepted` | Incus returned a native reference and the final outcome has yet to be observed. |
+| `completed` | The native outcome was observed. The result distinguishes success from failure. |
+| `indeterminate` | A native submission may have taken effect and the outcome requires reconciliation. |
+
+#### Scenario: Bounded wait expires before admission
+
+- **WHEN** the gateway returns before a recorded execution is admitted
+- **THEN** it returns the execution ID and `pending` or `awaiting_approval` so the caller can read its status
+
+#### Scenario: Approval races the admission deadline
+
+- **WHEN** the original signed admission deadline is reached before the step admission transaction commits
+- **THEN** the step ends as `not_submitted`. Later approval or redelivery cannot extend the deadline or submit the plan
+- **AND** expiry after successful admission does not cancel native work or change its recorded outcome
 
 #### Scenario: Denial reported through Dex
 
