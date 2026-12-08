@@ -49,7 +49,9 @@ Trusted deployment configuration selects the mode. Changing the mode discards th
 
 Provisioning selects a trusted provider package already installed on the execution host, a verified cassette with a pinned digest, and a target binding configured by the deployment. ExOS indexes the cassette and registers dispatch only when the provider supports that version and target.
 
-The Macus appliance and the Opsmaru cloud image each compose ExOS, the same optional Incus adapter, and local Incus. An Opsmaru cloud VM boots ExOS directly. The adapter uses `opsmaru-incus` with the first slice's shared `incus_instance_create` ID and schemas.
+Macus selects and pins the guest Mix release in its appliance image. Opsmaru does the same for its cloud host image. Both can include the same optional OTP application, `:exos_incus`, with its verified cassette. The provider implements the ExOS prepare/submit interface and depends on `:opsmaru_incus` for the Incus client, shared schemas and native operation handling. ExOS core builds and boots without either package. Provisioning binds the installed provider to local Incus with a host-specific scoped credential. In standalone mode the local operator selects the composition.
+
+The first governed operation uses the shared `incus_instance_create` contract. Expose preparation and prepared-plan submission in `:opsmaru_incus` so the provider can pause for admission and existing direct callers can use the same implementation.
 
 The adapter runs in the ExOS process, which the architecture keeps unprivileged. Its Incus credential is a restricted client certificate limited to the governed projects. It never uses an unrestricted certificate or the local admin socket, because either is equivalent to root on the host. Each governed project is an Incus restricted project, so Incus enforces hard limits and rejects privileged settings even if ExOS admits them by mistake. A provider whose credential or project is not restricted does not register.
 
@@ -60,13 +62,23 @@ flowchart TD
     MA["Agent"] --> MG["Macus /mcp<br/>authentication and routing"]
     MB["Baseline and owner grants"] -.-> ME["Appliance ExOS<br/>Contracts, policy, approval, receipt and audit"]
     MG -->|"Private HTTP over vsock, signed assertion"| ME
-    ME -->|"Admitted plan"| MI["Incus provider → local Incus"]
+    ME -->|"Admitted plan"| MP["Guest exos_incus → opsmaru_incus"]
+    MP --> MI["Appliance Incus daemon"]
+    MC["Incus CLI with operator credential"] --> MN["Macus /1.0 native gateway"]
+    MN -->|"Host-side opsmaru_incus proxy"| MI
 
     OA["Agent"] --> OG["Opsmaru /mcp<br/>authentication, target check and routing"]
     OP["Central policy authority"] -.-> OE["Selected cloud host ExOS<br/>Contracts, policy, approval, receipt and audit"]
     OG -->|"Private execution API, signed assertion"| OE
     OE -->|"Admitted plan"| OI["Incus provider → local Incus"]
 ```
+
+| Macus entry point | Caller and route | Execution and history |
+| --- | --- | --- |
+| `/1.0` on macOS | An independently authorized Incus client uses the native gateway. Macus retains its host-side `:opsmaru_incus` dependency to proxy the Incus protocol to the appliance. | Incus handles the native request under its existing access controls. It creates no governed ExOS execution. |
+| `/mcp` on macOS, governed Incus target | Macus authenticates the agent, discovers allowed operations through ExOS and submits over private HTTP. | ExOS applies policy and approvals, records the execution in its database, and invokes the guest provider. Macus relays the result and progress. |
+
+For a governed target, ExOS is the sole source for both discovery and execution of Incus reads and writes. Macus omits its direct composite and native Incus MCP executors from that target’s agent catalogue and dispatch table. A missing capability or unavailable guest yields an unavailable operation. The native mount never serves as fallback. Macus still handles outer-VM start, inspection and recovery through its own host operations. Opsmaru applies the same governed workload routing at its control-plane gateway.
 
 Agents connect to their gateway rather than to each ExOS host. The gateway already owns user and agent authentication, an ExOS inside a Mac guest has no public endpoint, and a fleet agent should not hold one endpoint and credential per host.
 
@@ -81,6 +93,7 @@ Agents connect to their gateway rather than to each ExOS host. The gateway alrea
 | `GET /capabilities` | Return operations and supported contract versions visible to the verified caller on the selected host. Macus merges these descriptors with its host-operation cassette for MCP search. |
 | `POST /executions` | Submit an ordered `steps` list with stable step IDs. This slice accepts exactly one step. Return HTTP 202 with an `execution_id` and status location only after ExOS durably records the submission and its dispatch ID. |
 | `GET /executions/{id}` | Return the authoritative execution and per-step state, including native references and governed outcomes when known. |
+| `POST /executions/{id}/approvals` | Relay the authenticated human’s signed decision for the pending step and plan digest. The host records the decision against the existing execution. |
 | `GET /executions/{id}/events?after={sequence}` | Return committed events in sequence order after the exclusive cursor. A reachable host can also stream them as server-sent events. |
 
 Route paths are unversioned. The gateway chooses a supported operation version from discovery and signs it into the submission. ExOS rejects an unsupported version before admission. HTTP 202 acknowledges host receipt. The existing governed stage `accepted` requires Incus to have returned a native operation ID. The gateway maps host outcomes to the agent-facing Dex examples below.
@@ -204,7 +217,9 @@ Execution has three steps.
 
 Moving an alias after approval therefore cannot change what reaches Incus. If the approved fingerprint is no longer available, the submission fails without falling back to the alias.
 
-**Approvals.** An approval binds the approver, principal, target, enrollment generation, operation, plan digest and expiry, and is single-use. The approver must be authorized by the host's active policy. A requester cannot approve their own request. On a centrally routed write, the central service relays the approver's decision as a signed approval assertion that the host verifies against its policy. The preview returned to the approver shows the planned values.
+**Approvals.** An approval binds the approver, principal, target, enrollment generation, operation, plan digest and expiry, and is single-use. The approver must be authorized by the host's active policy. A requester cannot approve their own request. When a step needs approval, ExOS persists the request, preview, plan digest and expiry under its execution ID, then emits an approval-requested event. Macus or Opsmaru displays that preview to an authenticated human and relays their signed approve or deny decision for that execution and step. ExOS verifies the approver and plan, records the decision, and rechecks current authority and expiry before admitting the step. Denial or expiry closes the step without provider submission. After a gateway restart, the prompt and outcome can be reconstructed from ExOS.
+
+The execution host’s database is authoritative for governed requests and requester identities, prepared plans, approval requests and decisions, step transitions, progress events, provider receipts and results (including indeterminate outcomes). Gateway routing records and UI caches can reference the execution ID. The native operator route and host-owned VM operations have their own audit sources.
 
 ### 6. Claim a durable receipt before submission
 

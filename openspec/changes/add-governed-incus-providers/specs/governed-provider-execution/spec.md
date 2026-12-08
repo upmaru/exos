@@ -8,7 +8,7 @@ Lets authenticated agents invoke operations through a deployment gateway while E
 
 ### Requirement: Optional provider binding
 
-ExOS SHALL publish a provider operation only after verifying its cassette and matching its version and target to a trusted, configured executor. ExOS core SHALL start and serve its local capabilities without an Incus provider.
+ExOS SHALL publish a provider operation only after verifying its cassette and matching its version and target to a trusted, configured executor. ExOS core SHALL build, boot and serve local capabilities with both `:exos_incus` and `:opsmaru_incus` absent from its dependency tree. Deployments enabling Incus SHALL compose the optional `:exos_incus` provider into the execution host release. The provider SHALL use the shared `:opsmaru_incus` implementation to prepare and submit the admitted native plan.
 
 #### Scenario: Cassette without a matching provider
 
@@ -100,6 +100,14 @@ The agent SHALL select the execution target with an optional `target_id` field i
 
 The private `GET /capabilities` route SHALL return the operations and supported contract versions visible to the verified caller on the bound target. Gateways SHALL use this discovery for agent MCP search and select a supported version for submission. A gateway SHALL NOT advertise an operation as executable on a target that cannot run it.
 
+For a governed target, ExOS SHALL be the sole source for discovery and execution of agent-facing Incus operations, including reads. The gateway SHALL exclude its direct native and composite Incus MCP executors for that target. An unavailable operation SHALL remain unavailable to the agent across alternate entry points.
+
+#### Scenario: Same Incus ID available in guest and host libraries
+
+- **WHEN** the host gateway bundles the same Incus operation ID that the guest advertises and the agent invokes it on the governed target
+- **THEN** discovery lists the operation once, execution goes to the selected ExOS dispatcher, and the host-side Incus executor receives zero calls
+- **AND** if the provider withdraws the operation, neither discovery nor direct invocation can select a local substitute
+
 #### Scenario: Hosts with different provider versions
 
 - **WHEN** two enrolled hosts run provider versions that support different contract versions
@@ -162,6 +170,14 @@ Before deciding a governed create, ExOS SHALL obtain from the provider a read-on
 ### Requirement: Plan-bound approvals
 
 An approval SHALL bind the approver, principal, target, enrollment generation where applicable, operation, plan digest and expiry, and SHALL be single-use. The approver SHALL be authorized by the host's active policy and SHALL NOT be the requesting principal. A centrally relayed approval SHALL be a signed assertion that the host verifies against its policy. The approval preview SHALL show the planned values.
+
+For governed executions the ExOS database SHALL be the authoritative record of the request and requester, prepared plan, approval requests and decisions, step state, progress events, provider receipts and observed result or indeterminate outcome. ExOS SHALL persist an approval request before notifying the gateway. A gateway SHALL authenticate the human approver, display the ExOS preview and relay the signed decision through `POST /executions/{id}/approvals` for the same execution, step and plan digest. ExOS SHALL verify and record the decision and permit at most one submission under that approval.
+
+#### Scenario: Gateway restarts while approval is pending
+
+- **WHEN** the gateway restarts after ExOS requested approval but before the user decided
+- **THEN** the authorized user can recover the outstanding prompt from ExOS and approve or deny the same execution and step
+- **AND** ExOS records the approver and outcome. Denial or expiry yields zero submissions, and a repeated approval yields at most one
 
 #### Scenario: Approval for a different plan
 
@@ -229,6 +245,12 @@ While governed mode is active for a target, credentials a gateway issues to agen
 
 - **WHEN** an agent with governed credentials creates an instance and then calls `incus_instance_update` to set `security.privileged`
 - **THEN** the update is refused before reaching Incus
+
+#### Scenario: Native operator client and governed agent on the same appliance
+
+- **WHEN** an operator with an independent native credential inspects an instance using the Incus CLI through Macus `/1.0`
+- **THEN** the Macus native proxy serves the request through Incus without invoking the ExOS dispatcher or creating a governed execution
+- **AND** an agent presenting only governed MCP credentials to that native mount is refused before reaching Incus
 
 #### Scenario: Alternative entry points
 
