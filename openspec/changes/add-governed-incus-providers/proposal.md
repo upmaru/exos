@@ -6,23 +6,27 @@ After the ExOS MVP ships, Macus and Opsmaru need a common way to govern agent-dr
 
 ## What Changes
 
-- Add a declarative deployment policy to ExOS. Macus owns the policy baseline for its appliance and the local owner supplies grants within that baseline. Opsmaru is the policy authority for its enrolled cloud hosts and distributes versioned policy to them. A standalone ExOS operator supplies policy locally.
-- Register an optional Incus provider with a verified Tama Dex cassette and a trusted target binding. Package the provider with each Incus deployment and reuse the shared `opsmaru-incus` handler. Keep ExOS core independent of Incus, Macus, and Opsmaru.
-- Route authenticated workload calls from Macus `/mcp` to its appliance ExOS. Route calls from Opsmaru `/mcp` to an explicitly selected, enrolled ExOS cloud host. ExOS checks the active policy, approval, and resource scope and records the decision before invoking the provider.
-- Qualify `incus_instance_create` first. Reuse its shared operation contract for both deployments and keep the host selector in the caller envelope. Incus enforces its own project limits and supports the workload image permitted by policy.
+- Add a declarative allowlist policy to ExOS with three generic modes. In `baseline` mode a provisioning authority supplies a baseline and the local owner grants within it. In `enrolled` mode a central authority issues versioned, target-bound policy. In `standalone` mode a local operator supplies policy. Macus uses `baseline` and Opsmaru uses `enrolled`.
+- Give each policy revision one meaning, record the effective policy identity with each decision, and bound disconnected use with an expiry and a clock high-water mark.
+- Register an optional Incus provider with a verified Tama Dex cassette, a trusted target binding and a restricted Incus credential limited to restricted projects. Reuse the shared `opsmaru-incus` handler. Keep ExOS core independent of Incus, Macus, and Opsmaru.
+- Define a gateway forwarding contract with a signed per-request assertion. Agents call their gateway, which forwards to the selected ExOS host over private transport. In governed modes ExOS accepts agent calls only from gateways.
+- Prepare an exact native plan, decide and approve against its digest, claim a durable receipt keyed by the gateway's dispatch ID, then submit that plan once. Report a governed outcome stage alongside the shared Incus result.
+- Qualify `incus_instance_create` first, selected by an optional `target_id` input field. While governed mode is active for a target, close every other mutating Incus path to governed credentials.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `deployment-policy` covers trusted policy ownership, distribution, activation, and unavailable policy.
-- `governed-provider-execution` covers optional provider registration, target-bound routing, and admission before Incus execution.
+- `deployment-policy` covers policy modes, allowlist content, revision semantics, effective policy identity, activation, expiry and missing policy.
+- `governed-provider-execution` covers optional provider binding, scoped backend authority, the gateway forwarding contract, target selection, exact plans, approvals, receipts, outcome stages and closed alternative write paths.
 
 ### Modified Capabilities
 
 ## Impact
 
-- ExOS extends the post-MVP registry, dispatcher, policy, and audit interfaces. The proposal depends on MVP authentication, approvals, and audit being qualified.
-- Macus and its appliance composition supply the baseline, provider and gateway hand-off. The existing macOS runtime and operator recovery paths remain independently available when the guest is down.
-- Opsmaru owns the enrolled-host registry and policy distribution. Its existing [compute substrate](https://github.com/upmaru/opsmaru/tree/develop/openspec/changes/add-compute-substrate) and cloud provisioning proposals need a governed ExOS target mode, including booting a cloud image with ExOS and Incus.
-- The first slice covers one operation and an explicitly selected target. Automatic placement, capability federation from workload instances, and governance of the native operator and Docker APIs are outside this change.
+- ExOS extends the post-MVP registry, dispatcher, policy and audit interfaces. The proposal depends on MVP authentication, approvals and audit being qualified, and on the persistent storage and operation history from `record-system-operations`.
+- `opsmaru-incus` needs a read-only preparation step for instance create, submission of a prepared plan, and additive `target_id` and `governance` fields in its shared schemas.
+- Tama Dex reports every executor error as dispatched. Governed calls report their real stage in `governance.stage` until Dex can express a non-dispatched executor error.
+- Macus supplies the baseline, provider, gateway hand-off and the closed write paths in its own repository. The existing macOS runtime and operator recovery paths remain independently available when the guest is down.
+- Opsmaru owns the enrolled-host registry, policy distribution, dispatch IDs and relayed approvals. Its [compute substrate](https://github.com/upmaru/opsmaru/tree/develop/openspec/changes/add-compute-substrate) and cloud provisioning proposals need a governed ExOS target mode, including booting a cloud image with ExOS and Incus.
+- The first slice covers one governed operation and an explicitly selected target. Automatic placement, capability federation from workload instances, and governance of the native operator and Docker APIs for operators are outside this change.

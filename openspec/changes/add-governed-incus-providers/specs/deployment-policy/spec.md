@@ -2,58 +2,120 @@
 
 ## Purpose
 
-Defines how a deployment installs and activates policy for capabilities, including who can grant authority and how hosts handle policy changes and outages.
+Defines how a deployment installs and activates policy for governed capabilities, including who can grant authority, what a revision means, and how hosts handle policy changes and outages.
 
 ## ADDED Requirements
 
-### Requirement: Deployment policy authority
+### Requirement: Generic policy modes
 
-ExOS SHALL select its policy authority from trusted deployment configuration. A Macus appliance SHALL enforce the Macus baseline and local operator grants together. An enrolled Opsmaru cloud host SHALL use Opsmaru as its policy authority. Standalone ExOS SHALL accept an operator-supplied policy through protected local configuration.
+ExOS SHALL select one policy mode, `baseline`, `enrolled` or `standalone`, from trusted deployment configuration. In `baseline` mode ExOS SHALL enforce the intersection of verified caller scopes, the installed baseline and the local owner grants. In `enrolled` mode ExOS SHALL enforce the intersection of verified caller scopes and the active policy from the configured central authority. In `standalone` mode ExOS SHALL accept operator-supplied policy through protected local configuration. Changing the mode SHALL discard the active policy, enrollment and pending approvals.
 
-#### Scenario: Macus owner restricts the baseline
+#### Scenario: Owner narrows the baseline
 
-- **WHEN** the Macus baseline permits two projects and the local grant permits only one
-- **THEN** the effective grant covers only the one permitted by both policies
+- **WHEN** the baseline permits two projects and the owner grant permits only one
+- **THEN** the effective grant covers only the project permitted by both
 
-#### Scenario: Macus grant exceeds the baseline
+#### Scenario: Owner grant exceeds the baseline
 
-- **WHEN** a local grant permits a project excluded by the Macus baseline
+- **WHEN** an owner grant permits a project excluded by the baseline
 - **THEN** ExOS refuses operations in that project without invoking the provider
 
-#### Scenario: Central host policy authority
+#### Scenario: Agent submits its own policy
 
-- **WHEN** an enrolled cloud host receives policy from Opsmaru and an agent submits a different policy as operation input
-- **THEN** the host continues to enforce the Opsmaru policy and the agent cannot replace it
+- **WHEN** an enrolled host has active central policy and an agent submits a different policy as operation input
+- **THEN** the host continues to enforce the central policy and the agent cannot replace it
 
 #### Scenario: Standalone policy
 
 - **WHEN** a standalone operator configures local policy and a provider
-- **THEN** ExOS applies the local policy without a Macus or Opsmaru connection
+- **THEN** ExOS applies the local policy without any central connection
+
+#### Scenario: Mode change
+
+- **WHEN** an operator reconfigures an enrolled host as standalone
+- **THEN** the previous central policy, enrollment and pending approvals no longer authorize any operation
+
+### Requirement: Allowlist policy content
+
+Policy SHALL grant principals, targets, operations, projects, image identities, image remotes, profiles, networks, instance types, config keys, device types and resource limits by explicit listing. ExOS SHALL deny anything a grant does not list. Settings the provider classifies as restricted SHALL additionally require a valid approval.
+
+#### Scenario: Unlisted config key
+
+- **WHEN** a grant lists no `security.nesting` key and a request sets it
+- **THEN** ExOS refuses the request before provider submission
+
+#### Scenario: Restricted setting without approval
+
+- **WHEN** a grant lists `security.privileged` and a request sets it without a valid approval
+- **THEN** ExOS returns an approval requirement and submits nothing
 
 ### Requirement: Verified policy activation
 
-ExOS SHALL validate the issuer, target, revision, applicable enrollment generation, and validity of each policy before activation. Policy activation SHALL be atomic and reject older revisions. Only the trusted administrative path SHALL activate policy.
+ExOS SHALL validate the issuer, target, applicable enrollment generation, revision, digest and validity of each policy before activation. Only the trusted administrative path SHALL activate policy. Activation SHALL be atomic. For a given issuer and target generation, ExOS SHALL activate a higher revision, treat the same revision with the same digest as an idempotent reinstall, and reject the same revision with a different digest and any older revision.
 
 #### Scenario: Invalid replacement policy
 
-- **WHEN** a host receives a malformed, wrong-target, untrusted, or older policy revision
+- **WHEN** a host receives a malformed, wrong-target, wrong-generation, untrusted or older policy
 - **THEN** it rejects the replacement and keeps the previous policy only while it remains valid
+
+#### Scenario: Same revision reinstalled
+
+- **WHEN** a host receives its active revision again with the same digest
+- **THEN** activation succeeds without changing the effective policy identity
+
+#### Scenario: Same revision with different contents
+
+- **WHEN** a host receives its active revision number with a different digest
+- **THEN** it rejects the policy and keeps the active one
 
 #### Scenario: Revocation after discovery
 
 - **WHEN** a new policy revokes an agent's grant after discovery and before execution admission
 - **THEN** ExOS checks the new revision and denies execution before any provider effect
 
+### Requirement: Effective policy identity
+
+ExOS SHALL record with each governed decision the identity of the policy that governed it. In `baseline` mode the identity SHALL include the baseline revision, the owner-grant revision and the effective policy digest. In other modes it SHALL include the issuer, revision and digest. An admission SHALL be decided under the policy active when its final check starts, and its audit SHALL record that identity even if a newer policy activates before it completes.
+
+#### Scenario: Owner withdraws a grant before admission
+
+- **WHEN** an owner withdraws a grant after an approval is issued and before admission while the baseline revision stays fixed
+- **THEN** admission is denied and the audit records the unchanged baseline revision with the new owner-grant revision
+
+#### Scenario: Policy activates during execution
+
+- **WHEN** a new policy activates after an admission has passed its final check
+- **THEN** the admitted call completes and its audit records the earlier policy identity
+
 ### Requirement: Bounded use of disconnected policy
 
-An enrolled cloud host SHALL enforce the authenticated expiry of the last verified Opsmaru policy, including after restart. ExOS SHALL deny governed writes when no valid policy is active.
+An enrolled host SHALL enforce the authenticated expiry of its last verified policy, including after restart. It SHALL persist a time high-water mark with that policy and treat the policy as unusable when the clock moves behind it. A host that loses its protected policy storage SHALL hold no policy or enrollment until it re-enrolls with a new enrollment generation.
 
-#### Scenario: Host loses contact with Opsmaru
+#### Scenario: Host restarts while disconnected
 
-- **WHEN** a host restarts while disconnected from Opsmaru and its last verified policy remains valid
+- **WHEN** a host restarts while disconnected from its central authority and its last verified policy remains valid
 - **THEN** reachable, otherwise authorized calls can use that policy until expiry
 
 #### Scenario: Policy expires during disconnection
 
 - **WHEN** the last verified policy expires and the host cannot refresh it
 - **THEN** a governed write is refused before provider dispatch
+
+#### Scenario: Clock moves backwards
+
+- **WHEN** the host clock reports a time earlier than the persisted high-water mark
+- **THEN** governed operations are refused until the host refreshes its policy
+
+#### Scenario: Protected storage restored from an older copy
+
+- **WHEN** a host loses its protected storage and starts with an older copy or none
+- **THEN** it refuses governed operations until it re-enrolls under a new generation, and older revisions issued for the previous generation are rejected
+
+### Requirement: Missing policy withdraws governed operations
+
+ExOS SHALL hide governed operations from discovery and refuse governed reads and writes while no valid policy is active. Core capabilities that do not depend on a governed provider SHALL remain available.
+
+#### Scenario: No valid policy
+
+- **WHEN** an agent searches and then executes a governed operation on a host with no valid policy
+- **THEN** search omits the operation, execution is refused without provider contact, and a core host read still succeeds

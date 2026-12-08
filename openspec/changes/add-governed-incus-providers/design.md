@@ -2,76 +2,208 @@
 
 ## Context
 
-The ExOS MVP defines capability registration, target-bound dispatch, approval, and audit. The current Macus MCP executor runs Incus operations through the shared `opsmaru-incus` library and an owner-private relay. Opsmaru's compute proposal supports native Incus endpoints and an optional connector, and its cloud host proposal starts from a stock OS image. This change introduces a governed ExOS target mode after the MVP. [ExOS architecture](../../../docs/architecture.md) · [Macus executor](https://github.com/upmaru/macus/blob/develop/server/lib/macus/dex/incus_executor.ex) · [Opsmaru cloud provisioning](https://github.com/upmaru/opsmaru/tree/feature/cloud-host-provisioning/openspec/changes/add-cloud-host-provisioning)
+The ExOS MVP defines capability registration, target-bound dispatch, approval, and audit. The current Macus MCP executor runs Incus operations through the shared `opsmaru-incus` library and an owner-private relay. That library already requires host approval for privileged config keys and host-path devices, accepts only host-approved image remote names, and defers copy and migration. It authorizes input before it resolves the image remote and project, and it passes an image alias to Incus. Opsmaru's compute proposal defines an optional `target_id` in shared schemas, a stable dispatch ID and an execution receipt contract. Its cloud host proposal starts from a stock OS image. This change introduces a governed ExOS target mode after the MVP. [ExOS architecture](../../../docs/architecture.md) · [Macus executor](https://github.com/upmaru/macus/blob/develop/server/lib/macus/dex/incus_executor.ex) · [Opsmaru compute substrate](https://github.com/upmaru/opsmaru/tree/develop/openspec/changes/add-compute-substrate) · [Opsmaru cloud provisioning](https://github.com/upmaru/opsmaru/tree/feature/cloud-host-provisioning/openspec/changes/add-cloud-host-provisioning)
+
+ExOS requirements in this change describe generic policy modes and a gateway contract. Macus and Opsmaru are the first consumers. Their own obligations belong in their repositories and appear here only as integration tasks.
 
 ## Goals / Non-Goals
 
 **Goals**
 
-- Keep one policy decision and execution path for a governed operation across both deployments.
-- Bind the authenticated principal, target, contract, and policy revision to a single auditable execution.
+- Keep one policy decision and execution path for a governed operation in every deployment.
+- Bind the authenticated principal, target, exact native plan, policy identity and dispatch ID to a single auditable execution.
+- Submit each governed write to Incus at most once, including under redelivery and restart.
 - Retain an independent operator recovery path.
 
 **Non-Goals**
 
 - Automatic placement, cross-host migration, workload capability registration, or a second public MCP endpoint.
 - Host VM lifecycle inside the ExOS guest or interposing ExOS on native operator and Docker protocol traffic.
+- Governing Incus operations other than `incus_instance_create` in the first slice. Governed mode closes the other write paths for governed credentials instead.
 
 ## Decisions
 
-### 1. Assign one policy authority per deployment
+### 1. Select one generic policy mode per deployment
 
-| Deployment | Policy authority | Enforcement and routing |
+| Mode | Policy source | First consumer |
 | --- | --- | --- |
-| Standalone Macus | Macus supplies the deployment baseline through trusted provisioning. The appliance owner declares local grants within it. | Macus authenticates against its gateway and selects its one appliance. Its ExOS authorizes and audits. |
-| Opsmaru-managed cloud host | Operators define policy centrally in Opsmaru. Opsmaru publishes the host's policy with a revision and expiry. | Opsmaru authenticates, checks access to the target and routes to an explicit enrolled host ID. ExOS on that host makes the final decision. |
-| Standalone ExOS | The local operator installs the policy through protected local configuration. | ExOS authenticates direct clients and evaluates local policy through the same dispatcher. |
+| `baseline` | A provisioning authority installs a baseline. The local owner declares grants within it. Effective authority is the intersection of verified caller scopes, baseline and owner grants. | Macus appliance |
+| `enrolled` | A central authority issues target-bound policy with a revision and expiry. Effective authority is the intersection of verified caller scopes and the active policy. | Opsmaru-managed cloud host |
+| `standalone` | The local operator installs policy through protected local configuration. | Direct ExOS operators |
 
-The ExOS policy format describes principal and target grants, operation and resource limits, and approval requirements. Version the format independently of policy revisions and cassette versions. Macus's effective authority is the intersection of the verified caller scopes, baseline constraints, and local grants. Opsmaru's fleet policy is the grant source on enrolled cloud hosts. Incus restrictions in the host remain independent safety limits. Central routing grants bound what an agent can submit and the host evaluates operation-specific policy.
+Trusted deployment configuration selects the mode. Changing the mode discards the active policy, enrollment and pending approvals. A local operator can reconfigure an enrolled host as standalone, but the host keeps no central authority afterwards.
 
-The trusted provisioning or enrollment channel can activate policy. It authenticates the configured issuer and intended target or enrollment generation, validates the complete revision, and activates it atomically. Keep the last verified revision and expiry in protected storage across restarts. Reject older revisions. Reissuing a policy with earlier rules uses a new revision. A bounded validity period lets a disconnected host continue with a verified policy and bounds how long it can accept writes after losing contact. Reconnection reconciles the active host revision. Missing, expired or unusable policy makes the target unavailable for governed writes.
+**Policy content is an allowlist.** Grants name principals, targets, operations, projects, image identities, image remotes, profiles, networks, instance types, config keys, device types and resource limits. Anything not listed is denied. The settings that `opsmaru-incus` treats as restricted, such as `raw.*` and `security.privileged`, need an explicit grant and an approval. Keys outside its restricted list, such as `security.nesting` and `linux.sysctl.*`, still need a grant. Version the policy format independently of policy revisions and cassette versions.
 
-Per-gateway workload rules would need to be copied for direct callers. Evaluating the same declarative contract at the execution boundary keeps that behavior shared.
+**One revision has one meaning.** For a given issuer and target generation, a higher revision activates, the same revision with the same digest is an idempotent reinstall, the same revision with different contents is rejected, and an older revision is rejected. Reissuing earlier rules uses a new revision.
 
-### 2. Register the contract and bind an optional provider
+**Effective policy identity.** Every decision records the identity of the policy that governed it. In `baseline` mode that is the baseline revision, the owner-grant revision and the digest of the effective policy. In the other modes it is the issuer, revision and digest.
 
-Provisioning selects a trusted provider package already installed on the execution host, a verified cassette with a pinned digest, and a target binding configured by the deployment. ExOS indexes the cassette and registers dispatch only when the provider supports that version and target. Use protected configuration to reference the provider credential.
+**Activation and in-flight work.** Activation is atomic. An admission records the policy identity it was decided under. A new policy applies to admissions whose final check starts after activation commits. An admission that already passed its final check completes under the earlier identity and its audit says so.
 
-The Macus appliance and the Opsmaru cloud image each compose ExOS, the same optional Incus adapter, and local Incus. An Opsmaru cloud VM boots ExOS directly. The adapter uses `opsmaru-incus` with explicitly scoped backend authority. The first slice uses the shared `incus_instance_create` ID and schemas. The provider is responsible for interpreting Incus inputs, including defaults and approved image references. Policy and approval bind the normalized values that actually reach Incus. Use a verified image identity when the rules depend on identity and refuse an input that cannot be resolved within policy. Incus projects enforce resource limits and sensitive configuration restrictions.
+**Expiry and clocks.** An `enrolled` host persists the last verified revision, digest, expiry and a time high-water mark in protected storage. Time that moves behind the high-water mark makes the policy unusable until the host refreshes it. Losing protected storage leaves the host without policy or enrollment, and it must re-enroll with a new enrollment generation. This prevents a restored disk from accepting an older revision.
 
-The existing Macus executor supplies a reference for binding the shared handler. Hosting the new adapter next to Incus keeps policy admission, audit, and execution in one process boundary and avoids a return trip to the macOS host. A cassette supplies schemas. The provider package and protected target binding supply the implementation and authority.
+**Missing policy.** Without a valid policy, governed operations are hidden from discovery and both governed reads and writes are refused. ExOS core capabilities that do not depend on a governed provider continue to work.
 
-### 3. Route identities separately from workloads
+### 2. Bind an optional provider with scoped Incus authority
+
+Provisioning selects a trusted provider package already installed on the execution host, a verified cassette with a pinned digest, and a target binding configured by the deployment. ExOS indexes the cassette and registers dispatch only when the provider supports that version and target.
+
+The Macus appliance and the Opsmaru cloud image each compose ExOS, the same optional Incus adapter, and local Incus. An Opsmaru cloud VM boots ExOS directly. The adapter uses `opsmaru-incus` with the first slice's shared `incus_instance_create` ID and schemas.
+
+The adapter runs in the ExOS process, which the architecture keeps unprivileged. Its Incus credential is a restricted client certificate limited to the governed projects. It never uses an unrestricted certificate or the local admin socket, because either is equivalent to root on the host. Each governed project is an Incus restricted project, so Incus enforces hard limits and rejects privileged settings even if ExOS admits them by mistake. A provider whose credential or project is not restricted does not register.
+
+### 3. Keep the gateway thin and let ExOS own the operations
 
 ```mermaid
 flowchart TD
-    MA["Agent"] --> MG["Macus /mcp"]
-    MB["Macus baseline and local owner grants"] -.-> ME["Appliance ExOS<br/>Policy, approval and audit"]
-    MG -->|"Verified principal and local target"| ME
-    ME -->|"Allowed"| MI["Incus provider → local Incus"]
+    MA["Agent"] --> MG["Macus /mcp<br/>authentication and routing"]
+    MB["Baseline and owner grants"] -.-> ME["Appliance ExOS<br/>Contracts, policy, approval, receipt and audit"]
+    MG -->|"vsock, signed request assertion"| ME
+    ME -->|"Admitted plan"| MI["Incus provider → local Incus"]
 
-    OA["Agent"] --> OG["Opsmaru /mcp"]
-    OP["Opsmaru policy authority"] -.-> OE["Selected cloud host ExOS<br/>Policy, approval and audit"]
-    OG -->|"Verified principal and enrolled host ID"| OE
-    OE -->|"Allowed"| OI["Incus provider → local Incus"]
+    OA["Agent"] --> OG["Opsmaru /mcp<br/>authentication, target check and routing"]
+    OP["Central policy authority"] -.-> OE["Selected cloud host ExOS<br/>Contracts, policy, approval, receipt and audit"]
+    OG -->|"Private transport, signed request assertion"| OE
+    OE -->|"Admitted plan"| OI["Incus provider → local Incus"]
 ```
 
-Both gateways forward structured calls over authenticated private transport. Bind the verified principal and scopes, operation, target, contract version, deadline and correlation identity to the trusted request. On Opsmaru, include the enrollment generation. The receiving ExOS verifies the sender and target binding. Agent-provided arguments never determine the backend address, transport or credentials. The Incus connection uses its own credential. The first implementation requires an explicit target ID for centrally routed writes, with no automatic substitution if the target is unavailable.
+Agents connect to their gateway rather than to each ExOS host. The gateway already owns user and agent authentication, an ExOS inside a Mac guest has no public endpoint, and a fleet agent should not hold one endpoint and credential per host.
 
-### 4. Commit the authorization decision before calling Incus
+**Forwarding contract.** Gateways forward over authenticated private transport, such as vsock for the Macus appliance. Each request carries a gateway-signed assertion that names the principal and scopes, target ID, enrollment generation, operation, contract version, request digest, dispatch ID, deadline and a unique assertion ID. ExOS verifies the gateway key, audience, expiry and digest, and accepts each assertion ID once. Agent-provided arguments never determine the backend address, transport or credentials.
 
-Use the ExOS MVP dispatcher for search and execute. Search filters by caller and target. Execute resolves policy-relevant resources, checks current authority and any approval, and commits the attempt and mutation intent before dispatch. Recheck the active policy and approval prerequisites immediately before invoking the provider. Include principal, target, operation, policy revision, correlation ID and the native operation reference when available in the audit outcome.
+**Trust assumptions.** A gateway that holds its signing key can assert any principal it serves. In `enrolled` mode the central authority issues policy, vouches for identity and routes calls, so compromising it grants whatever its policy allows. Host-side enforcement protects against agent misuse, policy drift between gateway and host, and substituted targets. It does not protect against a compromised central authority. Incus restricted projects and the scoped provider credential remain the backstop.
 
-A denied call or failed audit commit reaches no Incus mutation. A reply lost after dispatch produces an indeterminate outcome. Reconcile using the stored native reference or an authorized read. Keep automated replay disabled.
+**Private listener.** In `baseline` and `enrolled` modes ExOS accepts agent calls only from configured gateways. Its direct agent MCP listener is disabled. Operator recovery stays available. In `standalone` mode ExOS serves agents directly through the same dispatcher.
+
+**Discovery.** The gateway does not keep its own copy of governed contracts. The Macus gateway forwards `search` to its appliance and merges the results with its own host operations, such as VM lifecycle. Each source keeps its own cassette, so names cannot collide. The Opsmaru gateway searches the selected target, or a cache keyed by target and contract version that is refreshed when the host reports a change. An operation the target cannot run is not advertised as executable.
+
+**Orchestration.** Multi-step work on one host, such as create, configure and start, belongs in ExOS. Placement, migration and failover across hosts belong to the central authority. ExOS never requires an orchestration service.
+
+### 4. Select the target with an input field
+
+The Dex `execute` tool accepts only `cassette`, `operation_id` and `input`, and rejects extra properties. The agent therefore names the target inside `input`. Following Opsmaru's compute proposal, the shared schema gains an optional `target_id`. A central gateway requires it for writes. A gateway with one local target accepts an omitted or matching value and refuses a different one. The gateway moves `target_id` into the signed forwarding assertion, ExOS binds it as the execution target and the provider never receives it. The `support-macos-and-linux-environments` change selects targets with an `environment` argument. The two should converge on one reserved selector name before either is implemented.
+
+Governance metadata is an optional, additive `governance` object in the shared result and error schemas. Ungoverned callers never see it. Existing fields keep their meaning.
+
+Request through Opsmaru `/mcp`:
+
+```json
+{
+  "cassette": "opsmaru_incus",
+  "operation_id": "incus_instance_create",
+  "input": {
+    "target_id": "tgt_7c1f9e",
+    "project": "agents",
+    "name": "build-42",
+    "image": { "remote": "images", "alias": "debian/12" },
+    "start": true
+  }
+}
+```
+
+Native acceptance, observed to completion:
+
+```json
+{
+  "cassette": "opsmaru_incus",
+  "operation_id": "incus_instance_create",
+  "source": "opsmaru_incus",
+  "result": {
+    "status": "completed",
+    "operation_id": "b1e3…",
+    "operation": { "…": "native Operation snapshot" },
+    "waited_seconds": 4,
+    "governance": {
+      "stage": "completed",
+      "target_id": "tgt_7c1f9e",
+      "enrollment_generation": 3,
+      "policy": { "issuer": "opsmaru", "revision": 18, "digest": "sha256:…" },
+      "plan_digest": "sha256:…",
+      "dispatch_id": "dsp_51a0…",
+      "correlation_id": "cor_93d2…"
+    }
+  }
+}
+```
+
+Denial before native submission:
+
+```json
+{
+  "cassette": "opsmaru_incus",
+  "operation_id": "incus_instance_create",
+  "source": "opsmaru_incus",
+  "dispatched": true,
+  "operation_error": {
+    "error": {
+      "kind": "policy_denied",
+      "message": "config key security.nesting is not granted",
+      "governance": { "stage": "not_submitted", "target_id": "tgt_7c1f9e", "policy": { "…": "…" }, "dispatch_id": "dsp_51a0…", "correlation_id": "cor_93d2…" }
+    }
+  }
+}
+```
+
+Uncertain submission:
+
+```json
+{
+  "cassette": "opsmaru_incus",
+  "operation_id": "incus_instance_create",
+  "source": "opsmaru_incus",
+  "result": {
+    "status": "uncertain",
+    "operation_id": null,
+    "operation": null,
+    "waited_seconds": 0,
+    "governance": { "stage": "indeterminate", "target_id": "tgt_7c1f9e", "plan_digest": "sha256:…", "dispatch_id": "dsp_51a0…", "correlation_id": "cor_93d2…" }
+  }
+}
+```
+
+Dex sets `dispatched: true` on every executor error, because it only knows that the gateway executor ran. `governance.stage` is the authoritative outcome for governed calls. `not_submitted` means no native request was sent. `accepted` means Incus returned an operation ID that was not yet observed to finish. `completed` means the outcome was observed. `indeterminate` means a native request may have been accepted. Operation documentation tells agents to read the stage. A Dex error kind that executors can mark as not dispatched would remove the mismatch and is an open question.
+
+### 5. Prepare, approve and submit one exact plan
+
+Execution has three steps.
+
+1. **Prepare.** A read-only adapter step resolves every policy-relevant value: project, instance name, type, full image fingerprint and remote, the ordered profiles and the config and devices they expand to, explicit config and devices, and the start flag. An ambiguous fingerprint prefix or an unresolvable alias is refused. The result is a canonical plan and its digest.
+2. **Decide.** ExOS evaluates the plan, including expanded profile contents, against the allowlist and checks any approval bound to the plan digest.
+3. **Submit.** The adapter sends exactly the planned body. It sends the full fingerprint, never the alias. Submission refuses to run if the plan digest does not match the admitted one.
+
+Moving an alias after approval therefore cannot change what reaches Incus. If the approved fingerprint is no longer available, the submission fails without falling back to the alias.
+
+**Approvals.** An approval binds the approver, principal, target, enrollment generation, operation, plan digest and expiry, and is single-use. The approver must be authorized by the host's active policy. A requester cannot approve their own request. On a centrally routed write, the central service relays the approver's decision as a signed approval assertion that the host verifies against its policy. The preview returned to the approver shows the planned values.
+
+### 6. Claim a durable receipt before submission
+
+ExOS reuses Opsmaru's dispatch ID and receipt contract. The gateway persists a stable dispatch ID before forwarding. ExOS keys receipts by gateway, target generation and dispatch ID. In one transaction it claims the ID, binds it to the principal, target generation, plan digest and policy identity, records the mutation intent, and consumes any approval. Only then does it submit.
+
+An identical redelivery returns the stored receipt and its current stage. Reusing a dispatch ID with a different plan is rejected. Concurrent deliveries contend for the same claim, so at most one submits. After a restart, a claimed receipt without a terminal outcome is reconciled from the stored native operation ID or by looking up the planned instance name in the planned project. Incus rejects a second instance with the same name in a project, which backs up the receipt if it were lost. Nothing resubmits automatically.
+
+### 7. Close alternative write paths in governed mode
+
+Governing only `create` would be undone by an ungoverned update or exec. While governed mode is active for a target, gateway credentials issued to agents reach no mutating Incus operation for that target except through ExOS admission. This covers composite and native MCP operations, the native Incus API and Docker. Write operations without a governed provider are unavailable to those credentials. Reads stay available under policy. Operators keep separate credentials for recovery.
 
 ## Risks / Trade-offs
 
-- A direct route could bypass ExOS. Keep governed credentials separate from native operator credentials and disable the direct write executor for the governed operation. Operators retain independent access for recovery.
-- Target or policy state can change after discovery. Bind execution to the enrolled identity and recheck the active policy on the target.
-- Policy constraints can drift from Incus configuration. Verify the adapter uses the admitted project, image, profile and network, and use Incus-side restrictions to enforce configured hard limits.
+- **A direct route could bypass ExOS.** Decision 7 closes the gateway paths, and the restricted Incus credential limits what a leaked ExOS credential can do.
+- **Target or policy state can change after discovery.** Execution binds the enrolled identity and the target generation, and the final check uses the active policy.
+- **Policy can drift from Incus configuration.** The plan is checked against the allowlist, and Incus restricted projects enforce hard limits on their own.
+- **A compromised gateway or central authority.** This is the stated trust assumption in Decision 3. The scoped credential and restricted projects bound the damage.
+- **Additive changes to a shared schema.** Adding `target_id` and `governance` needs a version negotiated between the gateway, `opsmaru-incus` and ExOS. A host that does not support the version does not advertise the operation as executable.
 
 ## Migration Plan
 
 1. Keep the MVP and existing operator paths independently usable. Add one opt-in governed mode, then install the provider, verified cassette and deployment policy through the trusted configuration path.
-2. Enable the governed create operation on an isolated Macus appliance and an isolated Opsmaru-managed ExOS cloud host. Preserve the shared operation schema and qualify supported workload images.
-3. On rollback, withdraw governed discovery and reject new governed writes. Keep workload state and audit data. Authorized operators continue to use the independent recovery path.
+2. Enable governed create on an isolated Macus appliance and an isolated Opsmaru-managed ExOS cloud host. Close the alternative write paths for governed credentials on those targets at the same time. Qualify supported workload images.
+3. On rollback, withdraw governed discovery and reject new governed writes. Keep workload state, receipts and audit data until uncertain work is reconciled. Authorized operators continue to use the independent recovery path.
+
+## Open Questions
+
+| Question | Options and evidence |
+| --- | --- |
+| Not-dispatched errors in Dex | Add a Dex error kind that an executor can mark as not dispatched, or keep `governance.stage` as the only signal. Decide with the tama-dex maintainers before task 2.5. |
+| Reserved target selector name | `target_id` follows Opsmaru. The macOS and Linux environment change uses `environment`. Pick one name before either change is implemented. |
+| Allowlist defaults | Decide which config keys and device types the default baseline grants, starting from the keys `opsmaru-incus` allows without host approval. |
