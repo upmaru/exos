@@ -59,26 +59,37 @@ The adapter runs in the ExOS process, which the architecture keeps unprivileged.
 flowchart TD
     MA["Agent"] --> MG["Macus /mcp<br/>authentication and routing"]
     MB["Baseline and owner grants"] -.-> ME["Appliance ExOS<br/>Contracts, policy, approval, receipt and audit"]
-    MG -->|"vsock, signed request assertion"| ME
+    MG -->|"Private HTTP over vsock, signed assertion"| ME
     ME -->|"Admitted plan"| MI["Incus provider → local Incus"]
 
     OA["Agent"] --> OG["Opsmaru /mcp<br/>authentication, target check and routing"]
     OP["Central policy authority"] -.-> OE["Selected cloud host ExOS<br/>Contracts, policy, approval, receipt and audit"]
-    OG -->|"Private transport, signed request assertion"| OE
+    OG -->|"Private execution API, signed assertion"| OE
     OE -->|"Admitted plan"| OI["Incus provider → local Incus"]
 ```
 
 Agents connect to their gateway rather than to each ExOS host. The gateway already owns user and agent authentication, an ExOS inside a Mac guest has no public endpoint, and a fleet agent should not hold one endpoint and credential per host.
 
-**Forwarding contract.** Gateways forward over authenticated private transport, such as vsock for the Macus appliance. Each request carries a gateway-signed assertion that names the principal and scopes, target ID, enrollment generation, operation, contract version, request digest, dispatch ID, deadline and a unique assertion ID. ExOS verifies the gateway key, audience, expiry and digest, and accepts each assertion ID once. Agent-provided arguments never determine the backend address, transport or credentials.
+**Forwarding contract.** Gateways forward over authenticated private transport, such as vsock for the Macus appliance. Each private request carries a gateway-signed assertion binding the principal and scopes, target ID and applicable enrollment generation, method, resource (including the event cursor), request digest, deadline and unique assertion ID. Submissions also bind the operation, selected contract version and stable dispatch ID. A redelivery uses a fresh assertion for the same dispatch ID and payload. ExOS verifies the gateway key, audience, expiry and digest, and accepts each assertion ID once. Agent-provided arguments never determine the backend address, transport or credentials.
 
 **Trust assumptions.** A gateway that holds its signing key can assert any principal it serves. In `enrolled` mode the central authority issues policy, vouches for identity and routes calls, so compromising it grants whatever its policy allows. Host-side enforcement protects against agent misuse, policy drift between gateway and host, and substituted targets. It does not protect against a compromised central authority. Incus restricted projects and the scoped provider credential remain the backstop.
 
-**Private listener.** In `baseline` and `enrolled` modes ExOS accepts agent calls only from configured gateways. Its direct agent MCP listener is disabled. Operator recovery stays available. In `standalone` mode ExOS serves agents directly through the same dispatcher.
+**Private listener.** In `baseline` and `enrolled` modes ExOS accepts agent calls only from configured gateways. Its direct agent MCP listener is disabled. Operator recovery stays available. Only `standalone` ExOS serves agent MCP at `/mcp`. Its Dex search and execute adapter calls the dispatcher in-process. Managed gateways terminate MCP themselves and translate those calls to the following private interface.
 
-**Discovery.** The gateway does not keep its own copy of governed contracts. The Macus gateway forwards `search` to its appliance and merges the results with its own host operations, such as VM lifecycle. Each source keeps its own cassette, so names cannot collide. The Opsmaru gateway searches the selected target, or a cache keyed by target and contract version that is refreshed when the host reports a change. An operation the target cannot run is not advertised as executable.
+| Private HTTP route | Contract |
+| --- | --- |
+| `GET /capabilities` | Return operations and supported contract versions visible to the verified caller on the selected host. Macus merges these descriptors with its host-operation cassette for MCP search. |
+| `POST /executions` | Submit an ordered `steps` list with stable step IDs. This slice accepts exactly one step. Return HTTP 202 with an `execution_id` and status location only after ExOS durably records the submission and its dispatch ID. |
+| `GET /executions/{id}` | Return the authoritative execution and per-step state, including native references and governed outcomes when known. |
+| `GET /executions/{id}/events?after={sequence}` | Return committed events in sequence order after the exclusive cursor. A reachable host can also stream them as server-sent events. |
 
-**Orchestration.** Multi-step work on one host, such as create, configure and start, belongs in ExOS. Placement, migration and failover across hosts belong to the central authority. ExOS never requires an orchestration service.
+Route paths are unversioned. The gateway chooses a supported operation version from discovery and signs it into the submission. ExOS rejects an unsupported version before admission. HTTP 202 acknowledges host receipt. The existing governed stage `accepted` requires Incus to have returned a native operation ID. The gateway maps host outcomes to the agent-facing Dex examples below.
+
+The host assigns one execution ID per authenticated dispatch. The durable record binds the original request digest and caller to this ID. A matching redelivery returns that execution even if its step is already complete. The step’s admission transaction still owns approval consumption and the mutation intent. Closing the HTTP connection does not cancel the execution.
+
+ExOS records committed state transitions with a monotonically increasing sequence per execution. Status, event replay and live subscriptions check current access to the caller’s execution on the bound target and generation. The gateway resumes after its last processed sequence and deduplicates by execution ID and sequence. If the cursor has aged out, it reads the authoritative status and resumes from the sequence in that snapshot. Macus and Opsmaru can relay these events on an authorized Phoenix Channel for UI clients or as MCP progress notifications for an active agent request. An outbound-only host can carry the same messages over the Opsmaru connector.
+
+**Follow-on for multiple steps.** ExOS owns bounded, ordered work on one host. Validate the complete list and supported contract versions before starting. Check current policy and required approvals at each step, with a stable receipt per step. Stop on denial, failure or an indeterminate outcome. Preserve completed effects and report which later steps never started. Redelivery returns the existing execution. Qualify this in a separate change by disconnecting the gateway after the first of two creates and recovering both outcomes with exactly two native submissions. Cross-host placement, migration and failover stay with the central authority.
 
 ### 4. Select the target with an input field
 
@@ -101,6 +112,25 @@ Request through Opsmaru `/mcp`:
   }
 }
 ```
+
+For that call, the private `POST /executions` body on the selected host is:
+
+```json
+{
+  "steps": [{
+    "step_id": "create",
+    "operation_id": "incus_instance_create",
+    "input": {
+      "project": "agents",
+      "name": "build-42",
+      "image": { "remote": "images", "alias": "debian/12" },
+      "start": true
+    }
+  }]
+}
+```
+
+The signed assertion binds the target, selected contract version, body digest and dispatch ID. After recording the request, ExOS returns HTTP 202 with `Location: /executions/ex_42` and `{"execution_id":"ex_42"}`. The gateway uses that resource to recover the execution and render the following MCP outcomes.
 
 Native acceptance, observed to completion:
 

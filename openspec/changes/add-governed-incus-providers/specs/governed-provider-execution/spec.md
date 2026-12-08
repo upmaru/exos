@@ -41,7 +41,7 @@ The Incus provider SHALL use a restricted backend credential limited to the gove
 
 ### Requirement: Gateway forwarding contract
 
-ExOS SHALL accept a forwarded call only with a gateway-signed assertion naming the principal and scopes, target ID, enrollment generation where applicable, operation, contract version, request digest, dispatch ID, deadline and a unique assertion ID. ExOS SHALL verify the gateway key, audience, expiry and request digest, and SHALL accept each assertion ID once. Agent-provided arguments SHALL NOT determine the backend address, transport or credentials.
+ExOS SHALL accept a forwarded call only with a gateway-signed assertion naming the principal and scopes, target ID, enrollment generation where applicable, HTTP method, resource and query, request digest, deadline and a unique assertion ID. For submissions the assertion SHALL also bind the operation, negotiated contract version and stable dispatch ID. ExOS SHALL verify the gateway key, audience, expiry and request digest, and SHALL accept each assertion ID once. Agent-provided arguments SHALL NOT determine the backend address, transport or credentials.
 
 #### Scenario: Replayed assertion
 
@@ -60,7 +60,7 @@ ExOS SHALL accept a forwarded call only with a gateway-signed assertion naming t
 
 ### Requirement: Gateway-only agent access in governed modes
 
-In `baseline` and `enrolled` modes ExOS SHALL accept agent calls only from configured gateways over private transport and SHALL disable its direct agent MCP listener. In `standalone` mode ExOS SHALL serve agents directly through the same dispatcher. Operator recovery access SHALL remain available in every mode.
+In `baseline` and `enrolled` modes ExOS SHALL accept agent calls only through the private HTTP/JSON execution API from configured gateways and SHALL disable its direct agent MCP listener. Only in `standalone` mode SHALL ExOS serve agent MCP at `/mcp`. Its adapter SHALL call the same dispatcher in-process. Operator recovery access SHALL remain available in every mode.
 
 #### Scenario: Agent connects directly to a governed host
 
@@ -98,12 +98,42 @@ The agent SHALL select the execution target with an optional `target_id` field i
 
 ### Requirement: Discovery reflects the selected target
 
-Gateway discovery SHALL return governed contracts as reported by the target's ExOS for its active contract version. A gateway SHALL NOT advertise an operation as executable on a target that cannot run it.
+The private `GET /capabilities` route SHALL return the operations and supported contract versions visible to the verified caller on the bound target. Gateways SHALL use this discovery for agent MCP search and select a supported version for submission. A gateway SHALL NOT advertise an operation as executable on a target that cannot run it.
 
 #### Scenario: Hosts with different provider versions
 
 - **WHEN** two enrolled hosts run provider versions that support different contract versions
 - **THEN** discovery for each host shows the contract that host supports, and execution with the other version is refused before admission
+
+### Requirement: Durable HTTP execution resource
+
+The private API SHALL expose unversioned resource paths. In this slice `POST /executions` SHALL accept exactly one step with a stable step ID on the bound host. For a new valid submission it SHALL return HTTP 202, an execution ID and status location only after committing a durable execution record bound to the caller, target, generation where applicable, dispatch ID and request digest. Native acceptance SHALL require evidence from the provider. A caller disconnect SHALL NOT cancel recorded work.
+
+#### Scenario: Submission response lost
+
+- **WHEN** the gateway receives no response after the host recorded a submission and redelivers the same request under the same dispatch ID with a fresh valid assertion
+- **THEN** ExOS returns the existing execution ID and state, including after restart, and Incus receives at most one create
+- **AND** reuse with different content or by a different principal cannot dispatch work or disclose the existing execution
+
+#### Scenario: Batch submitted to a single-step host
+
+- **WHEN** a submission contains zero or multiple steps
+- **THEN** ExOS rejects the entire request before starting any step
+
+### Requirement: Authorized execution status and resumable progress
+
+ExOS SHALL serve authoritative execution and per-step status at `GET /executions/{id}`, including the latest committed event sequence. It SHALL expose committed transitions at `GET /executions/{id}/events?after={sequence}` in increasing sequence order after the supplied cursor. Status reads, replay and live delivery SHALL enforce current caller, target and applicable generation authorization. Gateways SHALL relay only events their client may observe.
+
+#### Scenario: Gateway reconnects during a create
+
+- **WHEN** a gateway disconnects after receiving one event and the host records a further transition
+- **THEN** the gateway can recover later events using its last processed sequence and obtain the same outcome from the status resource without submitting another create
+- **AND** if the requested history has expired, the host signals the cursor gap so the gateway can resume from the authoritative snapshot and its sequence
+
+#### Scenario: Progress access withdrawn
+
+- **WHEN** access to an execution is withdrawn while a client is subscribed
+- **THEN** subsequent status reads, replay and live delivery reveal no further execution data to that client
 
 ### Requirement: Exact native plan
 
