@@ -8,9 +8,13 @@
       linuxSystems = [ "aarch64-linux" "x86_64-linux" ];
     in {
       nixosModules.exos = import ./nix/modules/exos.nix;
+      nixosModules.ingress = import ./nix/modules/ingress.nix;
       nixosModules.vz-guest = import ./nix/modules/vz-guest.nix;
 
       checks.x86_64-linux = {
+        ingress = import ./nix/tests/ingress.nix {
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+        };
         service = import ./nix/tests/service.nix {
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };
