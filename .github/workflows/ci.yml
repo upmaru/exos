@@ -80,6 +80,8 @@ jobs:
           nix eval --raw --no-update-lock-file .#nixosConfigurations.pi4.config.system.build.sdImage.drvPath
       - name: Boot NixOS and exercise the service
         run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.service
+      - name: Exercise on-demand Caddy ingress and persistent local CA
+        run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.ingress
       - name: Boot the VZ guest disk image under UEFI
         run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.vz-image
 
