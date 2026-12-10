@@ -45,15 +45,19 @@ Trusted deployment configuration selects the mode. Changing the mode discards th
 
 **Missing policy.** Without a valid policy, governed operations are hidden from discovery and both governed reads and writes are refused. ExOS core capabilities that do not depend on a governed provider continue to work.
 
-### 2. Bind an optional provider with scoped Incus authority
+### 2. Install providers independently of the ExOS release
 
-Provisioning selects a trusted provider package already installed on the execution host, a verified cassette with a pinned digest, and a target binding configured by the deployment. ExOS indexes the cassette and registers dispatch only when the provider supports that version and target.
+Each optional NixOS provider module selects a pinned service package, an installed manifest and a `.tama-cassette` artifact in the same system closure. Macus selects the module in its appliance image, Opsmaru selects it in its enrolled host image, and a standalone operator can enable it directly. The provider release owns the operation contract and produces the matching cassette. The deployment pins those artifacts together. The cassette contains the searchable operation descriptions and schemas. The service supplies the executable behavior. Only the intended local service can read its runtime credential, which is supplied outside the Nix store.
 
-Macus selects and pins the guest Mix release in its appliance image. Opsmaru does the same for its cloud host image. Both can include the same optional OTP application, `:exos_incus`, with its verified cassette. The provider implements the ExOS prepare/submit interface and depends on `:opsmaru_incus` for the Incus client, shared schemas and native operation handling. ExOS core builds and boots without either package. Provisioning binds the installed provider to local Incus with a host-specific scoped credential. In standalone mode the local operator selects the composition.
+The installation manifest identifies the provider and package version, the cassette SHA-256, the local provider protocol version, and the permitted operation IDs and contract versions. Trusted provisioning supplies the provider endpoint, target binding and binding generation separately. At startup and after an upgrade, ExOS verifies the installed artifacts and the running provider against the manifest and target, then atomically activates the matching entries in its Tama Dex registry. The host can register them from its local closure while offline. Discovery ranks only the operations in the verified manifest, cassette and running provider intersection that current policy permits. Execution checks the same binding and current policy again. Installation alone grants no caller access. Removal, a failed provider, an incompatible version or a mismatched digest withdraws that binding's capabilities. Existing history and unrelated core services remain available. Reinstalling an unchanged tuple reuses its registry entry. A package or cassette upgrade activates a new binding only after verification.
 
-For restricted inputs the adapter satisfies the shared handler’s `allow_restricted?` hook only for settings covered by the host’s admitted plan and validated approval. A gateway scope alone cannot satisfy that hook. The first governed operation uses the shared `incus_instance_create` contract. Expose preparation and prepared-plan submission in `:opsmaru_incus` so the provider can pause for admission and existing direct callers can use the same implementation.
+Package `exos-incus` as its own supervised unprivileged service. The service can ship an OTP release that uses `:opsmaru_incus`. The ExOS core Mix project and release carry neither Incus package. Generate the first governed cassette from the pinned composite schema for `incus_instance_create` and the negotiated governed input and result shapes. Retain the explicit operation allowlist at registration even with a narrow cassette. The full Incus cassette remains available for existing native client integrations. Its broad catalogue grants no authority through this provider.
 
-The adapter runs in the ExOS process, which the architecture keeps unprivileged. Its Incus credential is a restricted client certificate limited to the governed projects. It never uses an unrestricted certificate or the local admin socket, because either is equivalent to root on the host. Each governed project is an Incus restricted project, so Incus enforces hard limits and rejects privileged settings even if ExOS admits them by mistake. A provider whose credential or project is not restricted does not register.
+The provider exposes typed gRPC over one private Unix socket provisioned by the host. A protected socket directory and verified service identities limit the channel to the configured ExOS core and provider. The protocol supports version and capability discovery, read-only plan preparation, submission of an admitted plan, and receipt lookup and observation. Bound messages, concurrent calls and deadlines. The local protocol version is independent of the gateway's unversioned HTTP execution routes and of operation contracts. Agent input selects an operation and target through the gateway contract. Provisioning controls provider endpoints, peers and credentials.
+
+The adapter supplies `allow_restricted?` only for the restricted settings covered by the exact admitted plan and validated approval. The Incus certificate is available only to the provider service and limited to configured restricted projects. The provider uses neither the Incus admin socket nor an unrestricted certificate. Incus restrictions enforce limits independently of ExOS. The shared `:opsmaru_incus` implementation provides the read-only preparation and prepared-plan submission so direct and governed callers can reuse native validation.
+
+ExOS commits the step receipt and admission before submitting. The provider accepts the authenticated core's exact execution and step receipt, canonical plan digest, operation contract version and installed binding generation. Before forwarding, it durably fences that receipt against duplicate or changed submission. A provider-local replay guard may retain minimal receipt evidence. ExOS remains authoritative for history, policy, approvals and outcomes. Disable submit retries and hedging. A transport timeout, provider restart or unproven replay-guard continuity after replacement or rollback leaves the outcome indeterminate unless attributable evidence resolves it. Observation can recover a native operation reference. The system never sends the possible mutation again. Use the recorded admission for already admitted work. A new provider generation requires a fresh binding check before admitting pending work.
 
 ### 3. Keep the gateway thin and let ExOS own the operations
 
@@ -62,7 +66,7 @@ flowchart TD
     MA["Agent"] --> MG["Macus /mcp<br/>authentication and routing"]
     MB["Baseline and owner grants"] -.-> ME["Appliance ExOS<br/>Contracts, policy, approval, receipt and audit"]
     MG -->|"Private HTTP over vsock, signed assertion"| ME
-    ME -->|"Admitted plan"| MP["Guest exos_incus → opsmaru_incus"]
+    ME -->|"Private gRPC over Unix socket"| MP["Guest exos-incus service<br/>Uses opsmaru_incus"]
     MP --> MI["Appliance Incus daemon"]
     MC["Incus CLI with operator credential"] --> MN["Macus /1.0 native gateway"]
     MN -->|"Host-side opsmaru_incus proxy"| MI
@@ -70,7 +74,8 @@ flowchart TD
     OA["Agent"] --> OG["Opsmaru /mcp<br/>authentication, target check and routing"]
     OP["Central policy authority"] -.-> OE["Selected cloud host ExOS<br/>Contracts, policy, approval, receipt and audit"]
     OG -->|"Private execution API, signed assertion"| OE
-    OE -->|"Admitted plan"| OI["Incus provider → local Incus"]
+    OE -->|"Private gRPC over Unix socket"| OI["Local exos-incus service<br/>Uses opsmaru_incus"]
+    OI --> OIN["Host Incus daemon"]
 ```
 
 | Macus entry point | Caller and route | Execution and history |
@@ -108,7 +113,7 @@ The submitter needs a current policy grant to read their own execution. An assig
 
 ### 4. Select the target with an input field
 
-The Dex `execute` tool accepts only `cassette`, `operation_id` and `input`, and rejects extra properties. The agent therefore names the target inside `input`. Following Opsmaru's compute proposal, the shared schema gains an optional `target_id`. A central gateway requires it for writes. A gateway with one local target accepts an omitted or matching value and refuses a different one. The gateway moves `target_id` into the signed forwarding assertion, ExOS binds it as the execution target and the provider never receives it. The `support-macos-and-linux-environments` change selects targets with an `environment` argument. At this gateway boundary the public selector is `target_id`. Any adapter for the environment contract maps its selected environment to the same trusted dispatcher target and rejects conflicting selectors.
+The Dex `execute` tool accepts only `cassette`, `operation_id` and `input`, and rejects extra properties. The agent therefore names the target inside `input`. Following Opsmaru's compute proposal, the shared schema gains an optional `target_id`. A central gateway requires it for writes. A gateway with one local target accepts an omitted or matching value and refuses a different one. The gateway moves `target_id` into the signed forwarding assertion. ExOS resolves the trusted provider binding and strips the caller-supplied selector before calling the provider. The `support-macos-and-linux-environments` change selects targets with an `environment` argument. At this gateway boundary the public selector is `target_id`. Any adapter for the environment contract maps its selected environment to the same trusted dispatcher target and rejects conflicting selectors.
 
 Governance metadata is an optional, additive `governance` object in the shared result and error schemas. Ungoverned callers never see it. Existing native result fields keep their meaning. Every response about a recorded execution carries its `execution_id`. A request rejected before recording has no execution ID. For a bounded wait ending before a native outcome exists, the negotiated governed response schema accepts a `result` with governance metadata alone. The read-only `execution_status` operation in the gateway’s own cassette takes `target_id` and `execution_id` through ordinary Dex execute and reads the host snapshot under the caller's current authority.
 
@@ -253,17 +258,28 @@ Publish a reconciliation window. Retain unfinished and indeterminate executions,
 
 Governing only `create` would be undone by an ungoverned update or exec. While governed mode is active for a target, gateway credentials issued to agents reach no mutating Incus operation for that target except through ExOS admission. This covers composite and native MCP operations, the native Incus API and Docker. Write operations without a governed provider are unavailable to those credentials. Reads stay available under policy. Operators keep separate credentials for recovery.
 
+### 8. Follow-on for governed Caddy previews
+
+Reuse the optional stock Caddy NixOS service in ExOS and the existing Macus HTTPS loopback relay. A later Caddy provider module pairs that service with an ExOS adapter, a pinned `caddy` preview cassette and the same installation manifest. The adapter can reuse the guest route controller to enforce the typed boundary. Installation makes the contract available for verified registration. Discovery itself opens no listener and starts no preview. The Incus slice in this change qualifies the common installation and execution model first. [ExOS Caddy module](https://github.com/upmaru/exos/pull/6) · [Macus ingress design](https://github.com/upmaru/macus/tree/feature/local-https-ingress/openspec/changes/add-local-ingress)
+
+Start with typed operations to publish, inspect and withdraw a Mac-local preview. A publish plan resolves an exact hostname in the delegated suffix, a verified HTTP workload publication on the selected appliance, and an expiring lease. ExOS checks the caller's scope and approval policy against that exact plan, records its decision and dispatch receipt, and only then asks the controller to apply it. The schema supplies workload identity and a published port. The controller resolves the verified upstream and generates the Caddy configuration. Agent inputs cannot supply raw config, admin paths, arbitrary upstream URLs, certificates, listener addresses or trust settings.
+
+The existing Macus ingress controller applies a whole config, so the governed slice needs one writer to Caddy's private admin socket. Use one guest reconciler to own merged owner routes and governed leases, or qualify a mutually exclusive handover of that route surface. Preserve operator ownership and recovery through the same controller or an explicit handover. Serialize changes against the expected config generation and handle name collisions without replacing an existing route. On a lost reply, read back the observed route generation and reconcile it with the admitted intent. Return a usable preview URL only after the controller verifies the intended route and host access. Enforce lease expiry while ExOS is unavailable. Withdraw governed routes or their dedicated listener when the controller loses the ability to enforce leases or prove their continuity after restart or rollback. The controller records withdrawals and ExOS recovers their history from attributable evidence. [Caddy admin API](https://caddyserver.com/docs/api)
+
+Browser TLS still travels through the Macus loopback relay to Caddy in the appliance. Caddy proxies the HTTP workload over the verified guest-local publication. Raw ports remain on Incus proxy devices. The current Caddy candidate used `127.0.0.1:8444`, an explicit hostname override and a temporary public CA file. Automatic macOS DNS and owner trust, agent-governed registration, leases, and the final published appliance and package pins remain qualification gates for the preview change. Public exposure and root trust installation are separate decisions.
+
 ## Risks / Trade-offs
 
 - **A direct route could bypass ExOS.** Decision 7 closes the gateway paths, and the restricted Incus credential limits what a leaked ExOS credential can do.
 - **Target or policy state can change after discovery.** Execution binds the enrolled identity and the target generation, and the final check uses the active policy.
 - **Policy can drift from Incus configuration.** The plan is checked against the allowlist, and Incus restricted projects enforce hard limits on their own.
 - **A compromised gateway or central authority.** This is the stated trust assumption in Decision 3. The scoped credential and restricted projects bound the damage.
-- **Additive changes to a shared schema.** Adding `target_id` and `governance` needs a version negotiated between the gateway, `opsmaru-incus` and ExOS. A host that does not support the version does not advertise the operation as executable.
+- **Additive changes to a shared schema.** Adding `target_id` and `governance` needs compatible operation versions across the gateway, provider and ExOS. A host with an incompatible version withdraws the affected operation.
+- **Mixed provider versions.** A verified Nix closure pins artifacts together. Unsupported protocol revisions or lost receipt continuity require withdrawal and reconciliation before new mutations resume.
 
 ## Migration Plan
 
-1. Keep the MVP and existing operator paths independently usable. Add one opt-in governed mode, then install the provider, verified cassette and deployment policy through the trusted configuration path.
+1. Keep the MVP and existing operator paths independently usable. Enable governed mode, install the independently pinned provider closure and activate its verified cassette and deployment policy through trusted provisioning.
 2. Enable governed create on an isolated Macus appliance and an isolated Opsmaru-managed ExOS cloud host. Close the alternative write paths for governed credentials on those targets at the same time. Qualify supported workload images.
 3. On rollback, withdraw governed discovery and reject new governed writes. Keep workload state, receipts and audit data until uncertain work is reconciled. Authorized operators continue to use the independent recovery path.
 

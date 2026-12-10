@@ -6,23 +6,53 @@ Lets authenticated agents invoke operations through a deployment gateway while E
 
 ## ADDED Requirements
 
-### Requirement: Optional provider binding
+### Requirement: Independently installed provider bundles
 
-ExOS SHALL publish a provider operation only after verifying its cassette and matching its version and target to a trusted, configured executor. ExOS core SHALL build, boot and serve local capabilities with both `:exos_incus` and `:opsmaru_incus` absent from its dependency tree. Deployments enabling Incus SHALL compose the optional `:exos_incus` provider into the execution host release. The provider SHALL use the shared `:opsmaru_incus` implementation to prepare and submit the admitted native plan.
+ExOS SHALL accept optional providers from independently installed, explicitly enabled Nix bundles. Each bundle SHALL have a pinned manifest identifying the provider, package version, supported local protocol versions, operation IDs and contract versions, and the digest of its Tama Dex cassette. ExOS core SHALL build, boot and serve local capabilities without either `:exos_incus` or `:opsmaru_incus` in its dependency tree.
 
-#### Scenario: Cassette without a matching provider
+#### Scenario: Bundle installed without enablement
 
-- **WHEN** a cassette is present but its executor is disabled or supports a different contract version
-- **THEN** ExOS does not advertise its operations as executable and rejects direct execution
+- **WHEN** an operator installs a provider bundle without enabling a trusted target binding
+- **THEN** ExOS advertises none of that bundle's operations and rejects attempts to execute them
 
 #### Scenario: Non-Incus standalone deployment
 
 - **WHEN** an operator enables only a non-Incus provider
 - **THEN** ExOS can expose and govern that provider without an Incus connection or dependency in the core
 
+### Requirement: Verified provider binding
+
+ExOS SHALL register an operation for a target only when the installed manifest, verified cassette, and live provider agree on the operation and its contract version, and the provider matches the operator's configured target binding. A missing, ambiguous, revoked, disabled or incompatible binding SHALL make the affected operations unavailable while preserving unrelated core and provider capabilities.
+
+#### Scenario: Cassette without a matching provider
+
+- **WHEN** the cassette digest differs from its pin or the configured provider is missing or supports an incompatible version
+- **THEN** ExOS omits the affected descriptors and refuses direct execution before admission
+
+#### Scenario: Provider replaced after discovery
+
+- **WHEN** a provider is removed, stops, or is replaced by an incompatible package after discovery and before admission
+- **THEN** ExOS rejects the stale operation and does not select another provider or backend for that request
+- **AND** independent core and operator recovery operations remain available
+
+### Requirement: Private Incus provider service
+
+A deployment enabling Incus SHALL run `exos-incus` as a separate, supervised service under a dedicated unprivileged identity. Its bounded, versioned gRPC interface SHALL use an operator-provisioned local Unix socket with authenticated peers. For this slice it SHALL support capability verification, canonical plan preparation, admitted submission, and receipt observation for `incus_instance_create`. It SHALL use the shared `:opsmaru_incus` implementation.
+
+#### Scenario: Untrusted local peer or endpoint
+
+- **WHEN** an unauthorized local caller connects to the provider or the configured socket is substituted
+- **THEN** the authenticated provider exchange fails and no native mutation occurs
+
+#### Scenario: Independent provider restart
+
+- **WHEN** the Incus provider stops and the configured version restarts with its binding and receipt guard intact
+- **THEN** core capabilities stay available, and ExOS restores the provider's catalogue only after verifying the live binding again
+- **AND** prior receipts remain recoverable without submitting their mutations again
+
 ### Requirement: Scoped backend authority
 
-The Incus provider SHALL use a restricted backend credential limited to the governed projects. It SHALL NOT use an unrestricted credential or the local administrative socket. Each governed project SHALL be an Incus restricted project. ExOS SHALL NOT register the provider when either condition fails.
+The Incus provider's service identity SHALL hold a restricted Incus credential limited to the governed projects and bound to the configured backend. Each governed project SHALL be an Incus restricted project. The core SHALL have no access to the provider credential. The provider SHALL have no unrestricted credential or Incus administrative socket access. ExOS SHALL refuse registration when backend authority cannot be verified.
 
 #### Scenario: Unrestricted credential configured
 
@@ -98,7 +128,7 @@ The agent SHALL select the execution target with an optional `target_id` field i
 
 ### Requirement: Discovery reflects the selected target
 
-The private `GET /capabilities` route SHALL return the operations and supported contract versions visible to the verified caller on the bound target. Gateways SHALL use this discovery for agent MCP search and select a supported version for submission. A gateway SHALL NOT advertise an operation as executable on a target that cannot run it.
+The private `GET /capabilities` route SHALL return only the operations and contract versions that the verified provider binding on the selected target can execute and the current policy permits the verified caller to discover. Gateways SHALL use this target-specific catalogue for agent MCP search and select a supported version for submission. ExOS SHALL recheck the binding and current policy at admission, including when a caller invokes a known operation ID directly.
 
 For a governed target, ExOS SHALL be the sole source for discovery and execution of agent-facing Incus operations, including reads. The gateway SHALL exclude its direct native and composite Incus MCP executors for that target. An unavailable operation SHALL remain unavailable to the agent across alternate entry points.
 
@@ -253,6 +283,30 @@ ExOS SHALL retain unfinished or indeterminate executions, their receipts and rec
 
 - **WHEN** the receipt, intent or approval consumption cannot be committed
 - **THEN** no Incus mutation occurs and the agent receives a `not_submitted` outcome
+
+### Requirement: Provider submission bound to admission
+
+The provider SHALL accept a submission only from the authenticated ExOS dispatcher. The submission SHALL bind the committed execution and step receipt, provider and target binding, supported operation version, exact canonical plan and its digest, effective policy identity, and any admitted restricted settings. ExOS SHALL remain the sole authority for policy, approval consumption and execution history. The provider SHALL reject a mismatched or incompatible submission without native effects.
+
+#### Scenario: Prepared plan presented to a different provider binding
+
+- **WHEN** the dispatcher submits a prepared plan after its provider or target binding changed
+- **THEN** the provider rejects the submission before calling Incus and ExOS requires a fresh admission before a new request can run
+
+### Requirement: Provider receipt replay guard
+
+The provider SHALL durably claim each admitted receipt before its first possible native submission and SHALL allow at most one native attempt for that receipt. Its local state SHALL be limited to deduplication and evidence needed for ExOS to reconcile the receipt. A matching repeat SHALL recover existing receipt evidence. A conflicting repeat or an unverified replay guard SHALL fail closed.
+
+#### Scenario: Provider response lost after Incus accepts
+
+- **WHEN** a provider timeout, disconnect or restart obscures whether Incus received a submission
+- **THEN** ExOS recovers the original receipt through read-only observation and never repeats the possible mutation
+- **AND** an attributable native operation reference or equivalent evidence can resolve the outcome. Without that evidence, ExOS records it as indeterminate
+
+#### Scenario: Replay guard missing after provider replacement
+
+- **WHEN** the provider cannot establish continuity of its replay guard after a restart, replacement or compaction
+- **THEN** an earlier receipt cannot authorize a new native submission. ExOS keeps its prior history and reconciles unresolved work without replay
 
 ### Requirement: Governed outcome stages
 
