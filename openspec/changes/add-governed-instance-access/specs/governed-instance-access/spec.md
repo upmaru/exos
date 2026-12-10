@@ -131,14 +131,19 @@ Before deciding a governed command, ExOS SHALL prepare a canonical plan that con
 - **WHEN** a file read was approved for the first 4 KiB of a file and is resubmitted for the whole file
 - **THEN** the plan digest differs and the approval does not apply
 
-### Requirement: Output stays with the submitter
+### Requirement: Output journaled and never broadcast
 
-ExOS SHALL return command output and file contents only to the submitter and SHALL retain them only while recovery under the submitter's read grant needs them. Output, file contents, environment values and stdin SHALL NOT appear in execution events, the activity feed, audit records, logs or telemetry.
+ExOS SHALL return command output and file contents to the submitter, and SHALL record them with environment values and stdin as sealed content in the execution journal of `add-execution-journal`, readable only under its content-read grant. Output, file contents, environment values and stdin SHALL NOT appear in execution events, the activity feed, journal metadata, logs or telemetry.
 
 #### Scenario: Owner watches the activity feed
 
 - **WHEN** an agent's command prints a token and the owner follows the target activity feed
 - **THEN** the feed shows the argument vector, exit status and byte counts, and not the token
+
+#### Scenario: Owner opens the output
+
+- **WHEN** the owner, holding the journal content-read grant, opens that command's result
+- **THEN** the gateway decrypts the journaled output and the owner sees the full output, including the token
 
 ### Requirement: Refusals reported as events
 

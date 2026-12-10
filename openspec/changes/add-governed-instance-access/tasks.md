@@ -14,7 +14,7 @@ Start after `add-governed-incus-providers` is qualified. Record enforcement qual
 
 - [ ] 3.1 Add read-only preparation and prepared-plan submission for `incus_instance_exec` in `opsmaru-incus`, and the exec and file contracts in `providers/exos-incus/`. Verify the canonical plan digest and refusal of a changed plan, including a file write whose expected digest, mode or content changed and a file read whose range changed.
 - [ ] 3.2 Attach the launcher read-only for each step, run commands and file operations through it, and refuse the step when confinement fails. Verify that the Incus file API is not used for governed access.
-- [ ] 3.3 Report kernel refusals as step events and keep output, file contents, environment values and stdin out of events, feed, audit, logs and telemetry.
+- [ ] 3.3 Report kernel refusals as step events and journal output, file contents, environment values and stdin as sealed content. Verify they stay out of events, feed, journal metadata, logs and telemetry.
 - [ ] 3.4 Refuse virtual machines before preparation.
 
 ## 4. Execution

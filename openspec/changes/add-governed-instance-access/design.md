@@ -89,9 +89,9 @@ Preparation resolves the instance and confirms that it is a running container, t
 
 File operations have exact plans too. A read binds the instance, the user it runs as, the canonical path, the byte offset and length, and the effective rule. A write binds the instance, the user it runs as, the canonical path, the content digest and length, the file mode, the expected current digest or its explicit absence, and the effective rule. A conditional write therefore cannot become unconditional, or change its mode or range, without a new plan digest and a new approval.
 
-### 5. Keep output with the submitter
+### 5. Journal output and never broadcast it
 
-Command output and file contents go to the submitter in the result. ExOS keeps them only as long as an indeterminate or unread result needs them for recovery under the submitter's read grant, and never in events, the activity feed, audit records, logs or telemetry. Events carry the argument vector, the working directory, the path, the decision, the exit status, the duration and byte counts. Environment values and stdin never appear in events.
+Command output and file contents go to the submitter in the result. The owner decided that ExOS records every response in full, so ExOS also writes output, file contents, environment values and stdin to the execution journal of [`add-execution-journal`](../add-execution-journal/design.md) as content sealed to the gateway's reader key, readable only under its content-read grant. They never appear in events, the activity feed, journal metadata, logs or telemetry. Events carry the argument vector, the working directory, the path, the decision, the exit status, the duration and byte counts. Environment values and stdin never appear in events.
 
 ### 6. Containers only
 
