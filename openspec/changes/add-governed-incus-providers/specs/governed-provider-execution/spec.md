@@ -35,6 +35,37 @@ ExOS SHALL register an operation for a target only when the installed manifest, 
 - **THEN** ExOS rejects the stale operation and does not select another provider or backend for that request
 - **AND** independent core and operator recovery operations remain available
 
+### Requirement: Provider catalogue activation and withdrawal
+
+ExOS SHALL reconcile its active Tama Dex provider bindings against the deployment's trusted enabled set at startup and on configuration activation. It SHALL verify each provider and cassette against the active generation before activating the affected bindings atomically. Removing or invalidating a binding SHALL withdraw its discovery and block new admission while preserving existing execution history and reconciliation evidence.
+
+#### Scenario: NixOS enables a provider
+
+- **WHEN** a new generation enables a provider for a target and its pinned artifacts and live contract verify
+- **THEN** ExOS imports its cassette from the installed closure and exposes only the verified policy-permitted operations for that target
+- **AND** activating the same generation again leaves a single binding for each target and operation version
+
+#### Scenario: NixOS disables a provider while a caller has cached discovery
+
+- **WHEN** a new generation removes the provider's enabled entry
+- **THEN** ExOS withdraws its catalogue binding and rejects a new request using a cached descriptor or known operation ID
+- **AND** an already admitted request remains observable through its existing receipt and ExOS retains its history
+
+#### Scenario: Another target shares the cassette
+
+- **WHEN** two active target bindings share a cassette and a configuration activation removes one binding
+- **THEN** only the removed binding disappears from discovery and admission, and the remaining binding continues to use its verified cassette
+
+#### Scenario: Provider activation is incomplete
+
+- **WHEN** ExOS starts or reloads before an enabled provider is ready, or a new provider release and cassette disagree
+- **THEN** no operation from the unverified binding is advertised or admitted and unrelated provider bindings remain available
+
+#### Scenario: Earlier verification finishes after disable
+
+- **WHEN** a provider's verification or import completes after the enabled generation has removed its binding
+- **THEN** the earlier result cannot activate that binding, even if the index now contains the cassette
+
 ### Requirement: Private Incus provider service
 
 A deployment enabling Incus SHALL run `exos-incus` as a separate, supervised service under a dedicated unprivileged identity. Its bounded, versioned gRPC interface SHALL use an operator-provisioned local Unix socket with authenticated peers. For this slice it SHALL support capability verification, canonical plan preparation, admitted submission, and receipt observation for `incus_instance_create`. It SHALL use the shared `:opsmaru_incus` implementation.

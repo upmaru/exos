@@ -51,6 +51,40 @@ Each optional NixOS provider module selects a pinned service package, an install
 
 The installation manifest identifies the provider and package version, the cassette SHA-256, the local provider protocol version, and the permitted operation IDs and contract versions. Trusted provisioning supplies the provider endpoint, target binding and binding generation separately. At startup and after an upgrade, ExOS verifies the installed artifacts and the running provider against the manifest and target, then atomically activates the matching entries in its Tama Dex registry. The host can register them from its local closure while offline. Discovery ranks only the operations in the verified manifest, cassette and running provider intersection that current policy permits. Execution checks the same binding and current policy again. Installation alone grants no caller access. Removal, a failed provider, an incompatible version or a mismatched digest withdraws that binding's capabilities. Existing history and unrelated core services remain available. Reinstalling an unchanged tuple reuses its registry entry. A package or cassette upgrade activates a new binding only after verification.
 
+#### Cassette sources and installed paths
+
+The following paths are the packaging contract for the provider modules. The provider builds its cassette from its own versioned operation definition. The appliance or cloud image selects a provider bundle and pins its release.
+
+| Provider | Cassette source | Artifact under the bundle's Nix store output | Dex catalogue ID |
+| --- | --- | --- | --- |
+| `exos-incus` | `cassette/` in the separate `exos-incus` provider source. Generate the first contract from the pinned Incus composite schema and its governed wrapper. | `share/exos/providers/exos-incus/exos-incus.tama-cassette` | `opsmaru_incus`, scoped to the verified governed binding |
+| Caddy previews, follow-on | `providers/caddy/cassette/` in the ExOS source tree alongside the preview adapter. Build from the typed publish, inspect and withdraw contracts. | `share/exos/providers/caddy/caddy.tama-cassette` | `caddy` |
+
+The provider release emits a `manifest.json` alongside each cassette. A catalogue ID is part of the agent contract. The filename locates the package artifact. A governed target may expose the `opsmaru_incus` name from its verified narrow cassette alone. The full upstream Incus catalogue remains on independent native client paths.
+
+#### NixOS activation and ExOS registration
+
+1. Importing a NixOS module makes its options available. Setting `services.exos.providers.<provider-id>.enable` for a configured target includes the pinned provider output in the system closure, defines its provider service or adapter, and adds an entry at `/etc/exos/providers.d/<provider-id>.json`. NixOS generates this root-owned enabled set for the running configuration. The entry points to the pinned manifest and cassette in `/nix/store` and supplies the configured endpoint, target and binding generation. Runtime credentials use separate service credential paths. For the Caddy follow-on, enabling the control adapter supplies the preview contract while the stock Caddy listener follows preview demand.
+2. On boot and when the NixOS generation changes the enabled set, the deployment makes ExOS reload or restart with that set. ExOS withdraws superseded bindings before serving from the new set. It verifies the manifest, cassette digest and catalogue ID, configured identity and live provider contract before importing the cassette locally and atomically activating the operations for that target. Search and dispatch both use the same active binding. Cached index rows do not make a provider active. ExOS checks the enabled generation and authenticated peer again before publishing an import result, so a delayed verification cannot restore a disabled binding. Slow provider startup leaves that provider unavailable while ExOS retries verification within its readiness policy. ExOS owns writes to its Tama Dex registry. NixOS owns the unit configuration and the enabled set.
+3. Disabling a provider removes its entry from the active generation and withdraws that binding's discovery and admission in ExOS. A known operation ID or cached search response cannot authorize a new call to the withdrawn binding. ExOS reconciles any already admitted steps under their recorded receipts and preserves history. If stopping the adapter prevents observation, ExOS retains the uncertain outcome without replay. For Caddy, the controller withdraws its governed previews and preserves routes outside that binding. Unreferenced cached cassette bytes and old Nix generations can be collected later. A cassette used by another active binding stays indexed.
+
+Track active bindings by provider and target. An index that imports cassettes by public name can share the same digest across bindings. Refuse a conflicting digest for the same name in that index or put each revision in a separate index namespace. A new import or an unload cannot replace a different binding's descriptors.
+
+```mermaid
+flowchart TD
+    I["exos-incus source"] --> IB["Incus Nix bundle<br/>Service, manifest, Incus cassette"]
+    C["Caddy preview adapter source"] --> CB["Caddy Nix bundle · follow-on<br/>Adapter, manifest, Caddy cassette"]
+    IB --> E["Enable a provider module for a target<br/>Nix adds an enabled entry"]
+    CB --> E
+    E --> V["ExOS verifies digest, target<br/>and live provider contract"]
+    V -->|"Verified"| R["ExOS activates operations in Tama Dex<br/>Policy filters discovery and dispatch"]
+    V -->|"Unavailable or incompatible"| X["Binding stays inactive<br/>Other providers remain available"]
+    R --> D["Disable module<br/>Nix removes the enabled entry"]
+    D --> W["ExOS withdraws the binding<br/>Keeps history and receipts"]
+```
+
+#### Incus provider service
+
 Package `exos-incus` as its own supervised unprivileged service. The service can ship an OTP release that uses `:opsmaru_incus`. The ExOS core Mix project and release carry neither Incus package. Generate the first governed cassette from the pinned composite schema for `incus_instance_create` and the negotiated governed input and result shapes. Retain the explicit operation allowlist at registration even with a narrow cassette. The full Incus cassette remains available for existing native client integrations. Its broad catalogue grants no authority through this provider.
 
 The provider exposes typed gRPC over one private Unix socket provisioned by the host. A protected socket directory and verified service identities limit the channel to the configured ExOS core and provider. The protocol supports version and capability discovery, read-only plan preparation, submission of an admitted plan, and receipt lookup and observation. Bound messages, concurrent calls and deadlines. The local protocol version is independent of the gateway's unversioned HTTP execution routes and of operation contracts. Agent input selects an operation and target through the gateway contract. Provisioning controls provider endpoints, peers and credentials.
