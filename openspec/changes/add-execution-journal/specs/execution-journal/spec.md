@@ -22,7 +22,7 @@ ExOS SHALL keep an append-only journal in a SQLite database in its protected sta
 
 ### Requirement: Every action and response recorded in full
 
-ExOS SHALL journal every governed request, plan, policy decision, approval request and decision, admission, submission, stage change and result, every registered agent read with its response, every refusal, every policy, mode and provider change, and every journal maintenance event. Content SHALL include complete operation inputs, including environment values and stdin, and complete responses, including command output, file contents and error bodies, up to each operation's own bounds. Metadata SHALL NOT include content.
+ExOS SHALL journal every governed request, plan, policy decision, approval request and decision, admission, submission, stage change and result, every registered agent read with its response, every catalog search with its query and returned operation IDs, every refusal, every policy, mode and provider change, and every journal maintenance event. Content SHALL include complete operation inputs, including environment values and stdin, and complete responses, including command output, file contents and error bodies, up to each operation's own bounds. Metadata SHALL NOT include content.
 
 #### Scenario: Command with output
 

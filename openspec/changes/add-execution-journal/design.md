@@ -19,7 +19,7 @@ Incus publishes an event stream with `lifecycle`, `operation` and `logging` even
 
 - Recording the full request and response of ungoverned native API calls. ExOS sees only what Incus reports about them.
 - Recording workload traffic, instance console sessions or anything inside instances that ExOS did not start.
-- Recording Dex searches and gateway-side events, which belong to the gateway's own records.
+- Recording gateway-side events, such as MCP sessions and agent sign-in, which belong to the gateway's own records.
 
 ## Decisions
 
@@ -43,6 +43,7 @@ Execution, step, approval and receipt tables are projections that ExOS updates i
 | `stage` | A step changes stage | None. Metadata carries native operation IDs |
 | `result` | A step finishes or becomes indeterminate | Complete response, including output, file contents and error bodies |
 | `read` | ExOS answers a registered agent read | Complete input and response |
+| `search` | ExOS answers `POST /catalog/search` for a gateway | The query and the returned operation IDs |
 | `refusal` | A request is refused, a kernel rule refuses a file access, or egress is refused | None. Metadata carries the reason |
 | `policy` | The mode, baseline, owner grants or enrollment change | The policy document |
 | `provider` | A provider is activated, withdrawn or replaced | None |
