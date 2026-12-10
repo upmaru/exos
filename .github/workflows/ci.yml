@@ -28,10 +28,12 @@ jobs:
         with:
           otp-version: '27.3.4.18'
           elixir-version: '1.18.4'
+      - run: mix deps.get
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
         env:
           MIX_ENV: test
+      - run: mix credo --strict
       - run: mix test --warnings-as-errors
       - run: MIX_ENV=prod mix release
 
@@ -53,11 +55,13 @@ jobs:
       - name: Verify startup, service identity and shutdown
         shell: bash
         run: |
-          docker run -d --name exos --read-only --tmpfs /tmp --cap-drop ALL --network none exos:ci
+          docker run -d --name exos --read-only --tmpfs /tmp --tmpfs /var/lib/exos:uid=10001,gid=10001,mode=0700 --cap-drop ALL --network none exos:ci
           trap 'docker logs exos; docker rm -f exos >/dev/null' EXIT
           timeout 45 bash -c 'until docker logs exos 2>&1 | grep -q "Starting ExOS "; do sleep 1; done'
           test "$(docker exec exos id -u)" = 10001
           test "$(docker exec exos cat /proc/1/comm)" = beam.smp
+          timeout 30 bash -c 'until docker exec exos test -S /tmp/exos/http.sock; do sleep 1; done'
+          test "$(docker exec exos stat -c %a /var/lib/exos/exos.db)" = 600
           docker stop --timeout 15 exos
           test "$(docker inspect --format '{{.State.ExitCode}}' exos)" = 0
 
