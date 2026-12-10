@@ -17,7 +17,7 @@
 
 ### New Capabilities
 
-- `governed-instance-access` covers governed commands and file operations in Incus containers, command grants and file rules, kernel enforcement, the exact command plan, outcomes, output handling and activity events.
+- `governed-instance-access` covers governed commands and file operations in Incus containers, command grants and file rules, kernel enforcement, exact command and file plans, outcomes, output handling and activity events.
 
 ### Modified Capabilities
 

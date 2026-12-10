@@ -19,7 +19,7 @@ Agents such as Claude Code run outside the appliance and act only through the ga
 - Interactive or terminal sessions, long-running services started by agents, and port publication.
 - Governed access inside virtual machines.
 - Governing the instance's own workload processes, the Docker CLI or the native operator path.
-- Network egress rules. They are a separate decision.
+- Network egress rules, which `add-governed-instance-egress` proposes separately.
 
 ## Decisions
 
@@ -45,7 +45,25 @@ File rules name path patterns inside the instance with one decision:
 | `read` or `read_only` | Read and list, not change |
 | `no_access` | Neither read nor list contents, nor change |
 
-A path no rule covers is `no_access`. When several rules match, the most specific pattern wins, and on a tie the more restrictive decision wins. Baseline and owner grants both carry file rules, and the effective rule for a path is the more restrictive of the two. A Macus baseline can therefore guarantee that `**/.env` and `~/.ssh/**` stay `no_access` while the owner grants `read_write` on a project directory.
+**Pattern syntax.** A pattern is an absolute path inside the instance made of segments separated by `/`. `*` matches any characters within one segment, and `**` is a whole segment that matches zero or more segments. No other wildcard syntax exists. A leading `~` expands to the home directory of the user the step runs as, read from the instance's account database during preparation and bound in the plan. Patterns match the normalized absolute path, without `.`, `..` or repeated separators, case-sensitively. Enforcement decides on the file actually opened, so a link is judged by its target's path.
+
+**Precedence.** A path no rule covers is `no_access`. When several rules from the same source match, ExOS ranks them deterministically:
+
+1. A file rule beats a tree rule. A tree rule's last segment is `*` or `**`, such as `/srv/app/**`. Any other rule is a file rule, such as `**/.env`, `**/*.pem` or `/srv/app/.env`, because it names the files themselves.
+2. Then the rule with more segments that contain no wildcard wins.
+3. Then the rule with more segments other than `**` wins.
+4. Then the rule with more literal characters wins.
+5. A remaining tie goes to the more restrictive decision, where `no_access` is stricter than `read` and `read_only`, which are stricter than `read_write`.
+
+| Matching rules | Path | Decision |
+| --- | --- | --- |
+| `/srv/app/**` `read_write`, `**/.env` `no_access` | `/srv/app/.env` | `no_access`: file rule beats tree rule |
+| `/srv/**` `read`, `/srv/app/**` `read_write` | `/srv/app/lib/app.ex` | `read_write`: more literal segments |
+| `**/.env` `no_access`, `/srv/app/.env` `read` | `/srv/app/.env` | `read`: more literal segments |
+| `/etc/**` `read_only`, `/etc/hosts` `read_write` | `/etc/hosts` | `read_write`: file rule beats tree rule |
+| `/srv/*/lib/**` `read`, `/srv/app/*/**` `read_write` | `/srv/app/lib/app.ex` | `read`: equal on every rank, so the stricter wins |
+
+Baseline and owner grants both carry file rules. ExOS ranks each source separately, and the effective decision for a path is the more restrictive of the two results. A Macus baseline can therefore guarantee that `**/.env` and `~/.ssh/**` stay `no_access` even when the owner grants `read_write` on a project directory or names a specific `.env`. The policy editor and the launcher use the same ranking implementation and the same table of expected decisions as tests.
 
 ### 3. Enforce file rules in the kernel per governed process tree
 
@@ -65,9 +83,11 @@ Each kernel refusal is reported to ExOS with the path and the rule that refused 
 
 The mechanism must be qualified before implementation (task 1.1). The qualification suite covers symlink and hard-link redirection, rename races, `/proc/<pid>/root` and file descriptor passing, new mount and user namespaces, `ptrace`, setuid binaries, files created after admission, and the instance's workload process reading the same file. If the leading candidate fails a case it cannot fix, this decision changes before any operation ships.
 
-### 4. Bind an exact command plan
+### 4. Bind exact plans
 
-Preparation resolves the instance and confirms that it is a running container, then canonicalizes the argument vector, working directory, environment names and value digests, user, group, stdin digest, duration and the effective file rules. Its digest is the plan digest. An approval binds that digest as for create. Submission refuses a plan whose digest differs from the admitted one. File operations bind the instance, the canonical path, the content digest for a write and the effective rule.
+Preparation resolves the instance and confirms that it is a running container, then canonicalizes the argument vector, working directory, environment names and value digests, user, group, stdin digest, duration and the effective file rules. Its digest is the plan digest. An approval binds that digest as for create. Submission refuses a plan whose digest differs from the admitted one.
+
+File operations have exact plans too. A read binds the instance, the user it runs as, the canonical path, the byte offset and length, and the effective rule. A write binds the instance, the user it runs as, the canonical path, the content digest and length, the file mode, the expected current digest or its explicit absence, and the effective rule. A conditional write therefore cannot become unconditional, or change its mode or range, without a new plan digest and a new approval.
 
 ### 5. Keep output with the submitter
 
@@ -80,7 +100,7 @@ A virtual machine runs its own kernel, so ExOS in the appliance cannot enforce f
 ## Risks / Trade-offs
 
 - **The policy filesystem slows file-heavy work such as builds.** Qualify throughput on a representative build, and keep `read_write` project roots on a fast path where no pattern rule applies beneath them.
-- **An agent can still exfiltrate what it may read.** File rules limit what it can see, and network egress is a separate decision.
+- **An agent can still exfiltrate what it may read.** File rules limit what it can see. `add-governed-instance-egress` limits where it can send it.
 - **Rules depend on paths.** A secret stored under a path the rules permit is readable. The default `no_access` and a Macus baseline that names common secret locations reduce this.
 - **The launcher becomes security-critical code.** Keep it small, separately tested and pinned in the provider closure.
 

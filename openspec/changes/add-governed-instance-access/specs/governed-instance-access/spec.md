@@ -27,12 +27,32 @@ While governed mode is active for a target, ExOS SHALL provide `incus_instance_e
 
 ### Requirement: Command grants and file rules
 
-Policy SHALL grant commands by target, project or instance, permitted user and group IDs and maximum duration, and MAY require approval for argument vectors that match a pattern. Argument patterns SHALL only decide whether approval is needed. Policy SHALL express file rules as path patterns with the decision `read_write`, `read`, `read_only` or `no_access`. A path no rule covers SHALL be `no_access`. The most specific matching pattern SHALL decide, a tie SHALL resolve to the more restrictive decision, and the effective decision SHALL be the more restrictive of the baseline and owner grants.
+Policy SHALL grant commands by target, project or instance, permitted user and group IDs and maximum duration, and MAY require approval for argument vectors that match a pattern. Argument patterns SHALL only decide whether approval is needed. Policy SHALL express file rules as absolute path patterns with the decision `read_write`, `read`, `read_only` or `no_access`, where `*` matches within one segment, a whole `**` segment matches zero or more segments, and a leading `~` expands to the home directory of the user the step runs as, bound in the plan. A path no rule covers SHALL be `no_access`. Among matching rules from one source, a file rule (last segment not `*` or `**`) SHALL beat a tree rule, then more segments without wildcards, then more segments other than `**`, then more literal characters SHALL win, and a remaining tie SHALL resolve to the more restrictive decision. The effective decision SHALL be the more restrictive of the baseline result and the owner result.
 
 #### Scenario: Secret inside a writable project
 
 - **WHEN** the owner grants `read_write` on `/srv/app/**` and the baseline sets `**/.env` to `no_access`
 - **THEN** agent processes can change `/srv/app/lib/app.ex` and cannot read `/srv/app/.env`
+
+#### Scenario: File rule within one source beats a tree rule
+
+- **WHEN** the owner's grants contain `/srv/app/**` as `read_write` and `**/.env` as `no_access`
+- **THEN** agent processes cannot read `/srv/app/.env`
+
+#### Scenario: Narrower tree widens access
+
+- **WHEN** the owner's grants contain `/srv/**` as `read` and `/srv/app/**` as `read_write`
+- **THEN** agent processes can change `/srv/app/lib/app.ex` and cannot change `/srv/README`
+
+#### Scenario: Owner names a file the baseline protects
+
+- **WHEN** the owner grants `read` on `/srv/app/.env` and the baseline sets `**/.env` to `no_access`
+- **THEN** agent processes cannot read `/srv/app/.env`, because the baseline result is stricter
+
+#### Scenario: Home directory pattern
+
+- **WHEN** a rule sets `~/.ssh/**` to `no_access` and a command runs as a user whose home is `/home/dev`
+- **THEN** agent processes cannot read `/home/dev/.ssh/id_ed25519` and the plan records `/home/dev` as the expansion
 
 #### Scenario: Read-only system files
 
@@ -92,14 +112,24 @@ Governed file reads and writes SHALL run through the same confined launcher and 
 - **WHEN** an agent repeats a write whose expected digest no longer matches because the first attempt succeeded
 - **THEN** ExOS reports the recorded outcome of the original execution and writes nothing further
 
-### Requirement: Exact command plan
+### Requirement: Exact plans
 
-Before deciding a governed command, ExOS SHALL prepare a canonical plan that confirms the instance is a running container and resolves the argument vector, working directory, environment names and value digests, user, group, stdin digest, duration and effective file rules. An approval SHALL bind the plan digest. The provider SHALL refuse a submission whose plan digest differs from the admitted one.
+Before deciding a governed command, ExOS SHALL prepare a canonical plan that confirms the instance is a running container and resolves the argument vector, working directory, environment names and value digests, user, group, stdin digest, duration and effective file rules. Before deciding a governed file read, ExOS SHALL bind the instance, user, canonical path, byte offset and length, and effective rule. Before deciding a governed file write, ExOS SHALL bind the instance, user, canonical path, content digest and length, file mode, the expected current digest or its explicit absence, and effective rule. An approval SHALL bind the plan digest. The provider SHALL refuse a submission whose plan digest differs from the admitted one.
 
 #### Scenario: Rules change after approval
 
 - **WHEN** the owner narrows a file rule after a command was approved but before admission
 - **THEN** ExOS rechecks current policy at admission and either admits under the new rules with a new plan digest or refuses the stale approval
+
+#### Scenario: Conditional write made unconditional
+
+- **WHEN** a file write was approved with an expected current digest and is resubmitted without one, or with a different mode
+- **THEN** the plan digest differs, the approval does not apply and the provider refuses the submission
+
+#### Scenario: Read range changed
+
+- **WHEN** a file read was approved for the first 4 KiB of a file and is resubmitted for the whole file
+- **THEN** the plan digest differs and the approval does not apply
 
 ### Requirement: Output stays with the submitter
 

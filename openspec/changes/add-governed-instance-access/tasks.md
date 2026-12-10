@@ -8,11 +8,11 @@ Start after `add-governed-incus-providers` is qualified. Record enforcement qual
 
 ## 2. Policy
 
-- [ ] 2.1 Add command grants and file rules to the policy format in baseline and owner grants. Test most-specific matching, ties, the default `no_access`, baseline and owner intersection, and argument patterns that only request approval.
+- [ ] 2.1 Add command grants and file rules to the policy format in baseline and owner grants. Implement pattern matching, `~` expansion and precedence once, shared by the policy editor and the launcher, and test it against the expected-decision table in design decision 2, ties, the default `no_access`, baseline and owner intersection, and argument patterns that only request approval.
 
 ## 3. Provider
 
-- [ ] 3.1 Add read-only preparation and prepared-plan submission for `incus_instance_exec` in `opsmaru-incus`, and the exec and file contracts in `providers/exos-incus/`. Verify the canonical plan digest and refusal of a changed plan.
+- [ ] 3.1 Add read-only preparation and prepared-plan submission for `incus_instance_exec` in `opsmaru-incus`, and the exec and file contracts in `providers/exos-incus/`. Verify the canonical plan digest and refusal of a changed plan, including a file write whose expected digest, mode or content changed and a file read whose range changed.
 - [ ] 3.2 Attach the launcher read-only for each step, run commands and file operations through it, and refuse the step when confinement fails. Verify that the Incus file API is not used for governed access.
 - [ ] 3.3 Report kernel refusals as step events and keep output, file contents, environment values and stdin out of events, feed, audit, logs and telemetry.
 - [ ] 3.4 Refuse virtual machines before preparation.
