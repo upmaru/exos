@@ -1,0 +1,60 @@
+defmodule ExOS.JournalTest do
+  use ExOS.DataCase
+
+  alias ExOS.Journal
+  alias ExOS.Journal.Entry
+
+  test "entries form a hash chain from the genesis hash" do
+    {:ok, first} = Journal.append(%{kind: "refusal", metadata: %{"code" => "x"}}, now: 1_000)
+
+    {:ok, second} =
+      Journal.append(%{kind: "routed_request", principal: "owner", gateway: "macus"}, now: 2_000)
+
+    assert first.sequence == 1
+    assert first.previous_hash == String.duplicate("0", 64)
+    assert second.sequence == 2
+    assert second.previous_hash == first.entry_hash
+    assert second.entry_hash == Journal.hash(second)
+    assert Journal.verify_chain() == {:ok, 2}
+    assert Journal.latest_recorded_at() == {:ok, 2_000}
+  end
+
+  test "metadata is stored as canonical JSON" do
+    {:ok, entry} = Journal.append(%{kind: "refusal", metadata: %{"z" => 1, "a" => ["b"]}})
+    assert entry.metadata == ~s({"a":["b"],"z":1})
+    assert Journal.metadata(entry) == %{"a" => ["b"], "z" => 1}
+  end
+
+  test "metadata outside canonical JSON is refused" do
+    assert Journal.append(%{kind: "refusal", metadata: %{"x" => 1.5}}) ==
+             {:error, :journal_unavailable}
+
+    assert Repo.aggregate(Entry, :count) == 0
+  end
+
+  test "the database refuses updates and deletes" do
+    {:ok, entry} = Journal.append(%{kind: "refusal"})
+
+    assert_raise Exqlite.Error, ~r/append-only/, fn ->
+      Repo.query!("UPDATE journal_entries SET kind = 'other' WHERE sequence = ?", [entry.sequence])
+    end
+
+    assert_raise Exqlite.Error, ~r/append-only/, fn ->
+      Repo.query!("DELETE FROM journal_entries")
+    end
+  end
+
+  test "a rewritten entry breaks the chain" do
+    {:ok, _} = Journal.append(%{kind: "refusal"})
+    {:ok, _} = Journal.append(%{kind: "refusal"})
+    Repo.query!("DROP TRIGGER journal_entries_no_update")
+    Repo.query!("UPDATE journal_entries SET principal = 'mallory' WHERE sequence = 1")
+    assert Journal.verify_chain() == {:error, {:broken_at, 1}}
+  end
+
+  test "appends fail closed when the writer is down" do
+    :ok = Supervisor.terminate_child(ExOS.Supervisor, Journal.Writer)
+    on_exit(fn -> Supervisor.restart_child(ExOS.Supervisor, Journal.Writer) end)
+    assert Journal.append(%{kind: "refusal"}) == {:error, :journal_unavailable}
+  end
+end

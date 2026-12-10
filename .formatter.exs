@@ -1,3 +1,4 @@
 [
-  inputs: ["mix.exs", "{lib,test}/**/*.{ex,exs}"]
+  import_deps: [:ecto, :ecto_sql, :phoenix],
+  inputs: ["*.exs", "{config,lib,test}/**/*.{ex,exs}", "priv/repo/migrations/*.exs"]
 ]

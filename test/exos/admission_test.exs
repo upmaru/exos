@@ -1,0 +1,387 @@
+defmodule ExOS.AdmissionTest do
+  use ExOS.DataCase
+
+  alias ExOS.Admission
+  alias ExOS.Admission.{Admitted, Error}
+  alias ExOS.Assertion
+  alias ExOS.Assertion.Headers
+  alias ExOS.Gateway.Keys
+  alias ExOS.Journal
+  alias ExOS.Journal.{AssertionUse, Entry}
+
+  setup do
+    {public, private} = keypair()
+    {:ok, private: private, seed: seed(public)}
+  end
+
+  defp admit(request, seed, opts \\ []),
+    do: Admission.admit(request, Keyword.put(opts, :seed, seed))
+
+  defp refused(result) do
+    assert {:error, %Error{} = error} = result
+    error
+  end
+
+  defp entries(kind), do: Repo.all(from(e in Entry, where: e.kind == ^kind, order_by: e.sequence))
+
+  describe "admitted requests" do
+    test "an owner's docker ps is journaled before it is admitted", %{
+      private: private,
+      seed: seed
+    } do
+      claims = claims()
+
+      assert {:ok,
+              %Admitted{journal_sequence: sequence, route: {:provider, "docker", "docker.engine"}} =
+                admitted} =
+               admit(signed_request(claims, private), seed)
+
+      assert admitted.assertion.principal == "owner"
+      assert [%Entry{sequence: ^sequence} = entry] = entries("routed_request")
+      assert entry.principal == "owner"
+      assert entry.gateway == "macus"
+      assert entry.target == host_id()
+
+      assert %{
+               "assertion_id" => id,
+               "method" => "GET",
+               "host" => "docker.macus.internal",
+               "path" => "/containers/json",
+               "route" => "docker",
+               "body" => %{"length" => 0}
+             } = Journal.metadata(entry)
+
+      assert id == claims["id"]
+
+      assert Repo.get_by(AssertionUse, gateway: "macus", assertion_id: id).journal_sequence ==
+               sequence
+    end
+
+    test "an ExOS context on the apex needs no host scope", %{private: private, seed: seed} do
+      claims =
+        claims(%{
+          "host" => "macus.internal",
+          "path" => "/catalog/search",
+          "method" => "POST",
+          "scopes" => []
+        })
+
+      assert {:ok, %Admitted{route: {:context, "catalog"}}} =
+               admit(signed_request(claims, private), seed)
+    end
+
+    test "a native Incus request carries the client fingerprint", %{private: private, seed: seed} do
+      fingerprint = String.duplicate("0f", 32)
+
+      claims =
+        claims(%{
+          "host" => "incus.macus.internal",
+          "path" => "/1.0/instances?recursion=1",
+          "tls_client_sha256" => fingerprint
+        })
+
+      assert {:ok, %Admitted{assertion: %Assertion{tls_client_sha256: ^fingerprint}} = admitted} =
+               admit(signed_request(claims, private), seed)
+
+      assert Journal.metadata(Repo.get!(Entry, admitted.journal_sequence))["tls_client_sha256"] ==
+               fingerprint
+    end
+
+    test "header case and uncovered headers do not affect the binding", %{
+      private: private,
+      seed: seed
+    } do
+      claims =
+        claims(%{
+          "method" => "POST",
+          "headers_sha256" => Headers.sha256([{"content-type", "application/json"}])
+        })
+
+      headers = [
+        {"Content-Type", "application/json"},
+        {"user-agent", "docker"},
+        {"x-forwarded-for", "10.0.0.2"}
+      ]
+
+      assert {:ok, _} = admit(signed_request(claims, private, headers), seed)
+    end
+
+    test "freshness tolerates 30 seconds of skew either way", %{private: private, seed: seed} do
+      now = now()
+
+      late = claims(%{"issued_at" => now - 70_000, "deadline" => now - 10_000})
+      early = claims(%{"issued_at" => now + 10_000, "deadline" => now + 60_000})
+
+      assert {:ok, _} = admit(signed_request(late, private), seed, now: now)
+      assert {:ok, _} = admit(signed_request(early, private), seed, now: now)
+    end
+  end
+
+  describe "refusals before authentication are not journaled" do
+    test "no seed is keys_unavailable", %{private: private} do
+      :ok = Keys.put({:error, :no_seed})
+      error = refused(Admission.admit(signed_request(claims(), private)))
+      assert error.code == :keys_unavailable
+      assert Error.status(error) == 503
+    end
+
+    test "missing forwarded headers", %{private: private, seed: seed} do
+      request = %{signed_request(claims(), private) | uri: nil}
+      assert refused(admit(request, seed)).code == :forwarded_request_invalid
+    end
+
+    test "missing, malformed, forged and unknown-key assertions", %{private: private, seed: seed} do
+      {_, other} = keypair()
+      claims = claims()
+
+      for {request, code} <- [
+            {request(claims, nil), :assertion_missing},
+            {request(claims, "v1.garbage"), :assertion_malformed},
+            {signed_request(claims, other), :signature_invalid},
+            {signed_request(claims(%{"key_id" => "unknown"}), private), :unknown_key}
+          ] do
+        error = refused(admit(request, seed))
+        assert error.code == code
+        assert Error.status(error) == 401
+      end
+
+      assert Repo.aggregate(Entry, :count) == 0
+    end
+  end
+
+  describe "refusals after authentication are journaled without bodies" do
+    test "an assertion for another host", %{private: private, seed: seed} do
+      assert refused(admit(signed_request(claims(%{"audience" => "exos-pi-1"}), private), seed)).code ==
+               :wrong_audience
+    end
+
+    test "expired, future-dated and over-long assertions", %{private: private, seed: seed} do
+      now = now()
+
+      for {claims, code} <- [
+            {claims(%{"issued_at" => now - 91_000, "deadline" => now - 31_000}),
+             :assertion_expired},
+            {claims(%{"issued_at" => now + 120_000, "deadline" => now + 150_000}),
+             :assertion_not_yet_valid},
+            {claims(%{"issued_at" => now, "deadline" => now + 600_000}),
+             :assertion_lifetime_invalid},
+            {claims(%{"issued_at" => now, "deadline" => now}), :assertion_lifetime_invalid}
+          ] do
+        error = refused(admit(signed_request(claims, private), seed, now: now))
+        assert error.code == code
+        assert Error.status(error) == 401
+      end
+
+      assert length(entries("refusal")) == 4
+    end
+
+    test "an assertion bound to another request", %{private: private, seed: seed} do
+      claims = claims(%{"host" => "incus.macus.internal", "path" => "/1.0/instances"})
+      header = Assertion.sign(claims, private)
+
+      cases = [
+        {%{request(claims, header) | method: "DELETE", uri: "/1.0/instances/web"}, "method"},
+        {%{request(claims, header) | host: "docker.macus.internal"}, "host"},
+        {%{request(claims, header) | uri: "/1.0/instances?all=1"}, "path"},
+        {%{request(claims, header) | headers: [{"if-match", "\"xyz\""}]}, "headers"}
+      ]
+
+      for {request, field} <- cases do
+        error = refused(admit(request, seed))
+        assert {error.code, error.field} == {:request_mismatch, field}
+        assert Error.status(error) == 403
+      end
+
+      refusals = entries("refusal")
+
+      assert Enum.map(refusals, &Journal.metadata(&1)["field"]) == [
+               "method",
+               "host",
+               "path",
+               "headers"
+             ]
+
+      assert Enum.all?(refusals, &(Journal.metadata(&1)["code"] == "request_mismatch"))
+      refute Enum.any?(refusals, &Map.has_key?(Journal.metadata(&1), "body"))
+      assert Repo.aggregate(AssertionUse, :count) == 0
+    end
+
+    test "a changed precondition header", %{private: private, seed: seed} do
+      claims =
+        claims(%{
+          "method" => "PUT",
+          "headers_sha256" => Headers.sha256([{"if-match", "\"abc\""}])
+        })
+
+      request = signed_request(claims, private, [{"If-Match", "\"xyz\""}])
+      assert %Error{code: :request_mismatch, field: "headers"} = refused(admit(request, seed))
+    end
+
+    test "a target this host does not serve", %{private: private, seed: seed} do
+      assert refused(admit(signed_request(claims(%{"target" => "tgt_other"}), private), seed)).code ==
+               :wrong_target
+    end
+
+    test "an agent reaching for native Incus lacks incus.native", %{private: private, seed: seed} do
+      claims =
+        claims(%{
+          "principal" => "agent:claude",
+          "scopes" => ["catalog.read"],
+          "host" => "incus.macus.internal"
+        })
+
+      error = refused(admit(signed_request(claims, private), seed))
+      assert {error.code, error.scope} == {:scope_missing, "incus.native"}
+      assert Error.status(error) == 403
+      assert [refusal] = entries("refusal")
+      assert refusal.principal == "agent:claude"
+      assert Journal.metadata(refusal)["scope"] == "incus.native"
+    end
+
+    test "Docker without docker.engine", %{private: private, seed: seed} do
+      claims = claims(%{"scopes" => ["incus.native"]})
+
+      assert %Error{code: :scope_missing, scope: "docker.engine"} =
+               refused(admit(signed_request(claims, private), seed))
+    end
+
+    test "workload paths on the ExOS host and the admission route itself", %{
+      private: private,
+      seed: seed
+    } do
+      for path <- ["/1.0/instances", "/containers/json", "/admission"] do
+        claims = claims(%{"host" => "macus.internal", "path" => path})
+        error = refused(admit(signed_request(claims, private), seed))
+        assert error.code == :unknown_route
+        assert Error.status(error) == 404
+      end
+    end
+
+    test "an unknown host label", %{private: private, seed: seed} do
+      claims = claims(%{"host" => "preview.macus.internal"})
+      assert refused(admit(signed_request(claims, private), seed)).code == :host_not_routed
+    end
+  end
+
+  describe "replay window" do
+    test "a second use is refused and journaled", %{private: private, seed: seed} do
+      request = signed_request(claims(), private)
+      assert {:ok, _} = admit(request, seed)
+      error = refused(admit(request, seed))
+      assert error.code == :assertion_replayed
+      assert Error.status(error) == 401
+      assert length(entries("routed_request")) == 1
+      assert [refusal] = entries("refusal")
+      assert Journal.metadata(refusal)["code"] == "assertion_replayed"
+    end
+
+    test "a replay after the writer restarts is refused", %{private: private, seed: seed} do
+      request = signed_request(claims(), private)
+      assert {:ok, _} = admit(request, seed)
+
+      :ok = Supervisor.terminate_child(ExOS.Supervisor, Journal.Writer)
+      {:ok, _} = Supervisor.restart_child(ExOS.Supervisor, Journal.Writer)
+
+      assert refused(admit(request, seed)).code == :assertion_replayed
+    end
+
+    test "the window lives in the database, not in process memory", %{
+      private: private,
+      seed: seed
+    } do
+      claims = claims()
+
+      # A claim recorded by an earlier run of ExOS.
+      Repo.insert!(%AssertionUse{
+        gateway: "macus",
+        assertion_id: claims["id"],
+        expires_at: claims["deadline"] + 30_000,
+        journal_sequence: 1
+      })
+
+      assert refused(admit(signed_request(claims, private), seed)).code == :assertion_replayed
+    end
+
+    test "concurrent duplicates admit exactly once", %{private: private, seed: seed} do
+      request = signed_request(claims(), private)
+
+      results =
+        1..8
+        |> Enum.map(fn _ -> Task.async(fn -> admit(request, seed) end) end)
+        |> Enum.map(&Task.await/1)
+
+      assert Enum.count(results, &match?({:ok, _}, &1)) == 1
+      assert Enum.count(results, &match?({:error, %Error{code: :assertion_replayed}}, &1)) == 7
+    end
+
+    test "expired claims are pruned while still refused by expiry", %{
+      private: private,
+      seed: seed
+    } do
+      now = now()
+      old = claims(%{"issued_at" => now - 120_000, "deadline" => now - 60_000})
+
+      Repo.insert!(%AssertionUse{
+        gateway: "macus",
+        assertion_id: old["id"],
+        expires_at: now - 30_000,
+        journal_sequence: 1
+      })
+
+      assert {:ok, _} = admit(signed_request(claims(), private), seed, now: now)
+      refute Repo.get_by(AssertionUse, assertion_id: old["id"])
+
+      assert refused(admit(signed_request(old, private), seed, now: now)).code ==
+               :assertion_expired
+    end
+  end
+
+  describe "failing closed" do
+    test "a journal that cannot append refuses without consuming the assertion", %{
+      private: private,
+      seed: seed
+    } do
+      request = signed_request(claims(), private)
+
+      Repo.query!("""
+      CREATE TRIGGER journal_full BEFORE INSERT ON journal_entries
+      BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END
+      """)
+
+      error = refused(admit(request, seed))
+      assert error.code == :journal_unavailable
+      assert Error.status(error) == 503
+      assert Error.retryable?(error)
+      assert Repo.aggregate(AssertionUse, :count) == 0
+
+      Repo.query!("DROP TRIGGER journal_full")
+      assert {:ok, %Admitted{}} = admit(request, seed)
+    end
+
+    test "a stopped journal writer refuses", %{private: private, seed: seed} do
+      :ok = Supervisor.terminate_child(ExOS.Supervisor, Journal.Writer)
+      on_exit(fn -> Supervisor.restart_child(ExOS.Supervisor, Journal.Writer) end)
+      assert refused(admit(signed_request(claims(), private), seed)).code == :journal_unavailable
+    end
+
+    test "a clock behind the journal admits nothing", %{private: private, seed: seed} do
+      now = now()
+      {:ok, _} = Journal.append(%{kind: "refusal"}, now: now + 3_600_000)
+
+      error = refused(admit(signed_request(claims(), private), seed, now: now))
+      assert error.code == :clock_unreliable
+      assert Error.status(error) == 503
+      assert entries("refusal") |> length() == 1
+      assert Repo.aggregate(AssertionUse, :count) == 0
+    end
+  end
+
+  test "every code has a status and only 503 codes are retryable" do
+    for code <- Error.codes() do
+      error = Error.new(code)
+      assert Error.status(error) in [400, 401, 403, 404, 503]
+      assert Error.retryable?(error) == (Error.status(error) == 503)
+      assert %{"error" => %{"code" => _, "message" => _, "retryable" => _}} = Error.to_map(error)
+    end
+  end
+end

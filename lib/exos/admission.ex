@@ -1,0 +1,249 @@
+defmodule ExOS.Admission do
+  @moduledoc """
+  Admits a request that the router forwards through `forward_auth`.
+
+  The checks run in the order the `gateway-assertions` capability fixes: keys,
+  forwarded headers, envelope, key and signature, audience, clock, freshness, request
+  binding, target, route and scope, and finally the replay claim together with the
+  `routed_request` journal entry. After the signature verifies, the gateway is
+  authenticated and refusals are journaled as `refusal` entries (best effort, without
+  bodies). Earlier refusals are not journaled, so an unauthenticated peer cannot fill
+  the journal.
+  """
+
+  alias ExOS.Admission.{Error, Routes}
+  alias ExOS.{Assertion, Journal}
+  alias ExOS.Assertion.Headers
+  alias ExOS.Gateway.{Keys, Seed}
+
+  defmodule Request do
+    @moduledoc "What `forward_auth` delivers: the assertion, the forwarded request line and the original headers."
+    defstruct [:assertion, :method, :host, :uri, headers: []]
+
+    @type t :: %__MODULE__{
+            assertion: String.t() | nil,
+            method: String.t() | nil,
+            host: String.t() | nil,
+            uri: String.t() | nil,
+            headers: [{String.t(), String.t()}]
+          }
+  end
+
+  defmodule Admitted do
+    @moduledoc "A successful admission and the sequence of its journal entry."
+    defstruct [:assertion, :route, :journal_sequence]
+
+    @type t :: %__MODULE__{
+            assertion: ExOS.Assertion.t(),
+            route: ExOS.Admission.Routes.route(),
+            journal_sequence: pos_integer()
+          }
+  end
+
+  @doc """
+  Admits a request. Options: `:now` (Unix ms), `:seed` (instead of `ExOS.Gateway.Keys`)
+  and `:writer` (the journal writer).
+  """
+  @spec admit(Request.t(), keyword()) :: {:ok, Admitted.t()} | {:error, Error.t()}
+  def admit(%Request{} = request, opts \\ []) do
+    now = Keyword.get_lazy(opts, :now, fn -> System.os_time(:millisecond) end)
+    config = Application.get_env(:exos, __MODULE__, [])
+    skew = Keyword.get(config, :skew_ms, 30_000)
+    max_lifetime = Keyword.get(config, :max_lifetime_ms, 300_000)
+
+    with {:ok, seed} <- seed(opts),
+         :ok <- forwarded(request),
+         {:ok, unverified} <- wrap(Assertion.decode(request.assertion)),
+         {:ok, assertion} <- wrap(Assertion.verify(unverified, seed)) do
+      context = %{seed: seed, now: now, skew: skew, max_lifetime: max_lifetime, opts: opts}
+
+      case authenticated(assertion, request, context) do
+        {:ok, admitted} -> {:ok, admitted}
+        {:error, error} -> {:error, journal_refusal(error, assertion, now, opts)}
+      end
+    end
+  end
+
+  defp authenticated(assertion, request, context) do
+    with :ok <- audience(assertion, context.seed),
+         :ok <- clock(context),
+         :ok <- freshness(assertion, context),
+         :ok <- binding(assertion, request),
+         :ok <- target(assertion, context.seed),
+         {:ok, route} <- route(assertion, context.seed) do
+      record(assertion, route, context)
+    end
+  end
+
+  defp seed(opts) do
+    case Keyword.fetch(opts, :seed) do
+      {:ok, %Seed{} = seed} ->
+        {:ok, seed}
+
+      _ ->
+        case Keys.current() do
+          {:ok, seed} -> {:ok, seed}
+          {:error, _} -> {:error, Error.new(:keys_unavailable)}
+        end
+    end
+  end
+
+  defp forwarded(%Request{method: method, host: host, uri: uri}) do
+    if Enum.all?([method, host, uri], &(is_binary(&1) and &1 != "")),
+      do: :ok,
+      else: {:error, Error.new(:forwarded_request_invalid)}
+  end
+
+  defp audience(%Assertion{audience: audience}, %Seed{host_id: audience}), do: :ok
+  defp audience(_, _), do: {:error, Error.new(:wrong_audience)}
+
+  defp clock(%{now: now, skew: skew}) do
+    case Journal.latest_recorded_at() do
+      {:ok, nil} -> :ok
+      {:ok, latest} when now >= latest - skew -> :ok
+      {:ok, _} -> {:error, Error.new(:clock_unreliable)}
+      {:error, :journal_unavailable} -> {:error, Error.new(:journal_unavailable)}
+    end
+  end
+
+  defp freshness(%Assertion{issued_at: issued_at, deadline: deadline}, context) do
+    %{now: now, skew: skew, max_lifetime: max_lifetime} = context
+
+    cond do
+      deadline <= issued_at or deadline - issued_at > max_lifetime ->
+        {:error, Error.new(:assertion_lifetime_invalid)}
+
+      issued_at > now + skew ->
+        {:error, Error.new(:assertion_not_yet_valid)}
+
+      now > deadline + skew ->
+        {:error, Error.new(:assertion_expired)}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp binding(assertion, request) do
+    cond do
+      assertion.method != request.method -> mismatch("method")
+      assertion.host != String.downcase(request.host) -> mismatch("host")
+      assertion.path != request.uri -> mismatch("path")
+      assertion.headers_sha256 != Headers.sha256(request.headers) -> mismatch("headers")
+      true -> :ok
+    end
+  end
+
+  defp mismatch(field), do: {:error, Error.new(:request_mismatch, field: field)}
+
+  defp target(%Assertion{target: target}, %Seed{targets: targets}) do
+    if target in targets, do: :ok, else: {:error, Error.new(:wrong_target)}
+  end
+
+  defp route(assertion, seed) do
+    case Routes.classify(assertion.host, assertion.path, seed.domain) do
+      {:ok, {:provider, _label, scope} = route} ->
+        if scope in assertion.scopes,
+          do: {:ok, route},
+          else: {:error, Error.new(:scope_missing, scope: scope)}
+
+      {:ok, {:context, _} = route} ->
+        {:ok, route}
+
+      {:error, code} ->
+        {:error, Error.new(code)}
+    end
+  end
+
+  defp record(assertion, route, %{now: now, skew: skew, opts: opts}) do
+    claim = %{
+      gateway: assertion.gateway,
+      assertion_id: assertion.id,
+      expires_at: assertion.deadline + skew
+    }
+
+    entry = %{
+      kind: "routed_request",
+      target: assertion.target,
+      principal: assertion.principal,
+      gateway: assertion.gateway,
+      metadata: routed_metadata(assertion, route)
+    }
+
+    case Journal.admit(claim, entry, now: now, writer: Keyword.get(opts, :writer, Journal.Writer)) do
+      {:ok, journal_entry} ->
+        {:ok,
+         %Admitted{assertion: assertion, route: route, journal_sequence: journal_entry.sequence}}
+
+      {:error, reason} ->
+        {:error, Error.new(reason)}
+    end
+  end
+
+  defp routed_metadata(assertion, route) do
+    assertion
+    |> request_metadata()
+    |> Map.merge(%{
+      "scopes" => assertion.scopes,
+      "route" => route_name(route),
+      "body" => body_metadata(assertion.body)
+    })
+    |> put_present("tls_client_sha256", assertion.tls_client_sha256)
+    |> put_present("api_version", assertion.api_version)
+    |> put_present("generation", assertion.generation)
+  end
+
+  # Refusals after authentication are journaled without bodies. The refusal is returned
+  # even if this append fails: refusing is already the safe outcome.
+  defp journal_refusal(%Error{} = error, assertion, now, opts) do
+    metadata =
+      assertion
+      |> request_metadata()
+      |> Map.put("code", Atom.to_string(error.code))
+      |> put_present("field", error.field)
+      |> put_present("scope", error.scope)
+
+    # A clock behind the journal would append out of order, and a journal that cannot
+    # append cannot record its own failure.
+    unless error.code in [:journal_unavailable, :clock_unreliable] do
+      Journal.append(
+        %{
+          kind: "refusal",
+          target: assertion.target,
+          principal: assertion.principal,
+          gateway: assertion.gateway,
+          metadata: metadata
+        },
+        now: now,
+        writer: Keyword.get(opts, :writer, Journal.Writer)
+      )
+    end
+
+    error
+  end
+
+  defp request_metadata(assertion) do
+    %{
+      "assertion_id" => assertion.id,
+      "assertion_sha256" => assertion.sha256,
+      "key_id" => assertion.key_id,
+      "method" => assertion.method,
+      "host" => assertion.host,
+      "path" => assertion.path
+    }
+  end
+
+  defp route_name({:provider, label, _scope}), do: label
+  defp route_name({:context, context}), do: "context:" <> context
+
+  defp body_metadata(:streamed), do: %{"streamed" => true}
+
+  defp body_metadata(%{length: length, sha256: sha256}),
+    do: %{"length" => length, "sha256" => sha256}
+
+  defp wrap({:ok, _} = ok), do: ok
+  defp wrap({:error, code}), do: {:error, Error.new(code)}
+
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
+end

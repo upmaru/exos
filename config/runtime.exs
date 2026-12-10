@@ -1,0 +1,26 @@
+import Config
+
+if config_env() == :prod do
+  state_directory = System.get_env("EXOS_STATE_DIRECTORY", "/var/lib/exos")
+
+  config :exos, ExOS.Repo,
+    database: System.get_env("EXOS_DATABASE_PATH", Path.join(state_directory, "exos.db")),
+    pool_size: String.to_integer(System.get_env("EXOS_POOL_SIZE", "5"))
+
+  # The router and the VZ guest bridge reach ExOS core on this Unix socket only.
+  config :exos, ExOS.Web.Endpoint,
+    http: [ip: {:local, System.get_env("EXOS_HTTP_SOCKET", "/run/exos/http.sock")}, port: 0],
+    # No cookies or sessions are issued, so a per-boot secret is sufficient.
+    secret_key_base: Base.encode64(:crypto.strong_rand_bytes(48))
+
+  # The appliance seed provisions the host identity and gateway public keys. systemd passes
+  # it as a credential; without one, admission answers keys_unavailable.
+  seed_file =
+    System.get_env("EXOS_SEED_FILE") ||
+      case System.get_env("CREDENTIALS_DIRECTORY") do
+        nil -> "/etc/exos/seed.json"
+        directory -> Path.join(directory, "seed.json")
+      end
+
+  config :exos, :seed_file, seed_file
+end

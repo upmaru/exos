@@ -175,7 +175,7 @@ ExOS context routes need no host-level scope at admission, because the context e
 10. host and route (`403 host_not_routed`, `404 unknown_route`), then scope (`403 scope_missing` with the scope);
 11. in one transaction: claim `(gateway, id)` (`401 assertion_replayed`) and append the `routed_request` entry (`503 journal_unavailable` on any failure).
 
-From step 5 on, the gateway is authenticated, so a refusal is journaled as a `refusal` entry with the code, gateway, key ID, assertion ID, principal, method, host and path, and no body. A refusal is returned even if that append fails. Refusals before step 5 are not journaled, so an unauthenticated peer cannot fill the journal.
+From step 5 on, the gateway is authenticated, so a refusal other than `clock_unreliable` (which would append out of order) and `journal_unavailable` is journaled as a `refusal` entry with the code, gateway, key ID, assertion ID, principal, method, host and path, and no body. A refusal is returned even if that append fails. Refusals before step 5 are not journaled, so an unauthenticated peer cannot fill the journal.
 
 On success ExOS answers `204` with headers the router copies onto the forwarded request:
 

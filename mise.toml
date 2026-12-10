@@ -17,6 +17,7 @@ description = "Format, compile without warnings, run the test suite and validate
 run = [
   "mix format --check-formatted",
   "mix compile --warnings-as-errors",
+  "mix credo --strict",
   "MIX_ENV=test mix do compile --warnings-as-errors + test --warnings-as-errors",
   "openspec validate --all --strict --no-interactive",
 ]

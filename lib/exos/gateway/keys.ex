@@ -1,0 +1,65 @@
+defmodule ExOS.Gateway.Keys do
+  @moduledoc """
+  Holds the seed that admission verifies against.
+
+  The seed is loaded once at start from the configured file. A missing or invalid
+  seed leaves the host without keys: the service still runs, so operator recovery
+  works, and admission answers `keys_unavailable`. `reload/0` re-reads the file, so
+  removing a key ID from the seed revokes it without restarting the release.
+  """
+
+  use GenServer
+  require Logger
+
+  alias ExOS.Gateway.Seed
+
+  @doc false
+  def start_link(opts) do
+    GenServer.start_link(__MODULE__, Keyword.get(opts, :seed_file), name: __MODULE__)
+  end
+
+  @doc "Returns the loaded seed, or the reason there is none."
+  @spec current() :: {:ok, Seed.t()} | {:error, atom()}
+  def current do
+    GenServer.call(__MODULE__, :current)
+  catch
+    :exit, _ -> {:error, :keys_unavailable}
+  end
+
+  @doc "Reloads the seed from the configured file."
+  @spec reload() :: {:ok, Seed.t()} | {:error, atom()}
+  def reload, do: GenServer.call(__MODULE__, :reload)
+
+  @doc "Replaces the seed in memory. Used by tests and by trusted provisioning code."
+  @spec put(Seed.t() | {:error, atom()}) :: :ok
+  def put(%Seed{} = seed), do: GenServer.call(__MODULE__, {:put, {:ok, seed}})
+  def put({:error, reason}), do: GenServer.call(__MODULE__, {:put, {:error, reason}})
+
+  @impl true
+  def init(seed_file), do: {:ok, {seed_file, load(seed_file)}}
+
+  @impl true
+  def handle_call(:current, _from, {_, result} = state), do: {:reply, result, state}
+
+  def handle_call(:reload, _from, {seed_file, _}) do
+    result = load(seed_file)
+    {:reply, result, {seed_file, result}}
+  end
+
+  def handle_call({:put, result}, _from, {seed_file, _}), do: {:reply, :ok, {seed_file, result}}
+
+  defp load(seed_file) do
+    case Seed.load(seed_file) do
+      {:ok, seed} ->
+        Logger.info(
+          "Loaded the appliance seed for host #{seed.host_id} with #{map_size(seed.keys)} gateway keys"
+        )
+
+        {:ok, seed}
+
+      {:error, reason} = error ->
+        Logger.warning("No usable appliance seed (#{reason}); admission refuses every request")
+        error
+    end
+  end
+end

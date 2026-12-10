@@ -11,7 +11,7 @@ Prerequisites: the gateway-only interface of `establish-raspberry-pi-mvp` as rew
 ## 2. Phoenix core shell (requires 1.1)
 
 - [x] 2.1 Turn the bootstrap into a Phoenix API application on Bandit with Ecto on `ecto_sqlite3`, Jason and Phoenix.PubSub, no HTML, assets or MCP, listening on the Unix socket from runtime configuration (default `/run/exos/http.sock`) and migrating its repository at start. Verification: the application test and an endpoint test over a temporary Unix socket.
-- [x] 2.2 Package the release with its locked dependencies for Nix and Docker, and pass the seed through `services.exos.seedFile` and `LoadCredential=`. Verification: `nix build` of the package and the service VM test, which checks the socket, the private database and a typed refusal.
+- [x] 2.2 Package the release with its locked dependencies for Nix and Docker, and pass the seed through `services.exos.seedFile` and `LoadCredential=`. Verification: `nix build` of the package, the service VM test (socket and database modes, a typed refusal, a signed admission and a replay refused after the BEAM is killed and restarted), the VZ image test reaching the socket, and the Docker startup check.
 
 ## 3. Journal foundation (requires 2.1)
 

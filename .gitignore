@@ -3,3 +3,7 @@
 /erl_crash.dump
 /result
 /result-*
+/.integration/
+*.db
+*.db-shm
+*.db-wal
