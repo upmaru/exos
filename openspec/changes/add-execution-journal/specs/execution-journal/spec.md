@@ -8,7 +8,7 @@ Defines the append-only SQLite journal in which ExOS records every action on its
 
 ### Requirement: Append-only SQLite journal
 
-ExOS SHALL keep an append-only journal in a SQLite database in its protected state directory. Each entry SHALL have a sequence, time, kind, target, principal and gateway where known, execution and step where applicable, metadata, an optional content reference and a chain hash. ExOS SHALL NOT update or delete an entry except to prune content or expired entries under retention. Execution, step, approval and receipt records SHALL be projections updated in the same transaction as the entry they derive from, and the target activity feed sequence SHALL be the journal sequence.
+ExOS SHALL keep an append-only journal in a SQLite database in its protected state directory, accessed through an Ecto repository on the `ecto_sqlite3` adapter with schema managed by Ecto migrations. Each entry SHALL have a sequence, time, kind, target, principal and gateway where known, execution and step where applicable, metadata, an optional content reference and a chain hash. ExOS SHALL NOT update or delete an entry except to prune content or expired entries under retention. Execution, step, approval and receipt records SHALL be projections updated in the same transaction as the entry they derive from, and the target activity feed sequence SHALL be the journal sequence.
 
 #### Scenario: Projections rebuilt from the journal
 

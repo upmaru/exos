@@ -4,7 +4,7 @@ Build with or before the governed operations of `add-governed-incus-providers`, 
 
 ## 1. Storage
 
-- [ ] 1.1 Choose `exqlite` or `ecto_sqlite3`. Measure append throughput with full synchronous commits, crash recovery after power loss and database growth on a Raspberry Pi SD card and on the Macus appliance.
+- [ ] 1.1 Add the Phoenix default stack's Ecto repository on `ecto_sqlite3` with migrations, started under ExOS's supervisor. Measure append throughput with full synchronous commits, crash recovery after power loss and database growth on a Raspberry Pi SD card and on the Macus appliance.
 - [ ] 1.2 Create the append-only journal and the execution, step, approval and receipt projections, updated in one transaction per entry. Verify replay rebuilds identical projections and that no code path updates or deletes entries outside retention.
 
 ## 2. Entries and content

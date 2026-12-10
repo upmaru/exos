@@ -6,7 +6,7 @@ ExOS is the operating system that governs what agents do, so it needs one record
 
 ## What Changes
 
-- Add an append-only execution journal in a SQLite database in ExOS's protected state directory. Every governed request, plan, policy decision, approval, admission, provider submission, stage change and result becomes an ordered journal entry. The governed execution records and the target activity feed are views over the journal, and the feed sequence is the journal sequence.
+- Add an append-only execution journal in a SQLite database in ExOS's protected state directory, accessed through Ecto on `ecto_sqlite3` as in the Phoenix default stack. Every governed request, plan, policy decision, approval, admission, provider submission, stage change and result becomes an ordered journal entry. The governed execution records and the target activity feed are views over the journal, and the feed sequence is the journal sequence.
 - Record complete content: operation inputs, including environment values and stdin, and complete responses, including command output, file contents and error bodies, up to each operation's existing bounds.
 - Seal content to a key ExOS does not hold. ExOS encrypts each entry's content to the reader key its gateway provisions, such as a key in the owner's Mac Keychain held by Macus, so a copy of the appliance disk or a compromised ExOS cannot read past output. Metadata stays readable to ExOS for policy, recovery and the feed.
 - Journal actions that bypass ExOS. ExOS follows the Incus event stream and records each lifecycle change with the requester Incus reports, marked as ungoverned, so operator CLI, native API and Docker changes appear in order with governed work.
@@ -28,6 +28,6 @@ None. This change depends on the `deployment-policy` and `governed-provider-exec
 ## Impact
 
 - Requires `add-governed-incus-providers`: the private API, gateway assertions, execution records and the target activity feed.
-- ExOS core gains the SQLite journal, the Incus event follower and the read routes. The follower needs a read-only Incus credential for events across the governed projects, separate from the provider's write credential.
+- ExOS core gains an Ecto repository on `ecto_sqlite3`, the journal, the Incus event follower and the read routes as Phoenix controllers. The follower needs a read-only Incus credential for events across the governed projects, separate from the provider's write credential.
 - Macus provisions the reader key, keeps the private key in the owner's Keychain, stores checkpoints, decrypts content for authorized reads and shows journal entries and output in the app. Opsmaru provisions its own reader key for enrolled hosts.
 - The appliance needs storage for content. Defaults are sized for a Raspberry Pi SD card and the Macus appliance disk.

@@ -25,11 +25,11 @@ Incus publishes an event stream with `lifecycle`, `operation` and `logging` even
 
 ### 1. One SQLite journal is the source of execution state
 
-ExOS keeps a single SQLite database in its protected state directory, in WAL mode with full synchronous commits, written by one supervised OTP process. The `journal_entries` table is append-only: ExOS never updates or deletes an entry, except to prune content under decision 6. Each entry has a sequence, a time, a kind, the target, the principal and gateway where known, the execution and step where applicable, a metadata document, an optional content reference and the chain hash of decision 4.
+ExOS keeps a single SQLite database in its protected state directory, in WAL mode with full synchronous commits. ExOS uses the Phoenix default stack, so the database is an Ecto repository on the `ecto_sqlite3` adapter, the adapter `mix phx.new --database sqlite3` generates. Ecto migrations own the schema, and the repository starts under ExOS's own supervisor. A journal context serializes appends through one process, because SQLite allows one writer at a time. The `journal_entries` table is append-only: ExOS never updates or deletes an entry, except to prune content under decision 6. Each entry has a sequence, a time, a kind, the target, the principal and gateway where known, the execution and step where applicable, a metadata document, an optional content reference and the chain hash of decision 4.
 
 Execution, step, approval and receipt tables are projections that ExOS updates in the same transaction that appends the entry they derive from. The step receipt and admission of `add-governed-incus-providers` are therefore journal entries committed before submission, as that change already requires. The target activity feed is the visible subset of journal entries, and the feed sequence is the journal sequence. Dropping the projections and replaying the journal rebuilds them.
 
-The library is chosen in implementation from `exqlite` and `ecto_sqlite3`, both of which use the SQLite C library through a NIF. The architecture already allows a vetted native dependency where it is justified. Write throughput, crash recovery and database size are measured on a Raspberry Pi SD card and on the Macus appliance (task 1.1).
+`ecto_sqlite3` reaches SQLite through `exqlite`, a NIF around the SQLite C library. That is the justified native dependency the architecture asks for: it is the Phoenix default for SQLite and widely used. The journal routes of decision 6 are Phoenix controllers in the same endpoint as the rest of the private API. Write throughput, crash recovery and database size are measured on a Raspberry Pi SD card and on the Macus appliance (task 1.1).
 
 ### 2. Journal every action and response
 
@@ -102,7 +102,7 @@ If ExOS cannot append to the journal, it refuses new submissions with a retryabl
 - **The journal holds secrets.** Command output and environment values often contain tokens. Sealing to an outside key, content-read grants and retention limit the exposure, but an owner who can read the journal can read those secrets.
 - **Storage on small hosts.** Full output for every command fills an SD card. Content budgets prune content first and keep metadata.
 - **Ungoverned changes are recorded as Incus describes them.** ExOS sees no request body and no response for native calls, and a follower gap can only be reconstructed from state.
-- **The SQLite library adds a NIF.** Both candidates are widely used. Measure and pin the one chosen.
+- **`exqlite` is a NIF.** A crash in it takes down the BEAM. It is the Phoenix default and widely used. Pin its version and measure it on target hardware.
 - **Losing the reader private key loses content.** Metadata and the chain stay intact. Macus should back the key up through the Keychain's own mechanisms.
 
 ## Migration Plan
