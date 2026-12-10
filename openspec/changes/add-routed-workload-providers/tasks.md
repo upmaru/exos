@@ -1,0 +1,48 @@
+# Tasks
+
+Start after `establish-raspberry-pi-mvp` (as rewritten by upmaru/exos#10) qualifies gateway-only access, and after `add-governed-incus-providers` and `add-execution-journal` supply the provider model and the journal. Stages match the Macus change `route-workloads-through-exos`. Portable checks (unit tests and NixOS VM tests) are distinct from hardware acceptance on a Macus appliance or a Raspberry Pi, which is explicit, opt-in and uses isolated state.
+
+## 1. Qualification
+
+- [ ] 1.1 In a NixOS VM test, qualify Caddy as the router: Incus exec, console and operation WebSockets; Docker attach and exec hijacks; chunked request bodies with trailers reaching the upstream; immediate flushing of streamed responses; and `forward_auth` copying response headers. Record any gap and its workaround before task 2.3.
+- [ ] 1.2 Measure the added latency of `forward_auth` admission for short Docker and Incus calls on Macus appliance hardware. Verification: a recorded median and p99 against direct provider access.
+
+## 2. Foundation
+
+- [ ] 2.1 Create the `providers/sdk` project (`exos_provider`): the `exos-provider/1` envelope, deadline handling, manifest, cassette build, receipt and outcome reporting. Verification: unit tests for version refusal, expired deadlines and unadmitted plan digests.
+- [ ] 2.2 Add `/admission` to ExOS core: assertion verification, replay window, field binding, scope per host, and the `routed_request` journal entry, refusing when the journal cannot append. Verification: tests for every refusal scenario in `workload-router`.
+- [ ] 2.3 Add `nix/modules/router.nix` (`services.exos.router`): store-built Caddy config from enabled providers, admin off, `/run/exos-router/router.sock`, duplicate-label build failure, `/provider/` refusal, and `exos_unavailable` when core is unreachable. Verification: a NixOS VM test that stops core and checks every host answers `503`.
+- [ ] 2.4 Add the provider Nix module template (`services.exos.providers.<id>`): user, `RuntimeDirectory=`, state directory, `LoadCredential=`, hostname label and `/etc/exos/providers.d/<id>.json`. Verification: a VM test that a foreign process cannot open a provider socket.
+- [ ] 2.5 Add the routed entry kinds (`routed_request`, `routed_outcome`, `routed_stream`), the content limit, and gap entries for outcomes without admissions. Verification: tests that routed content never appears in events, the feed or logs.
+
+## 3. Stage 1: agent operations and live data
+
+- [ ] 3.1 Move `exos-incus` from gRPC to the HTTP provider protocol, matching the updated `add-governed-incus-providers`. Verification: its receipt-fence tests pass over HTTP, including a restart after submission.
+- [ ] 3.2 Add the `workloads:{target}` and `workload:{target}:{project}/{name}` Channels with `workloads.read` joins, fed by the Incus event follower. Verification: snapshot, change, refused join and revocation tests.
+- [ ] 3.3 With the Macus change, run agent search, execute and the live Channels through the router on isolated Macus appliance state. Verification: hardware acceptance record.
+
+## 4. Stage 2: Docker
+
+- [ ] 4.1 Create `providers/exos-containers-gateway` with `:opsmaru_containers`, the restricted Docker-project credential, the path table and port activity events. Verification: engine fixture tests, refused bind sources and unsupported endpoints.
+- [ ] 4.2 Stage uploads and commit them only after the trailer digest matches. Verification: tests for a match, a mismatch, a truncated body and a missing trailer.
+- [ ] 4.3 Run `docker build`, `docker compose up`, `docker run -it`, `docker attach` and an image pull and load through Macus on isolated appliance state. Verification: hardware acceptance record, including journal entries with digests for the binary transfers.
+
+## 5. Stage 3: native Incus
+
+- [ ] 5.1 Add the `exos_incus_gateway` release to `providers/exos-incus`: the native gateway on `incus.sock`, the ExOS trust store, enrollment, and closing upgraded connections on revocation. Verification: native fixture tests for ETags, operations and untrusted fingerprints.
+- [ ] 5.2 Import the gateway's existing trusted fingerprints before switching. Verification: an enrolled CLI keeps working across the switch without re-enrollment.
+- [ ] 5.3 Run `incus list`, `launch`, `exec`, `console`, `file push` of a large file and `remote add` with a token through Macus on isolated appliance state. Verification: hardware acceptance record.
+
+## 6. Ingress certificate authority
+
+- [ ] 6.1 Generate the intermediate key in the appliance, expose `GET /ingress/ca/csr`, accept `PUT /ingress/ca` only with name constraints that exclude the control names, and refuse preview leases for control names. Verification: tests for constrained, unconstrained and overreaching intermediates.
+- [ ] 6.2 With the Macus change, trust the Macus root on the Mac and open a preview over HTTPS. Verification: hardware acceptance record showing the chain and a refused certificate for a control name.
+
+## 7. Outage and recovery
+
+- [ ] 7.1 On isolated appliance state, stop ExOS core while containers and instances run, check `exos_unavailable` from `docker` and `incus`, then start it again. Verification: workloads ran throughout and the journal records the gap.
+- [ ] 7.2 Install a broken ExOS release, roll back to the previous NixOS generation and check that admission resumes. Verification: no workload stopped or changed, and no path bypassed ExOS during the outage.
+
+## 8. Opsmaru
+
+- [ ] 8.1 Qualify Opsmaru reaching the router over HTTPS or its connector with its own signed assertions. Verification: the same router and providers serve a Raspberry Pi host with no Macus.
