@@ -20,6 +20,30 @@ ExOS SHALL accept optional providers from independently installed, explicitly en
 - **WHEN** an operator enables only a non-Incus provider
 - **THEN** ExOS can expose and govern that provider without an Incus connection or dependency in the core
 
+### Requirement: Provider installation paths and isolation
+
+Provider bundles SHALL be built into the Nix store and SHALL keep no credentials or mutable state there. Enabling a provider SHALL write its `/etc/exos/providers.d/<provider-id>.json` entry for the active NixOS generation, naming the bundle's manifest, cassette and socket path. Each provider SHALL run as its own system user. Its gRPC socket SHALL be in a provider runtime directory that only the provider and ExOS core can reach. Its backend credentials SHALL be supplied as systemd credentials visible only to its unit, and its state SHALL be in its own state directory. ExOS SHALL keep its Ecto database and its Tama Dex index under `/var/lib/exos`, and SHALL rebuild the index from the enabled set when the index is missing or has an unknown schema.
+
+#### Scenario: Credentials stay with the provider
+
+- **WHEN** the ExOS core user or another local user tries to read the `exos-incus` Incus client key
+- **THEN** the read fails, and the key exists only under the `exos-incus` unit's credentials directory
+
+#### Scenario: Socket reachable only by ExOS
+
+- **WHEN** a local process that is neither the provider nor ExOS core connects to `/run/exos-providers/exos-incus/grpc.sock`
+- **THEN** the connection is refused
+
+#### Scenario: Index lost
+
+- **WHEN** `/var/lib/exos/dex/index.sqlite3` is deleted and ExOS restarts offline
+- **THEN** ExOS rebuilds the index from the verified cassettes in the enabled set and serves the same catalog
+
+#### Scenario: Provider state lost
+
+- **WHEN** `/var/lib/exos-incus` is deleted while a step for that binding is unresolved
+- **THEN** ExOS marks the step indeterminate and does not resubmit it
+
 ### Requirement: Verified provider binding
 
 ExOS SHALL register an operation for a target only when the installed manifest, verified cassette, and live provider agree on the operation and its contract version, and the provider matches the operator's configured target binding. A missing, ambiguous, revoked, disabled or incompatible binding SHALL make the affected operations unavailable while preserving unrelated core and provider capabilities.

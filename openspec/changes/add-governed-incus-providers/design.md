@@ -85,6 +85,24 @@ flowchart TD
     D --> W["ExOS withdraws the binding<br/>Keeps history and receipts"]
 ```
 
+#### Installed paths
+
+Nix builds everything in the store from the pinned sources. Mutable state, sockets and credentials live outside the store under paths each module owns.
+
+| What | Path | Owner and mode | Written by |
+| --- | --- | --- | --- |
+| Provider bundle: service, `manifest.json`, cassette | `/nix/store/<hash>-<provider>-<version>/` | root, read-only | Nix build |
+| Enabled set | `/etc/exos/providers.d/<provider-id>.json` | root, 0644 | NixOS activation, per generation |
+| ExOS durable state: Ecto repository with execution records and journal | `/var/lib/exos/exos.sqlite3` | `exos`, 0600 in a 0700 directory | ExOS |
+| ExOS Tama Dex index, derived from activated cassettes | `/var/lib/exos/dex/index.sqlite3` | `exos`, 0600 | ExOS. Recreated empty if its schema is unknown and rebuilt from the enabled set |
+| Provider sockets | `/run/exos-providers/<provider-id>/grpc.sock` | Directory 0750, provider user, group `exos-providers` that only ExOS core joins | systemd `RuntimeDirectory=` of the provider unit |
+| `exos-incus` Incus client certificate and key | `/run/credentials/exos-incus.service/incus-client.crt` and `incus-client.key` | Visible only to that unit | systemd `LoadCredential=` from a root-owned 0600 source the deployment provisions outside the store |
+| `exos-incus` replay guard | `/var/lib/exos-incus/` | `exos-incus`, 0700 | The provider, through systemd `StateDirectory=` |
+| Caddy admin socket | `/run/exos-ingress/admin.sock` | `caddy`, directory 0700, adapter added through a shared group | `services.exos.ingress` |
+| Caddy data and local PKI | `/var/lib/caddy/` | `caddy`, 0700 | Caddy |
+
+Each provider runs as its own system user under a NixOS-defined unit with no ambient capabilities. The ExOS core user cannot read a provider's credentials, and a provider cannot read ExOS's database. A provider's `/etc/exos/providers.d` entry names its socket path, so ExOS never derives it. Deleting a provider's state directory loses only its replay guard. ExOS then treats any unresolved step for that binding as indeterminate and never resubmits it.
+
 #### Incus provider service
 
 Package `exos-incus` from `providers/exos-incus/` as its own supervised unprivileged service. Its separate Mix project builds an OTP release that uses `:opsmaru_incus`. The ExOS core Mix project and release carry neither Incus package. Generate the first governed cassette from the pinned composite schema for `incus_instance_create` and the negotiated governed input and result shapes. Retain the explicit operation allowlist at registration even with a narrow cassette. The full Incus cassette remains available for existing native client integrations. Its broad catalogue grants no authority through this provider.
@@ -303,7 +321,11 @@ Governing only `create` would be undone by an ungoverned update or exec. While g
 
 ### 8. Follow-on for governed Caddy previews
 
-Reuse the optional stock Caddy NixOS service in ExOS and the existing Macus HTTPS loopback relay. A later Caddy provider module pairs that service with an ExOS adapter, a pinned `caddy` preview cassette and the same installation manifest. The adapter can reuse the guest route controller to enforce the typed boundary. Installation makes the contract available for verified registration. Discovery itself opens no listener and starts no preview. The Incus slice in this change qualifies the common installation and execution model first. [ExOS Caddy module](https://github.com/upmaru/exos/pull/6) · [Macus ingress design](https://github.com/upmaru/macus/tree/feature/local-https-ingress/openspec/changes/add-local-ingress)
+Reuse the optional stock Caddy NixOS service in ExOS and the existing Macus HTTPS loopback relay. A later Caddy provider module pairs that service with an ExOS adapter, a pinned `caddy` preview cassette and the same installation manifest.
+
+**The provider wraps the ingress module.** `services.exos.ingress` stays the module that configures the stock Caddy listener: its store-built startup config, which opens only the admin socket with `persist = false`, its on-demand start and its state directory. `services.exos.providers.caddy.enable` turns on `services.exos.ingress`, adds the adapter unit and the bundle's `providers.d` entry, and gives the adapter access to the admin socket. Operators who want ingress without governance keep using `services.exos.ingress` alone, with no adapter and no `caddy` operations.
+
+**Routes are restored from ExOS.** Caddy holds routes only in memory, so a Caddy restart or an on-demand start begins empty. The adapter is the guest reconciler and the single writer to the admin socket. When Caddy starts, it rebuilds the whole route set from ExOS's active preview leases and the owner's routes it manages, then applies it as one config. Expired leases are not restored. Until that reconcile completes, the adapter reports Caddy as unavailable and returns no preview URLs. The adapter can reuse the guest route controller to enforce the typed boundary. Installation makes the contract available for verified registration. Discovery itself opens no listener and starts no preview. The Incus slice in this change qualifies the common installation and execution model first. [ExOS Caddy module](https://github.com/upmaru/exos/pull/6) · [Macus ingress design](https://github.com/upmaru/macus/tree/feature/local-https-ingress/openspec/changes/add-local-ingress)
 
 Start with typed operations to publish, inspect and withdraw a Mac-local preview. A publish plan resolves an exact hostname in the delegated suffix, a verified HTTP workload publication on the selected appliance, and an expiring lease. ExOS checks the caller's scope and approval policy against that exact plan, records its decision and dispatch receipt, and only then asks the controller to apply it. The schema supplies workload identity and a published port. The controller resolves the verified upstream and generates the Caddy configuration. Agent inputs cannot supply raw config, admin paths, arbitrary upstream URLs, certificates, listener addresses or trust settings.
 

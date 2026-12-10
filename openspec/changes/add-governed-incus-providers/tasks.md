@@ -11,7 +11,7 @@ Start after the ExOS MVP qualifies authenticated discovery and execution, scoped
 
 ## 2. Governed provider and dispatch (requires 1)
 
-- [ ] 2.1 Build the optional Incus service from `providers/exos-incus/` and generate its narrow governed cassette from the same provider contracts. Package the service, cassette and manifest in one Nix output. Activate its matching operations atomically in the Tama Dex registry from the NixOS enabled set. Verify offline boot, enable, repeated activation, delayed provider readiness, upgrade, and disable with a cached descriptor and an admitted receipt. Verify that digest, operation, provider version and target mismatches withdraw discovery and new admission. Test core-only build and boot and a standalone configuration with a non-Incus provider.
+- [ ] 2.1 Build the optional Incus service from `providers/exos-incus/` and generate its narrow governed cassette from the same provider contracts. Package the service, cassette and manifest in one Nix output. Activate its matching operations atomically in the Tama Dex registry from the NixOS enabled set. Verify offline boot, enable, repeated activation, delayed provider readiness, upgrade, and disable with a cached descriptor and an admitted receipt. Verify that digest, operation, provider version and target mismatches withdraw discovery and new admission. Test core-only build and boot and a standalone configuration with a non-Incus provider. Verify the installed paths and isolation in design decision 2: the `providers.d` entry, the provider user, socket directory access, `LoadCredential=` visibility, the provider state directory, and index rebuild from the enabled set.
 - [ ] 2.2 Add a read-only preparation step and plan submission for `incus_instance_create` in `opsmaru-incus`. Verify the canonical plan, full fingerprint submission, expanded profile contents, refusal of ambiguous fingerprints and unresolved aliases, and that moving an alias or editing a profile after approval cannot change the submitted image or expanded config/devices. Exercise denied host-path devices.
 - [ ] 2.3 Implement the Phoenix endpoint for the gateway forwarding contract, gateway-only agent access in every mode, `GET /catalog`, `POST /catalog/search` and `target_id` selection. Test replayed assertions, input changed after signing, wrong audience, generation or expiry, a direct agent connection to a host in each mode, a different target on a local gateway, per-target search with different contract versions, and a channel closed when its assertion expires.
 - [ ] 2.4 Pass the principal, target, plan digest and policy identity through approval, receipt and audit. Verify plan-bound, single-use approvals from an authorized approver, refusal of self-approval, policy changes between search and execute, an audit commit failure, concurrent delivery and conflicting reuse of a dispatch ID, a restart after native acceptance, and a lost provider reply. Count zero submissions for denials and at most one for each dispatch ID, with no automatic retries.
@@ -47,8 +47,11 @@ Start after the ExOS MVP qualifies authenticated discovery and execution, scoped
 A separate change can start after the installed provider and receipt model is
 qualified. It will build the adapter in `providers/caddy/`, generate the
 preview cassette from its operation contracts, and package both with stock
-Caddy and the matching manifest. It will qualify one route writer with the
+Caddy and the matching manifest. Its module wraps `services.exos.ingress` as
+design decision 8 describes, and its adapter restores the complete route set
+from ExOS's active leases after every Caddy start. It will qualify one route writer with the
 existing Macus ingress controller and test
 approved publish, lookup, withdrawal, collision, lost reply, lease expiry,
-policy revocation and controller restart. The appliance check must demonstrate the user-visible
+policy revocation, controller restart, and a Caddy restart that restores
+active leases but not expired ones. The appliance check must demonstrate the user-visible
 HTTPS URL and verify that raw TCP continues through Incus proxies.
