@@ -45,6 +45,6 @@ Start after the ExOS MVP qualifies authenticated discovery and execution, scoped
 A separate change can start after the installed provider and receipt model is
 qualified. It will package stock Caddy and the matching preview cassette,
 qualify one route writer with the existing Macus ingress controller, and test
-approved publish, lookup, withdrawal, collision, lost reply, lease expiry and
-controller restart. The appliance check must demonstrate the user-visible
+approved publish, lookup, withdrawal, collision, lost reply, lease expiry,
+policy revocation and controller restart. The appliance check must demonstrate the user-visible
 HTTPS URL and verify that raw TCP continues through Incus proxies.
