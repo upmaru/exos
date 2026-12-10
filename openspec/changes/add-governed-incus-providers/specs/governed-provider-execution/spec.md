@@ -8,7 +8,7 @@ Lets authenticated agents invoke operations through a deployment gateway while E
 
 ### Requirement: Independently installed provider bundles
 
-ExOS SHALL accept optional providers from independently installed, explicitly enabled Nix bundles. Each bundle SHALL have a pinned manifest identifying the provider, package version, supported local protocol versions, operation IDs and contract versions, and the digest of its Tama Dex cassette. ExOS core SHALL build, boot and serve local capabilities without either `:exos_incus` or `:opsmaru_incus` in its dependency tree.
+ExOS SHALL accept optional providers from independently installed, explicitly enabled Nix bundles. The build SHALL generate the Tama Dex cassette from the provider's versioned operation contracts and ship it with the corresponding provider and manifest. The manifest SHALL identify the provider, package version, local protocol versions, operation IDs and contract versions, and cassette digest. ExOS core SHALL build, boot and serve local capabilities without either `:exos_incus` or `:opsmaru_incus` in its dependency tree.
 
 #### Scenario: Bundle installed without enablement
 
