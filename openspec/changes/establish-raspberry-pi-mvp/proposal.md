@@ -8,7 +8,7 @@ An agent needs a small, discoverable interface to operate a Linux host without s
 
 - Boot a pinned NixOS configuration on a documented Pi and run a supervised Elixir/OTP release with an independent recovery path.
 - Package the hardware-independent runtime for Docker, LXC system containers and a generic Linux VM. Verify service startup in each environment.
-- Define the shared capability registry, execution policy and audit contract. Expose authorized capabilities through the two Dex tools over authenticated MCP.
+- Define the shared capability registry, execution policy and audit contract. Expose authorized capabilities to gateways through a catalog search and execution API. Gateways such as Opsmaru or Macus authenticate agents and serve them the two Dex tools over MCP. ExOS serves no MCP itself.
 - Deliver workspace files, host inspection, constrained process execution and basic Nix package generations in an agent profile.
 - Qualify an external coding agent installing Git and cloning an approved repository, then verify reboot and recovery on the same host.
 
@@ -19,7 +19,7 @@ An agent needs a small, discoverable interface to operate a Linux host without s
 - [host-platform](specs/host-platform/spec.md) — Boot, persistent state, release supervision and independent recovery.
 - [capability-registry](specs/capability-registry/spec.md) — Transport-independent contracts, registration and dispatch.
 - [access-control](specs/access-control/spec.md) — Principal and resource policy, approvals, bounded execution and durable audit.
-- [mcp-discovery](specs/mcp-discovery/spec.md) — Authenticated Streamable HTTP and the Dex search and execute interface.
+- [gateway-interface](specs/gateway-interface/spec.md) — Gateway-authenticated catalog search, execution and Channels streams, namespaced by context with no version prefix.
 - [workspace-files](specs/workspace-files/spec.md) — Native, scoped and bounded filesystem operations.
 - [system-inspection](specs/system-inspection/spec.md) — Structured Linux, service and BEAM measurements.
 - [process-control](specs/process-control/spec.md) — Process observation, restricted executable invocation and lifecycle control.

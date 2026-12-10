@@ -22,7 +22,7 @@ ExOS SHALL list and inspect permitted processes including resource use, and SHAL
 
 ### Requirement: Constrained execution contract
 
-ExOS SHALL launch only approved executable identities using validated argument vectors, controlled working directory and environment, least-privilege credentials, and enforced resource limits. Default MCP policy SHALL exclude unrestricted shell, interpreter and root execution.
+ExOS SHALL launch only approved executable identities using validated argument vectors, controlled working directory and environment, least-privilege credentials, and enforced resource limits. Default agent policy SHALL exclude unrestricted shell, interpreter and root execution.
 
 #### Scenario: Successful invocation
 

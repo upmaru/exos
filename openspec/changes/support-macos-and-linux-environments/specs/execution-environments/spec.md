@@ -8,7 +8,7 @@ Let an agent select where an application runs and verify the operating system an
 
 ### Requirement: Discover eligible targets
 
-ExOS SHALL expose each authorized environment's ID, operating system, architecture, host or guest status, readiness and supported operations through the existing MCP discovery and execution interface.
+ExOS SHALL expose each authorized environment's ID, operating system, architecture, host or guest status, readiness and supported operations through the existing gateway catalog and execution interface.
 
 #### Scenario: One Mac exposes two operating environments
 
