@@ -227,6 +227,41 @@ A submitter SHALL need a current own-execution read grant. An assigned approver 
 - **WHEN** access to an execution is withdrawn while a client is subscribed
 - **THEN** subsequent status reads, replay and live delivery reveal no further execution data to that client
 
+### Requirement: Target activity feed
+
+ExOS SHALL assign each committed execution event a monotonically increasing sequence in a feed for its target, in addition to its per-execution sequence. It SHALL expose the feed at `GET /events?after={sequence}` in increasing order after the supplied cursor, as replay and, when reachable, as server-sent events. It SHALL expose at `GET /executions` a bounded snapshot of unfinished and recent executions the caller may read, together with the feed sequence the snapshot reflects. Each event SHALL be filtered by the execution visibility rules at delivery time: a target-scoped operator read grant SHALL see every execution on the target, a submitter only their own, and an assigned approver only the approval request and its preview. The feed SHALL grant no authority beyond those rules.
+
+#### Scenario: Owner follows every agent
+
+- **WHEN** two agents submit executions on one target and the owner holds a target-scoped operator read grant
+- **THEN** the owner's feed delivers both executions' events in feed order, each carrying its execution ID and per-execution sequence
+
+#### Scenario: Agent reads the feed
+
+- **WHEN** an agent with only an own-execution read grant subscribes to the feed
+- **THEN** it receives events for its own executions and none for another caller's
+
+#### Scenario: Approver sees a pending request
+
+- **WHEN** an assigned approver without an operator read grant subscribes and another caller's step needs approval
+- **THEN** the approver receives the approval request with its preview, plan digest and expiry, and no other events from that execution
+
+#### Scenario: Gateway resumes the feed
+
+- **WHEN** a gateway disconnects after processing one feed sequence and further events commit
+- **THEN** replay after that sequence delivers each missed visible event exactly once in order
+- **AND** if that history has expired, the host signals the gap and the gateway resumes from the snapshot and its sequence
+
+#### Scenario: Operator grant revoked during a subscription
+
+- **WHEN** the owner withdraws a principal's operator read grant while it is subscribed
+- **THEN** later feed delivery to that principal includes only executions its remaining grants allow
+
+#### Scenario: Feeds are isolated by target
+
+- **WHEN** a gateway serves two targets
+- **THEN** each target's feed and snapshot contain only that target's executions and generation
+
 ### Requirement: Exact native plan
 
 Before deciding a governed create, ExOS SHALL obtain from the provider a read-only, canonical plan that resolves the project, instance name, type, full image fingerprint and remote, ordered profiles with the config and devices they expand to, explicit config and devices, and start flag. ExOS SHALL evaluate policy against the plan, including expanded profile contents. The provider SHALL submit exactly the admitted plan, identified by the full image fingerprint, and SHALL refuse submission when the plan digest differs from the admitted one.

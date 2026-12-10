@@ -59,6 +59,40 @@ Policy SHALL grant principals, targets, operations, projects, image identities, 
 - **WHEN** a grant lists `security.privileged` and a request sets it without a valid approval
 - **THEN** ExOS returns an approval requirement and submits nothing
 
+### Requirement: Owner grants through the gateway
+
+In `baseline` mode ExOS SHALL accept a replacement owner-grant document only through the private API at `PUT /policy/owner-grants`, from a gateway-signed assertion whose principal the active baseline designates as an owner and that binds the document's revision and digest. ExOS SHALL refuse a document that grants authority the active baseline excludes, identifying the offending entries, and SHALL activate a valid document atomically under the revision rules. Owner grants MAY name approvers and target-scoped operator readers. ExOS SHALL report the active policy identity, baseline and owner grants at `GET /policy` to callers permitted to read them, including grants a later baseline no longer permits. In `enrolled` and `standalone` modes ExOS SHALL refuse the route.
+
+#### Scenario: Owner narrows a grant
+
+- **WHEN** a designated owner submits a higher owner-grant revision that withdraws `incus_instance_create` from one project
+- **THEN** ExOS activates it, later decisions record the new owner-grant revision and effective digest, and a create in that project is refused
+
+#### Scenario: Owner grant outside the baseline
+
+- **WHEN** a designated owner submits a document granting `incus_instance_delete` that the baseline excludes
+- **THEN** ExOS refuses the whole document, names the excluded grant and keeps the previous owner grants active
+
+#### Scenario: Caller is not a designated owner
+
+- **WHEN** an agent credential or another principal not designated by the baseline submits owner grants
+- **THEN** ExOS refuses the request and the active policy is unchanged
+
+#### Scenario: Baseline narrows after owner grants
+
+- **WHEN** a new baseline revision excludes a project that the stored owner grants permit
+- **THEN** ExOS refuses operations in that project and `GET /policy` reports the owner grant as no longer permitted by the baseline
+
+#### Scenario: Owner names an approver
+
+- **WHEN** the owner grants list a principal as approver for creates in one project
+- **THEN** that principal can decide approval requests for creates in that project and no other
+
+#### Scenario: Enrolled host
+
+- **WHEN** a caller submits owner grants to a host in `enrolled` mode
+- **THEN** ExOS refuses the route and continues to enforce the central policy
+
 ### Requirement: Verified policy activation
 
 ExOS SHALL validate the issuer, target, applicable enrollment generation, revision, digest and validity of each policy before activation. Only the trusted administrative path SHALL activate policy. Activation SHALL be atomic. For a given issuer and target generation, ExOS SHALL activate a higher revision, treat the same revision with the same digest as an idempotent reinstall, and reject the same revision with a different digest and any older revision.

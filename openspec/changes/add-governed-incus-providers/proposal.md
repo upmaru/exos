@@ -11,6 +11,8 @@ After the ExOS MVP ships, Macus and Opsmaru need a common way to govern agent-dr
 - Keep provider source in `upmaru/exos` under `providers/exos-incus/` and `providers/caddy/`. Each provider build generates its Tama Dex cassette from its own operation contracts and ships it with the provider and manifest in one pinned Nix bundle. Deploy the bundle independently of the ExOS core release. ExOS verifies the installation, supported operation contracts and trusted target binding before registering the operations.
 - Run `exos-incus` as a separate local service over a private gRPC Unix socket. The service uses `:opsmaru_incus` with a restricted credential limited to governed Incus projects. The ExOS core Mix release builds and runs without either Incus package.
 - In managed deployments Macus or Opsmaru serves agent MCP and calls the selected host’s private HTTP/JSON execution API. Standalone ExOS serves MCP directly. Both adapters use the same dispatcher. Gateways discover operation contract versions, submit signed requests, and recover status and progress by execution ID.
+- In `baseline` mode, let a designated owner replace the owner grants through the gateway with `PUT /policy/owner-grants`. ExOS refuses grants outside the baseline and reports the active policy at `GET /policy`. Owner grants can name approvers and operator readers.
+- Serve a target-wide activity feed, `GET /events` with a `GET /executions` snapshot, so a gateway UI can follow every visible execution on a host without polling each one.
 - At HTTP 202, claim a durable execution by dispatch ID and request digest. At admission, commit the step receipt, plan digest, intent and single-use approval together. Expose the execution ID and stage to the agent. Recover a lost MCP reply with the same caller key and query status through the gateway cassette.
 - Qualify `incus_instance_create` first, selected by an optional `target_id` input field. While governed mode is active for a target, close every other mutating Incus path to governed credentials.
 
@@ -18,8 +20,8 @@ After the ExOS MVP ships, Macus and Opsmaru need a common way to govern agent-dr
 
 ### New Capabilities
 
-- `deployment-policy` covers policy modes, allowlist content, revision semantics, effective policy identity, activation, expiry and missing policy.
-- `governed-provider-execution` covers provider installation and registration, local Incus provider transport, scoped backend authority, the private execution API, standalone MCP access, resumable progress, target selection, exact plans, approvals, receipts, outcome stages and closed alternative write paths.
+- `deployment-policy` covers policy modes, allowlist content, owner grants through the gateway, revision semantics, effective policy identity, activation, expiry and missing policy.
+- `governed-provider-execution` covers provider installation and registration, local Incus provider transport, scoped backend authority, the private execution API, standalone MCP access, resumable progress, the target activity feed, target selection, exact plans, approvals, receipts, outcome stages and closed alternative write paths.
 
 ### Modified Capabilities
 
