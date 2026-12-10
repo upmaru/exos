@@ -35,13 +35,14 @@ Start after `establish-raspberry-pi-mvp` (as rewritten by upmaru/exos#10) qualif
 
 ## 6. Ingress certificate authority
 
-- [ ] 6.1 Generate the intermediate key in the appliance, expose `GET /ingress/ca/csr`, accept `PUT /ingress/ca` only with name constraints that exclude the control names, and refuse preview leases for control names. Verification: tests for constrained, unconstrained and overreaching intermediates.
+- [ ] 6.1 Generate the intermediate key in the appliance, expose `GET /ingress/ca/csr`, accept `PUT /ingress/ca` only with name constraints that exclude the control subdomains, and refuse preview leases for the apex and the control names. Verification: tests for constrained, unconstrained and overreaching intermediates.
 - [ ] 6.2 With the Macus change, trust the Macus root on the Mac and open a preview over HTTPS. Verification: hardware acceptance record showing the chain and a refused certificate for a control name.
 
 ## 7. Outage and recovery
 
-- [ ] 7.1 On isolated appliance state, stop ExOS core while containers and instances run, check `exos_unavailable` from `docker` and `incus`, then start it again. Verification: workloads ran throughout and the journal records the gap.
-- [ ] 7.2 Install a broken ExOS release, roll back to the previous NixOS generation and check that admission resumes. Verification: no workload stopped or changed, and no path bypassed ExOS during the outage.
+- [ ] 7.1 Add the read-only, names-only inventory endpoint to the guest helper's host-only port in `nix/modules/vz-guest.nix`, and the host-only bridge from vsock 8446 to `/run/exos-router/router.sock`. Verification: a VM test that the endpoint returns names only, refuses every other request without contacting Incus, and that 8446 refuses nested-instance peers.
+- [ ] 7.2 On isolated appliance state, stop ExOS core while containers and instances run, check `exos_unavailable` from `docker` and `incus`, then start it again. Verification: workloads ran throughout and the journal records the gap.
+- [ ] 7.3 Install a broken ExOS release, roll back to the previous NixOS generation and check that admission resumes. Verification: no workload stopped or changed, and no path bypassed ExOS during the outage.
 
 ## 8. Opsmaru
 

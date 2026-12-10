@@ -26,8 +26,8 @@ The owner also decided that ExOS's Phoenix application serves only ExOS's own co
 - **Admission before any byte reaches a provider.** The router asks ExOS core (`forward_auth`) to verify the gateway's signed assertion and record the request before it forwards. Large bodies are streamed without buffering and bound by a signed SHA-256 trailer. Providers stage uploads and commit them only after the digest matches.
 - **Every routed request is journaled.** Native and Docker requests, their outcomes and their streams are entries in the `add-execution-journal` journal. Large binary transfers are recorded as digest and size.
 - **Live workload Channels.** ExOS publishes read-only `workloads:{target}` and `workload:{target}:{project}/{name}` topics. Gateways relay them, which replaces Macus's own Incus observers.
-- **One trust root for previews.** The ingress Caddy issues preview certificates from an intermediate CA. Its key is generated in the appliance and the gateway signs it with name constraints that exclude the gateway's control names.
-- **No path around ExOS.** If ExOS core is down, the router refuses every host with `exos_unavailable`. Workloads keep running, and recovery is an appliance operation.
+- **One trust root for previews.** The ingress Caddy issues preview certificates from an intermediate CA. Its key is generated in the appliance and the gateway signs it with name constraints that exclude the gateway's control subdomains. ExOS refuses preview leases for the apex and the control names.
+- **No path around ExOS.** If ExOS core is down, the router refuses every host with `exos_unavailable`. Workloads keep running, and recovery is an appliance operation. The Macus guest helper keeps a read-only, names-only inventory endpoint so a runtime upgrade can still check that no instance was lost.
 
 ## Capabilities
 

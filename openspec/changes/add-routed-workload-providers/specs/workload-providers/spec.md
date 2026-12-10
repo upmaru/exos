@@ -33,7 +33,7 @@ Defines the native Incus and Docker providers, how routed traffic is journaled, 
 
 ### Requirement: Docker provider
 
-`exos-containers-gateway` SHALL serve the Docker Engine API using `:opsmaru_containers` and SHALL preserve its routes, version negotiation, errors, status codes and hijack semantics. It SHALL use an Incus client certificate restricted to the Docker projects. It SHALL map bind mount sources through the path table the gateway provisions and SHALL refuse any source outside it. It SHALL report published port changes as activity events and SHALL forward no ports to the host itself.
+`exos-containers-gateway` SHALL serve the Docker Engine API using `:opsmaru_containers` and SHALL preserve its routes, version negotiation, errors, status codes and hijack semantics. It SHALL use an Incus client certificate restricted to the Docker projects. Requests over TLS SHALL be admitted only for a client-certificate fingerprint in the ExOS trust store. It SHALL map bind mount sources through the path table the gateway provisions and SHALL refuse any source outside it. It SHALL report published port changes as activity events and SHALL forward no ports to the host itself.
 
 #### Scenario: Compose project starts
 
@@ -45,6 +45,11 @@ Defines the native Incus and Docker providers, how routed traffic is journaled, 
 
 - **WHEN** a container create names a bind source that is not in the path table
 - **THEN** the provider returns the engine's error shape and creates nothing.
+
+#### Scenario: Untrusted Docker TLS client
+
+- **WHEN** a request to `docker.macus.internal` over TLS carries a fingerprint that is not trusted
+- **THEN** admission refuses it and nothing reaches the provider.
 
 #### Scenario: Restricted credential
 
@@ -97,17 +102,22 @@ ExOS SHALL publish read-only Phoenix Channels topics `workloads:{target}` and `w
 
 ### Requirement: Ingress certificate authority
 
-The ingress Caddy SHALL issue preview certificates only from an intermediate CA whose key is generated and kept in the appliance. ExOS SHALL expose the intermediate's signing request and SHALL accept a signed intermediate only if it carries X.509 name constraints that permit the gateway's preview domain and exclude every gateway control name. ExOS SHALL refuse an intermediate without name constraints or one that permits a control name.
+The ingress Caddy SHALL issue preview certificates only from an intermediate CA whose key is generated and kept in the appliance. ExOS SHALL expose the intermediate's signing request and SHALL accept a signed intermediate only if it carries X.509 name constraints that permit the gateway's preview domain and exclude every control subdomain (for Macus, `incus.macus.internal` and `docker.macus.internal`). ExOS SHALL refuse an intermediate without name constraints or one that fails to exclude a control subdomain. ExOS SHALL refuse a preview lease for the domain apex or any control name.
 
 #### Scenario: Gateway signs the intermediate
 
-- **WHEN** Macus signs the appliance's request with name constraints permitting `macus.internal` and excluding `macus.internal` itself, `incus.macus.internal` and `docker.macus.internal`
+- **WHEN** Macus signs the appliance's request with name constraints permitting `macus.internal` and excluding `incus.macus.internal` and `docker.macus.internal`
 - **THEN** ExOS installs the intermediate and preview certificates chain to the Macus root.
 
 #### Scenario: Unconstrained intermediate
 
 - **WHEN** a signed intermediate without name constraints is offered
 - **THEN** ExOS refuses it and keeps the current one.
+
+#### Scenario: Preview names the apex
+
+- **WHEN** a preview lease asks for `macus.internal`
+- **THEN** ExOS refuses the lease.
 
 #### Scenario: Preview names a control host
 

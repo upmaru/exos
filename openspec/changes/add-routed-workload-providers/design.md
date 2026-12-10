@@ -6,7 +6,7 @@ ExOS is reached only through a gateway, Macus on a Mac or Opsmaru on a cloud hos
 
 ```text
 gateway (Macus or Opsmaru): TLS, identity, MCP, signed assertions
-   │  Macus: exos.sock → daemon relay → vsock 8445 (host CID only)
+   │  Macus: exos.sock → daemon relay → vsock 8446 (host CID only)
    │  Opsmaru: HTTPS or its connector
    ▼
 exos-router (Caddy, store-built config, admin off)
@@ -72,7 +72,7 @@ The router is Caddy because it already handles HTTP/1.1, HTTP/2, WebSocket and h
 - **Config built into the store.** `services.exos.router` generates the Caddy JSON from enabled providers. Each provider module declares one hostname label and its socket. A duplicate label fails the NixOS build. Enabling `exos-containers-gateway` adds `docker.<domain>` in the next generation. Disabling it removes the route.
 - **Admin off.** No admin listener, `persist` off. A running system cannot change routes. A change needs a new generation.
 - **Separate from the ingress Caddy.** The ingress instance holds owner and agent preview routes and its adapter writes them at runtime. The router carries only control traffic and never changes at runtime. A broken preview route cannot affect access to Incus, Docker or ExOS.
-- **Listener.** A Unix socket `/run/exos-router/router.sock` (group `exos-router-clients`). On Macus the host-only bridge connects vsock 8445 to it. On Opsmaru hosts the Opsmaru transport terminates TLS and connects to the same socket.
+- **Listener.** A Unix socket `/run/exos-router/router.sock` (group `exos-router-clients`). On Macus the host-only bridge connects vsock 8446 to it. Vsock 8445 stays the guest loopback relay for published ports, and 8444 stays health. On Opsmaru hosts the Opsmaru transport terminates TLS and connects to the same socket.
 - **Default host.** Any host that is not a provider label goes to ExOS Phoenix on `/run/exos/http.sock`. Phoenix serves only ExOS contexts.
 
 ### 4. Admission through `forward_auth`
@@ -104,6 +104,7 @@ Before forwarding a request, the router sends its method, host, URI and headers 
 
 - Uses `:opsmaru_containers` with `:opsmaru_incus` and an Incus client certificate restricted to the Docker projects, delivered through `LoadCredential=`.
 - Preserves the engine's routes, version negotiation, errors and hijack semantics.
+- **Who is calling.** Requests from the Mac's Unix socket arrive with the owner principal asserted by the gateway. Requests to `docker.<domain>` over TLS carry the client-certificate fingerprint, which ExOS checks against the same trust store as native Incus.
 - **Bind mounts.** The gateway provisions a path table (Mac path to guest path for shared folders). The provider maps bind mount sources through it and refuses any source outside it.
 - **Published ports.** The provider reports port changes as activity events. Macus forwards them on the Mac. ExOS forwards nothing to the host.
 
@@ -127,15 +128,17 @@ Before forwarding a request, the router sends its method, host, URI and headers 
 ### 10. The ingress certificate authority
 
 - The ingress Caddy generates its intermediate key in the appliance and exposes a certificate signing request through `GET /ingress/ca/csr`.
-- The gateway signs it with its root and X.509 name constraints that permit its preview domain and exclude its control names (for Macus, `macus.internal`, `incus.macus.internal` and `docker.macus.internal`). The signed intermediate comes back through `PUT /ingress/ca`.
-- ExOS refuses an intermediate without name constraints, or one that permits a control name.
-- The key never leaves the appliance, and the appliance can never issue a certificate for a control name.
+- The gateway signs it with its root and X.509 name constraints. For Macus they permit `macus.internal` and exclude `incus.macus.internal` and `docker.macus.internal`. The signed intermediate comes back through `PUT /ingress/ca`.
+- The apex `macus.internal` cannot be excluded: under RFC 5280 excluding a name excludes every name beneath it. The apex is protected another way. ExOS refuses preview leases for the apex and for the control names, and the gateway's SNI split never passes those names to the ingress, so a certificate for them from the intermediate is never presented to a client.
+- ExOS refuses an intermediate without name constraints, or one whose constraints fail to exclude a control subdomain.
+- The key never leaves the appliance, and the appliance can never issue a certificate the Mac would accept for a control subdomain.
 
 ### 11. When ExOS core is down
 
 - `forward_auth` failing to reach core counts as a refusal. The router answers every host with `503` and a typed `exos_unavailable` body. Docker and Incus clients show it as an error.
 - No route forwards without admission. There is no `incus.sock` relay, no direct port and no fallback.
 - Workloads keep running because Incus is independent of ExOS. Recovery is an appliance operation: a restart, a NixOS generation rollback, or the gateway's own root upgrade and rollback.
+- **Upgrade inventory.** Macus's runtime upgrade compares Incus names before and after replacing the root, today through the 8443 Incus relay that this change retires. The Macus guest helper (`nix/modules/vz-guest.nix`) gains a read-only endpoint on its host-only port that returns project, instance, volume, network and profile names only and accepts no other request. It reads no workload contents and changes nothing, so the check still works when ExOS is the broken part.
 
 ## Risks
 

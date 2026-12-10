@@ -129,6 +129,12 @@ No route SHALL reach a provider or Incus without admission. When ExOS core canno
 - **THEN** the client receives `exos_unavailable`
 - **AND** running instances and containers keep running.
 
+#### Scenario: Runtime upgrade while core is down
+
+- **WHEN** the owner upgrades the Macus runtime while ExOS core is down
+- **THEN** the upgrade reads instance names from the guest helper's read-only inventory endpoint before and after
+- **AND** that endpoint refuses every other request without contacting Incus.
+
 #### Scenario: Recovery after a bad release
 
 - **WHEN** an ExOS release fails to start and the operator rolls the appliance back to the previous NixOS generation
