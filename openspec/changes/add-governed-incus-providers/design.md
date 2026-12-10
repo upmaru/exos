@@ -13,7 +13,7 @@ ExOS requirements in this change describe generic policy modes and a gateway con
 - Keep one policy decision and execution path for a governed operation in every deployment.
 - Bind the authenticated principal, target, exact native plan, policy identity and dispatch ID to a single auditable execution.
 - Submit each governed write to Incus at most once, including under redelivery and restart.
-- Retain an independent operator recovery path.
+- Recover a broken ExOS through appliance operations, never through a path that bypasses ExOS.
 
 **Non-Goals**
 
@@ -60,7 +60,7 @@ The following source paths are relative to `upmaru/exos`. Each provider owns the
 | Provider | Cassette source | Artifact under the bundle's Nix store output | Dex catalogue ID |
 | --- | --- | --- | --- |
 | `exos-incus` | `providers/exos-incus/`. The first contract uses the pinned Incus composite schema and its governed wrapper. | `share/exos/providers/exos-incus/exos-incus.tama-cassette` | `opsmaru_incus`, scoped to the verified governed binding |
-| Caddy previews, follow-on | `providers/caddy/`. The preview adapter defines the typed publish, inspect and withdraw contracts. | `share/exos/providers/caddy/caddy.tama-cassette` | `caddy` |
+| Caddy previews, follow-on | `providers/exos-caddy/`. The preview adapter defines the typed publish, inspect and withdraw contracts. | `share/exos/providers/exos-caddy/exos-caddy.tama-cassette` | `exos-caddy` |
 
 The provider release emits a `manifest.json` alongside each cassette. A catalogue ID is part of the agent contract. The filename locates the package artifact. A governed target may expose the `opsmaru_incus` name from its verified narrow cassette alone. The full upstream Incus catalogue remains on independent native client paths.
 
@@ -75,7 +75,7 @@ Track active bindings by provider and target. An index that imports cassettes by
 ```mermaid
 flowchart TD
     I["providers/exos-incus/<br/>Handler and operation contracts"] -->|"Build generates cassette"| IB["Incus Nix bundle<br/>Service, manifest, Incus cassette"]
-    C["providers/caddy/<br/>Handler and operation contracts"] -->|"Build generates cassette"| CB["Caddy Nix bundle · follow-on<br/>Adapter, manifest, Caddy cassette"]
+    C["providers/exos-caddy/<br/>Handler and operation contracts"] -->|"Build generates cassette"| CB["Caddy Nix bundle · follow-on<br/>Adapter, manifest, Caddy cassette"]
     IB --> E["Enable a provider module for a target<br/>Nix adds an enabled entry"]
     CB --> E
     E --> V["ExOS verifies digest, target<br/>and live provider contract"]
@@ -95,7 +95,7 @@ Nix builds everything in the store from the pinned sources. Mutable state, socke
 | Enabled set | `/etc/exos/providers.d/<provider-id>.json` | root, 0644 | NixOS activation, per generation |
 | ExOS durable state: Ecto repository with execution records and journal | `/var/lib/exos/exos.sqlite3` | `exos`, 0600 in a 0700 directory | ExOS |
 | ExOS Tama Dex index, derived from activated cassettes | `/var/lib/exos/dex/index.sqlite3` | `exos`, 0600 | ExOS. Recreated empty if its schema is unknown and rebuilt from the enabled set |
-| Provider sockets | `/run/exos-providers/<provider-id>/grpc.sock` | Directory 0750, provider user, group `exos-providers` that only ExOS core joins | systemd `RuntimeDirectory=` of the provider unit |
+| Provider sockets | `/run/exos-providers/<provider-id>/http.sock` | Directory 0750, provider user, group `exos-providers` that only ExOS core joins | systemd `RuntimeDirectory=` of the provider unit |
 | `exos-incus` Incus client certificate and key | `/run/credentials/exos-incus.service/incus-client.crt` and `incus-client.key` | Visible only to that unit | systemd `LoadCredential=` from a root-owned 0600 source the deployment provisions outside the store |
 | `exos-incus` replay guard | `/var/lib/exos-incus/` | `exos-incus`, 0700 | The provider, through systemd `StateDirectory=` |
 | Caddy admin socket | `/run/exos-ingress/admin.sock` | `caddy`, directory 0700, adapter added through a shared group | `services.exos.ingress` |
@@ -107,7 +107,7 @@ Each provider runs as its own system user under a NixOS-defined unit with no amb
 
 Package `exos-incus` from `providers/exos-incus/` as its own supervised unprivileged service. Its separate Mix project builds an OTP release that uses `:opsmaru_incus`. The ExOS core Mix project and release carry neither Incus package. Generate the first governed cassette from the pinned composite schema for `incus_instance_create` and the negotiated governed input and result shapes. Retain the explicit operation allowlist at registration even with a narrow cassette. The full Incus cassette remains available for existing native client integrations. Its broad catalogue grants no authority through this provider.
 
-The provider exposes typed gRPC over one private Unix socket provisioned by the host. A protected socket directory and verified service identities limit the channel to the configured ExOS core and provider. The protocol supports version and capability discovery, read-only plan preparation, submission of an admitted plan, and receipt lookup and observation. Bound messages, concurrent calls and deadlines. The local protocol version is independent of the gateway's unversioned HTTP execution routes and of operation contracts. Agent input selects an operation and target through the gateway contract. Provisioning controls provider endpoints, peers and credentials.
+The provider speaks the HTTP and JSON provider protocol (`exos-provider/1`, defined in `add-routed-workload-providers`) over one private Unix socket provisioned by the host. Operation inputs and results are typed by the cassette's JSON Schemas, so the protocol needs no second schema system. A protected socket directory and verified service identities limit the channel to the configured ExOS core and provider. The protocol supports version and capability discovery, read-only plan preparation, submission of an admitted plan, and receipt lookup and observation. Bound messages, concurrent calls and deadlines. The local protocol version is independent of the gateway's unversioned HTTP execution routes and of operation contracts. Agent input selects an operation and target through the gateway contract. Provisioning controls provider endpoints, peers and credentials.
 
 The adapter supplies `allow_restricted?` only for the restricted settings covered by the exact admitted plan and validated approval. The Incus certificate is available only to the provider service and limited to configured restricted projects. The provider uses neither the Incus admin socket nor an unrestricted certificate. Incus restrictions enforce limits independently of ExOS. The shared `:opsmaru_incus` implementation provides the read-only preparation and prepared-plan submission so direct and governed callers can reuse native validation.
 
@@ -120,21 +120,22 @@ flowchart TD
     MA["Agent"] --> MG["Macus /mcp<br/>authentication and routing"]
     MB["Baseline and owner grants"] -.-> ME["Appliance ExOS<br/>Contracts, policy, approval, receipt and audit"]
     MG -->|"Private HTTP over vsock, signed assertion"| ME
-    ME -->|"Private gRPC over Unix socket"| MP["Guest exos-incus service<br/>Uses opsmaru_incus"]
+    ME -->|"exos-provider/1 over Unix socket"| MP["Guest exos-incus service<br/>Uses opsmaru_incus"]
     MP --> MI["Appliance Incus daemon"]
-    MC["Incus CLI with operator credential"] --> MN["Macus /1.0 native gateway"]
-    MN -->|"Host-side opsmaru_incus proxy"| MI
+    MC["Incus CLI with owner certificate"] --> MN["Macus incus.macus.internal<br/>TLS and signed assertion"]
+    MN -->|"exos-router, admitted and journaled"| MNG["Guest exos-incus-gateway<br/>Uses opsmaru_incus"]
+    MNG --> MI
 
     OA["Agent"] --> OG["Opsmaru /mcp<br/>authentication, target check and routing"]
     OP["Central policy authority"] -.-> OE["Selected cloud host ExOS<br/>Contracts, policy, approval, receipt and audit"]
     OG -->|"Private execution API, signed assertion"| OE
-    OE -->|"Private gRPC over Unix socket"| OI["Local exos-incus service<br/>Uses opsmaru_incus"]
+    OE -->|"exos-provider/1 over Unix socket"| OI["Local exos-incus service<br/>Uses opsmaru_incus"]
     OI --> OIN["Host Incus daemon"]
 ```
 
 | Macus entry point | Caller and route | Execution and history |
 | --- | --- | --- |
-| `/1.0` on macOS | An independently authorized Incus client uses the native gateway. Macus retains its host-side `:opsmaru_incus` dependency to proxy the Incus protocol to the appliance. | Incus handles the native request under its existing access controls. It creates no governed ExOS execution. |
+| `/1.0` on macOS | The owner's Incus client reaches `incus.macus.internal`. Macus terminates TLS and signs an assertion carrying the client-certificate fingerprint. `exos-incus-gateway` serves the native protocol behind the router (`add-routed-workload-providers`). Macus no longer depends on `:opsmaru_incus`. | ExOS admits and journals the native request. Agent policy does not narrow it, and it creates no governed execution. |
 | `/mcp` on macOS, governed Incus target | Macus authenticates the agent, searches ExOS's catalog and submits over the private API. | ExOS applies policy and approvals, records the execution in its database, and invokes the guest provider. Macus relays the result and progress. |
 
 For a governed target, ExOS is the sole source for both discovery and execution of Incus reads and writes. Macus omits its direct composite and native Incus MCP executors from that target’s agent catalogue and dispatch table. A missing capability or unavailable guest yields an unavailable operation. The native mount never serves as fallback. Macus still handles outer-VM start, inspection and recovery through its own host operations. Opsmaru applies the same governed workload routing at its control-plane gateway.
@@ -145,7 +146,7 @@ Agents connect to their gateway rather than to each ExOS host. The gateway alrea
 
 **Trust assumptions.** A gateway that holds its signing key can assert any principal it serves. In `enrolled` mode the central authority issues policy, vouches for identity and routes calls, so compromising it grants whatever its policy allows. Host-side enforcement protects against agent misuse, policy drift between gateway and host, and substituted targets. It does not protect against a compromised central authority. Incus restricted projects and the scoped provider credential remain the backstop.
 
-**Private listener.** In every mode ExOS accepts agent calls only from configured gateways and serves no MCP. Operator recovery stays available. Gateways terminate MCP themselves and translate those calls to the following private interface. It uses the Phoenix default stack: REST controllers for requests and Phoenix Channels, on the endpoint's socket, for streams. Routes and channel topics are namespaced by the context that owns them, `catalog`, `executions`, `activity` and `policy`, with no version prefix. ExOS keeps the Dex index of its activated provider cassettes, so catalog search reflects the providers and policy actually active on the host.
+**Private listener.** In every mode ExOS accepts agent calls only from configured gateways and serves no MCP. Gateways terminate MCP themselves and translate those calls to the following private interface. It uses the Phoenix default stack: REST controllers for requests and Phoenix Channels, on the endpoint's socket, for streams. Routes and channel topics are namespaced by the context that owns them, `catalog`, `executions`, `activity` and `policy`, with no version prefix. ExOS keeps the Dex index of its activated provider cassettes, so catalog search reflects the providers and policy actually active on the host.
 
 | Private HTTP route | Contract |
 | --- | --- |
@@ -323,7 +324,7 @@ Governing only `create` would be undone by an ungoverned update or exec. While g
 
 Reuse the optional stock Caddy NixOS service in ExOS and the existing Macus HTTPS loopback relay. A later Caddy provider module pairs that service with an ExOS adapter, a pinned `caddy` preview cassette and the same installation manifest.
 
-**The provider wraps the ingress module.** `services.exos.ingress` stays the module that configures the stock Caddy listener: its store-built startup config, which opens only the admin socket with `persist = false`, its on-demand start and its state directory. `services.exos.providers.caddy.enable` turns on `services.exos.ingress`, adds the adapter unit and the bundle's `providers.d` entry, and gives the adapter access to the admin socket. Operators who want ingress without governance keep using `services.exos.ingress` alone, with no adapter and no `caddy` operations.
+**The provider wraps the ingress module.** `services.exos.ingress` stays the module that configures the stock Caddy listener: its store-built startup config, which opens only the admin socket with `persist = false`, its on-demand start and its state directory. `services.exos.providers.exos-caddy.enable` turns on `services.exos.ingress`, adds the adapter unit and the bundle's `providers.d` entry, and gives the adapter access to the admin socket. Operators who want ingress without governance keep using `services.exos.ingress` alone, with no adapter and no `exos-caddy` operations.
 
 **Routes are restored from ExOS.** Caddy holds routes only in memory, so a Caddy restart or an on-demand start begins empty. The adapter is the guest reconciler and the single writer to the admin socket. When Caddy starts, it rebuilds the whole route set from ExOS's active preview leases and the owner's routes it manages, then applies it as one config. Expired leases are not restored. Until that reconcile completes, the adapter reports Caddy as unavailable and returns no preview URLs. The adapter can reuse the guest route controller to enforce the typed boundary. Installation makes the contract available for verified registration. Discovery itself opens no listener and starts no preview. The Incus slice in this change qualifies the common installation and execution model first. [ExOS Caddy module](https://github.com/upmaru/exos/pull/6) · [Macus ingress design](https://github.com/upmaru/macus/tree/feature/local-https-ingress/openspec/changes/add-local-ingress)
 
@@ -346,7 +347,7 @@ Browser TLS still travels through the Macus loopback relay to Caddy in the appli
 
 1. Keep the MVP and existing operator paths independently usable. Enable governed mode, install the independently pinned provider closure and activate its verified cassette and deployment policy through trusted provisioning.
 2. Enable governed create on an isolated Macus appliance and an isolated Opsmaru-managed ExOS cloud host. Close the alternative write paths for governed credentials on those targets at the same time. Qualify supported workload images.
-3. On rollback, withdraw governed discovery and reject new governed writes. Keep workload state, receipts and audit data until uncertain work is reconciled. Authorized operators continue to use the independent recovery path.
+3. On rollback, withdraw governed discovery and reject new governed writes. Keep workload state, receipts and audit data until uncertain work is reconciled. Recovery of a broken ExOS uses appliance operations, never a path around ExOS.
 
 ## First-slice defaults
 

@@ -22,7 +22,7 @@ ExOS SHALL accept optional providers from independently installed, explicitly en
 
 ### Requirement: Provider installation paths and isolation
 
-Provider bundles SHALL be built into the Nix store and SHALL keep no credentials or mutable state there. Enabling a provider SHALL write its `/etc/exos/providers.d/<provider-id>.json` entry for the active NixOS generation, naming the bundle's manifest, cassette and socket path. Each provider SHALL run as its own system user. Its gRPC socket SHALL be in a provider runtime directory that only the provider and ExOS core can reach. Its backend credentials SHALL be supplied as systemd credentials visible only to its unit, and its state SHALL be in its own state directory. ExOS SHALL keep its Ecto database and its Tama Dex index under `/var/lib/exos`, and SHALL rebuild the index from the enabled set when the index is missing or has an unknown schema.
+Provider bundles SHALL be built into the Nix store and SHALL keep no credentials or mutable state there. Enabling a provider SHALL write its `/etc/exos/providers.d/<provider-id>.json` entry for the active NixOS generation, naming the bundle's manifest, cassette and socket path. Each provider SHALL run as its own system user. Its `http.sock` socket SHALL be in a provider runtime directory that only the provider and ExOS core can reach. Its backend credentials SHALL be supplied as systemd credentials visible only to its unit, and its state SHALL be in its own state directory. ExOS SHALL keep its Ecto database and its Tama Dex index under `/var/lib/exos`, and SHALL rebuild the index from the enabled set when the index is missing or has an unknown schema.
 
 #### Scenario: Credentials stay with the provider
 
@@ -31,7 +31,7 @@ Provider bundles SHALL be built into the Nix store and SHALL keep no credentials
 
 #### Scenario: Socket reachable only by ExOS
 
-- **WHEN** a local process that is neither the provider nor ExOS core connects to `/run/exos-providers/exos-incus/grpc.sock`
+- **WHEN** a local process that is neither the provider nor ExOS core connects to `/run/exos-providers/exos-incus/http.sock`
 - **THEN** the connection is refused
 
 #### Scenario: Index lost
@@ -57,7 +57,7 @@ ExOS SHALL register an operation for a target only when the installed manifest, 
 
 - **WHEN** a provider is removed, stops, or is replaced by an incompatible package after discovery and before admission
 - **THEN** ExOS rejects the stale operation and does not select another provider or backend for that request
-- **AND** independent core and operator recovery operations remain available
+- **AND** core operations and appliance recovery through the host runtime remain available
 
 ### Requirement: Provider catalogue activation and withdrawal
 
@@ -92,7 +92,7 @@ ExOS SHALL reconcile its active Tama Dex provider bindings against the deploymen
 
 ### Requirement: Private Incus provider service
 
-A deployment enabling Incus SHALL run `exos-incus` as a separate, supervised service under a dedicated unprivileged identity. Its bounded, versioned gRPC interface SHALL use an operator-provisioned local Unix socket with authenticated peers. For this slice it SHALL support capability verification, canonical plan preparation, admitted submission, and receipt observation for `incus_instance_create`. It SHALL use the shared `:opsmaru_incus` implementation.
+A deployment enabling Incus SHALL run `exos-incus` as a separate, supervised service under a dedicated unprivileged identity. Its bounded, versioned `exos-provider/1` HTTP and JSON interface SHALL use an operator-provisioned local Unix socket with authenticated peers. For this slice it SHALL support capability verification, canonical plan preparation, admitted submission, and receipt observation for `incus_instance_create`. It SHALL use the shared `:opsmaru_incus` implementation.
 
 #### Scenario: Untrusted local peer or endpoint
 
@@ -145,7 +145,7 @@ ExOS SHALL accept a forwarded call only with a gateway-signed assertion naming t
 
 ### Requirement: Gateway-only agent access
 
-In every mode ExOS SHALL accept agent calls only through its private API from configured gateways and SHALL NOT serve MCP. The private API SHALL use REST routes for requests and Phoenix Channels for streams, namespaced by the owning context with no version prefix. A channel join SHALL carry a gateway-signed assertion binding the principal, topic and cursor, and ExOS SHALL close the channel when that assertion expires or the principal's grants no longer allow the topic. Operator recovery access SHALL remain available in every mode.
+In every mode ExOS SHALL accept agent calls only through its private API from configured gateways and SHALL NOT serve MCP. The private API SHALL use REST routes for requests and Phoenix Channels for streams, namespaced by the owning context with no version prefix. A channel join SHALL carry a gateway-signed assertion binding the principal, topic and cursor, and ExOS SHALL close the channel when that assertion expires or the principal's grants no longer allow the topic. Appliance recovery through the host runtime SHALL remain available in every mode and SHALL NOT bypass ExOS.
 
 #### Scenario: Agent connects directly to a host
 
@@ -444,7 +444,7 @@ Every governed response about recorded work SHALL identify the execution, stage,
 
 ### Requirement: Closed alternative write paths
 
-While governed mode is active for a target, credentials a gateway issues to agents SHALL reach no mutating Incus operation for that target except through ExOS admission. Mutating operations without a governed provider SHALL be unavailable to those credentials. Operators SHALL keep separate credentials for recovery, and the host runtime SHALL remain able to recover the outer VM when the ExOS appliance is unavailable.
+While governed mode is active for a target, credentials a gateway issues to agents SHALL reach no mutating Incus operation for that target except through ExOS admission. Mutating operations without a governed provider SHALL be unavailable to those credentials. No path SHALL reach Incus around ExOS. When ExOS is unavailable, management SHALL be refused with `exos_unavailable` while workloads keep running, and recovery SHALL use appliance operations through the host runtime: restart, root upgrade, rollback, backups and NixOS generation rollback.
 
 #### Scenario: Ungoverned update after a governed create
 
@@ -453,9 +453,9 @@ While governed mode is active for a target, credentials a gateway issues to agen
 
 #### Scenario: Native operator client and governed agent on the same appliance
 
-- **WHEN** an operator with an independent native credential inspects an instance using the Incus CLI through Macus `/1.0`
-- **THEN** the Macus native proxy serves the request through Incus without invoking the ExOS dispatcher or creating a governed execution
-- **AND** an agent presenting only governed MCP credentials to that native mount is refused before reaching Incus
+- **WHEN** the owner inspects an instance using the Incus CLI through `incus.macus.internal`
+- **THEN** `exos-incus-gateway` serves the request after ExOS admits and journals it, without creating a governed execution
+- **AND** an agent assertion for that host is refused for lacking `incus.native` before reaching Incus
 
 #### Scenario: Alternative entry points
 
@@ -464,5 +464,6 @@ While governed mode is active for a target, credentials a gateway issues to agen
 
 #### Scenario: Guest service failure
 
-- **WHEN** the ExOS service or appliance is down
-- **THEN** an authorized operator can still inspect and recover the outer VM through the ordinary runtime path
+- **WHEN** the ExOS service fails to start after a bad release
+- **THEN** native, Docker and governed requests are refused with `exos_unavailable` and no path reaches Incus around ExOS
+- **AND** workloads keep running, and the operator recovers by rolling the appliance back through the host runtime
