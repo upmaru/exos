@@ -15,7 +15,7 @@ ExOS SHALL accept optional providers from independently installed, explicitly en
 - **WHEN** an operator installs a provider bundle without enabling a trusted target binding
 - **THEN** ExOS advertises none of that bundle's operations and rejects attempts to execute them
 
-#### Scenario: Non-Incus standalone deployment
+#### Scenario: Non-Incus deployment
 
 - **WHEN** an operator enables only a non-Incus provider
 - **THEN** ExOS can expose and govern that provider without an Incus connection or dependency in the core
@@ -119,19 +119,24 @@ ExOS SHALL accept a forwarded call only with a gateway-signed assertion naming t
 - **WHEN** an assertion names a different target or enrollment generation, or has expired
 - **THEN** ExOS refuses the call without invoking any provider
 
-### Requirement: Gateway-only agent access in governed modes
+### Requirement: Gateway-only agent access
 
-In `baseline` and `enrolled` modes ExOS SHALL accept agent calls only through the private HTTP/JSON execution API from configured gateways and SHALL disable its direct agent MCP listener. Only in `standalone` mode SHALL ExOS serve agent MCP at `/mcp`. Its adapter SHALL call the same dispatcher in-process. Operator recovery access SHALL remain available in every mode.
+In every mode ExOS SHALL accept agent calls only through its private API from configured gateways and SHALL NOT serve MCP. The private API SHALL use REST routes for requests and Phoenix Channels for streams, namespaced by the owning context with no version prefix. A channel join SHALL carry a gateway-signed assertion binding the principal, topic and cursor, and ExOS SHALL close the channel when that assertion expires or the principal's grants no longer allow the topic. Operator recovery access SHALL remain available in every mode.
 
-#### Scenario: Agent connects directly to a governed host
+#### Scenario: Agent connects directly to a host
 
-- **WHEN** an agent with a valid gateway token connects to the ExOS MCP endpoint of a host in `enrolled` mode
-- **THEN** the connection is refused and no capability data is returned
+- **WHEN** an agent with a valid gateway token connects to an ExOS host directly in any mode
+- **THEN** it finds no MCP endpoint, the private API refuses it, and no capability data is returned
 
-#### Scenario: Standalone direct access
+#### Scenario: Standalone host behind a local gateway
 
-- **WHEN** an authenticated agent connects to a standalone ExOS
-- **THEN** it can search and execute through the same policy and dispatcher
+- **WHEN** an agent uses the locally configured gateway of a standalone ExOS
+- **THEN** it can search and execute through the same policy and dispatcher as on a managed host
+
+#### Scenario: Channel assertion expires
+
+- **WHEN** the assertion a gateway used to join the `activity` channel expires and the gateway does not rejoin
+- **THEN** ExOS closes the channel and delivers no further events
 
 ### Requirement: Target selection
 
@@ -159,7 +164,7 @@ The agent SHALL select the execution target with an optional `target_id` field i
 
 ### Requirement: Discovery reflects the selected target
 
-The private `GET /capabilities` route SHALL return only the operations and contract versions that the verified provider binding on the selected target can execute and the current policy permits the verified caller to discover. Gateways SHALL use this target-specific catalogue for agent MCP search and select a supported version for submission. ExOS SHALL recheck the binding and current policy at admission, including when a caller invokes a known operation ID directly.
+The private `GET /catalog` and `POST /catalog/search` routes SHALL return only the operations and contract versions that the verified provider binding on the selected target can execute and the current policy permits the verified caller to discover. Gateways SHALL serve agent MCP search from `POST /catalog/search` and select a supported version from `GET /catalog` for submission. ExOS SHALL recheck the binding and current policy at admission, including when a caller invokes a known operation ID directly.
 
 For a governed target, ExOS SHALL be the sole source for discovery and execution of agent-facing Incus operations, including reads. The gateway SHALL exclude its direct native and composite Incus MCP executors for that target. An unavailable operation SHALL remain unavailable to the agent across alternate entry points.
 
@@ -204,9 +209,9 @@ The private API SHALL expose unversioned resource paths. In this slice `POST /ex
 
 ### Requirement: Authorized execution status and resumable progress
 
-ExOS SHALL serve authoritative execution and per-step status at `GET /executions/{id}`, including the latest committed event sequence. It SHALL expose committed transitions at `GET /executions/{id}/events?after={sequence}` in increasing sequence order after the supplied cursor. Status reads, replay and live delivery SHALL enforce current caller, target and applicable generation authorization. Gateways SHALL relay only events their client may observe.
+ExOS SHALL serve authoritative execution and per-step status at `GET /executions/{id}`, including the latest committed event sequence. It SHALL expose committed transitions at `GET /executions/{id}/events?after={sequence}` in increasing sequence order after the supplied cursor, and live from a cursor on the `executions:{id}` channel. Status reads, replay and live delivery SHALL enforce current caller, target and applicable generation authorization. Gateways SHALL relay only events their client may observe.
 
-Governed MCP writes SHALL require a caller-supplied idempotency key scoped to the authenticated principal and target. The gateway SHALL persist its binding before forwarding and exclude the key from provider input. The gateway SHALL expose a read-only `execution_status` operation through its own cassette for recorded executions. Standalone MCP SHALL provide equivalent recovery and lookup through the local dispatcher.
+Governed MCP writes SHALL require a caller-supplied idempotency key scoped to the authenticated principal and target. The gateway SHALL persist its binding before forwarding and exclude the key from provider input. The gateway SHALL expose a read-only `execution_status` operation through its own cassette for recorded executions.
 
 A submitter SHALL need a current own-execution read grant. An assigned approver SHALL receive only the pending decision preview, plan digest and expiry under an approval grant. Access to another caller’s history SHALL require an explicit target-scoped operator read grant. These rules SHALL apply to lookup, redelivery, event replay and live delivery.
 
@@ -229,7 +234,7 @@ A submitter SHALL need a current own-execution read grant. An assigned approver 
 
 ### Requirement: Target activity feed
 
-ExOS SHALL assign each committed execution event a monotonically increasing sequence in a feed for its target, in addition to its per-execution sequence. It SHALL expose the feed at `GET /events?after={sequence}` in increasing order after the supplied cursor, as replay and, when reachable, as server-sent events. It SHALL expose at `GET /executions` a bounded snapshot of unfinished and recent executions the caller may read, together with the feed sequence the snapshot reflects. Each event SHALL be filtered by the execution visibility rules at delivery time: a target-scoped operator read grant SHALL see every execution on the target, a submitter only their own, and an assigned approver only the approval request and its preview. The feed SHALL grant no authority beyond those rules.
+ExOS SHALL assign each committed execution event a monotonically increasing sequence in a feed for its target, in addition to its per-execution sequence. It SHALL expose the feed at `GET /activity?after={sequence}` in increasing order after the supplied cursor as replay, and live from a cursor on the `activity:{target}` channel. It SHALL expose at `GET /executions` a bounded snapshot of unfinished and recent executions the caller may read, together with the feed sequence the snapshot reflects. Each event SHALL be filtered by the execution visibility rules at delivery time: a target-scoped operator read grant SHALL see every execution on the target, a submitter only their own, and an assigned approver only the approval request and its preview. The feed SHALL grant no authority beyond those rules.
 
 #### Scenario: Owner follows every agent
 
