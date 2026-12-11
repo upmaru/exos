@@ -5,12 +5,13 @@
 ```
 Claude Code on the Mac                                   appliance
   1. git worktree add ../app-pi-1        (its own work, on the Mac)
-  2. execute steps:                       ── Macus /mcp ──▶ exOS core ── one plan, one approval
+  2. models.providers.list                (picks local-spark · qwen4-35b-a3b)
+  3. execute steps:                       ── Macus /mcp ──▶ exOS core ── one plan, one approval
        instance.mounts.add  src/app-pi-1 → pi-1:/work (writable)
        agents.provision     pi on local-spark, instance pi-1
        agents.tasks.start   "make the failing tests pass"
-  3. agents.tasks.get / send / interrupt  (polls, steers)
-  4. reviews the diff in ../app-pi-1 and commits
+  4. agents.tasks.get / send / interrupt  (polls, steers)
+  5. reviews the diff in ../app-pi-1 and commits
                                                     pi-1 container
                                                       exos-agent-runner ⇄ pi --mode rpc
                                                       /work = /mnt/tama-shares/src/app-pi-1
@@ -63,6 +64,20 @@ The recommended preparation is a git worktree per delegated task, mounted alone.
 ### 5. Task content and privacy
 
 Prompts, steering messages and events are task content. Core keeps them sealed, at most 1 MiB per task, and deletes them 24 hours after the task settles. The journal records only metadata: task ID, principals, timings, state and sizes. Model traffic stays under the relay's rule: never stored.
+
+### 6. Choosing a model
+
+- `models.providers.list` returns the providers the caller may name in `agents.provision`: ID, kind, API, enabled models, `local` or `cloud`, `max_concurrency` and the requests now queued, and the caller's remaining budget per provider. It never returns keys, base URLs or addresses on the owner's network.
+- It is a read operation under the `models.read` grant, which an outside agent can hold without any provisioning grant.
+- ExOS does not rate models or decide which tasks suit them. The developer, or a skill they install (macus `add-agent-provisioning`, decision 8), makes that choice from this listing.
+
+### 7. First release
+
+The first release is delegation to pi, the smallest path that delivers the main use case:
+
+- **In:** `add-agent-gateway` tasks 1.1, 1.2, 2.1 to 2.4, 3.1 to 3.3, the pi image from 4.1 and pi provisioning from 4.2; all of `add-batch-execution`; this change except the Codex and Claude Code adapters in task 3.1.
+- **After:** sign-in slots (`add-agent-gateway` 1.3, 1.4 and 3.4), the Codex and Claude Code images and adapters, subscription-mode tasks and `add-agent-gateway` acceptance 4.3.
+- pi covers both kinds of provider: owner-run servers such as a Mac Studio or DGX Spark serving Qwen4 35B-A3B, and cloud APIs with a key. Everything deferred is additive, so nothing in the first release changes when it lands.
 
 ## Risks
 

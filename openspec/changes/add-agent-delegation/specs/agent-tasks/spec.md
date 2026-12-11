@@ -45,6 +45,20 @@ ExOS SHALL provide `agents.tasks.start`, `agents.tasks.send` with mode `steer` o
 - **WHEN** the runner's connection drops while a task runs
 - **THEN** the task becomes `failed` with `runner_disconnected`, and nothing is replayed.
 
+### Requirement: Provider listing
+
+ExOS SHALL provide `models.providers.list` under the `models.read` grant, returning for each provider the caller may provision on its ID, kind, API, enabled models, whether it is `local` or `cloud`, its `max_concurrency`, the requests queued and the caller's remaining budget. It SHALL NOT return keys, base URLs or owner network addresses, and ExOS SHALL NOT rank providers or judge tasks.
+
+#### Scenario: Picking a local server
+
+- **WHEN** Claude on the Mac lists providers with the `models.read` grant
+- **THEN** it sees `local-spark` with `qwen4-35b-a3b`, `local`, at most 2 at a time and 0 queued, and no URL or address.
+
+#### Scenario: Without the grant
+
+- **WHEN** a principal without `models.read` lists providers
+- **THEN** ExOS refuses with `scope_not_allowed`.
+
 ### Requirement: Task content retention
 
 ExOS SHALL keep task prompts, messages and events sealed, at most 1 MiB per task, SHALL delete them 24 hours after the task settles, and SHALL journal only task metadata.

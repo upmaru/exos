@@ -2,6 +2,8 @@
 
 Start after upmaru/exos#10, #11, #12, #5 and #9 supply gateway-only core, provider projects and the router, gateway assertions, governed Incus operations and the journal. Portable checks are unit tests and NixOS VM tests. Hardware acceptance runs on isolated Macus appliance state and is recorded separately.
 
+First release (`add-agent-delegation`, design decision 7): 1.1, 1.2, 2.1 to 2.4, 3.1 to 3.3, and 4.1 and 4.2 for pi only. Sign-in slots (1.3, 1.4, 3.4), the Codex and Claude Code images and acceptance 4.3 follow.
+
 ## 1. Qualification
 
 - [ ] 1.1 Qualify the per-instance channel in a NixOS VM test: an Incus proxy device with `bind=instance`, `listen=tcp:127.0.0.1:7300` and a Unix `connect` reaches a test socket, other containers cannot reach it, and removing the device closes connections. Verification: VM test record, including the refusal for an instance VM.
