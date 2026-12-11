@@ -15,7 +15,7 @@ Caddy's `forward_auth` sends ExOS a `GET` carrying the original request's header
 
 ## Goals
 
-- One assertion format that Macus (Swift), Opsmaru (Elixir) and ExOS (Elixir) implement identically without a shared library.
+- One assertion format that Macus's server, Opsmaru and ExOS (all Elixir) implement identically without a shared library.
 - Admission that can be verified from what `forward_auth` delivers, with body integrity checked by whoever receives the body.
 - Replay protection that survives an ExOS restart.
 - Typed refusals that a gateway can map to its own protocol's error shape.
@@ -29,7 +29,7 @@ Caddy's `forward_auth` sends ExOS a `GET` carrying the original request's header
 
 ## Decisions
 
-### 1. Canonical JSON payload with Ed25519 over the exact bytes
+### 1. Canonical JSON payload with ML-DSA-65 over the exact bytes
 
 The payload is a JSON object in a strict subset of RFC 8785 (JSON Canonicalization Scheme):
 
@@ -42,17 +42,24 @@ The signature covers the exact payload bytes that were sent, prefixed for domain
 
 ```text
 message   = "exos-assertion/1" || 0x00 || payload
-signature = Ed25519(gateway private key, message)        ; 64 bytes, RFC 8032
+signature = ML-DSA-65(gateway private key, message)      ; 3,309 bytes, FIPS 204, empty context
 header    = "exos-assertion: v1." base64url(payload) "." base64url(signature)
 ```
 
-base64url is RFC 4648 §5 without padding. The whole header value is at most 8192 bytes.
+base64url is RFC 4648 §5 without padding. The whole header value is at most 20,480 bytes:
+
+- the signature alone is 4,412 characters of base64url;
+- a payload with an 8,192-byte path still fits.
+
+The router, core (Bandit) and every Cowboy provider accept a header value of that size. That is above Cowboy's default of 4,096 bytes, so each provider raises `max_header_value_length`.
 
 A verifier checks the signature over the received bytes, so it never re-serializes to verify. It also decodes the payload, re-encodes it canonically and requires the same bytes. That refuses duplicate keys, alternative number forms and whitespace, so one assertion has exactly one byte string and its SHA-256 identifies it in the journal.
 
 **Why JSON and not deterministic CBOR.** Swift Foundation and Elixir's Jason handle JSON natively; deterministic CBOR (RFC 8949 §4.2) would need a CBOR library on both sides. The assertion travels in an HTTP header, so CBOR's size advantage is irrelevant once base64 encoded. JSON is readable in `curl -v` and in journal metadata. Excluding floats removes the hard part of RFC 8785: Swift's `JSONEncoder` with `.sortedKeys` and `.withoutEscapingSlashes` and integer fields already produces this form for ASCII strings, and the round-trip check catches any difference.
 
-**Why not JWS or JWT.** A JOSE header invites algorithm negotiation and `alg` confusion, and JWT claim names (`exp` in seconds) don't fit a millisecond deadline or the request binding. This envelope fixes one algorithm per version, so the version prefix is the only negotiation. Ed25519 has small keys and signatures, deterministic signing and no parameter choices, and it is in Erlang's `:crypto` and Apple's CryptoKit.
+**Why not JWS or JWT.** A JOSE header invites algorithm negotiation and `alg` confusion, and JWT claim names (`exp` in seconds) don't fit a millisecond deadline or the request binding. This envelope fixes one algorithm per version, so the version prefix is the only negotiation.
+
+**Why ML-DSA-65.** It is the NIST post-quantum signature standard (FIPS 204) at security category 3, and Erlang's `:crypto` provides it from OTP 28.1 when built against OpenSSL 3.5. Every signer and verifier is an Elixir service that runs that runtime (`adopt-post-quantum-crypto`), so no peer needs a classical signature. Ed25519 would be smaller, but it is not post-quantum. A composite Ed25519 + ML-DSA signature would add a second algorithm with no peer that needs it. Signers may use hedged (randomized) signing. Verifiers check fixed signatures, so the test vectors stay stable. `v1` has not shipped, so it switches algorithm without a version bump.
 
 ### 2. Fields
 
@@ -139,7 +146,7 @@ Canonical form:
   ```text
   exos-body-sha256:    lowercase hex SHA-256 of the bytes sent
   exos-body-length:    decimal byte count
-  exos-body-signature: base64url(Ed25519(same key as the assertion,
+  exos-body-signature: base64url(ML-DSA-65(same key as the assertion,
                          "exos-body/1" || 0x00 || id || 0x00 || length || 0x00 || sha256))
   ```
 
