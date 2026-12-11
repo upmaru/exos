@@ -42,6 +42,35 @@ The recommended preparation is a git worktree per delegated task, mounted alone.
   - **Subscription mode:** tasks need the owner's approval each time, and the runner starts the program only for an approved task.
 - Core keeps task state. It sends commands to the agent gateway over the provider protocol, the gateway forwards them on the runner's WebSocket, and runner events come back the same way, signed as the instance.
 
+### 3a. An adapter contract shaped on ACP
+
+The Agent Client Protocol (ACP) is a JSON-RPC protocol for driving coding agents from a client, with adapters for pi, Codex and Claude Code. The runner's contract with its adapters uses ACP's concepts, so an ACP adapter can later replace a native one without changing task state, events or the gateway. The first release still drives pi natively.
+
+- **Contract.** Each adapter implements the same operations:
+  - open a session in the working directory;
+  - prompt, carrying the task ID as the idempotency key;
+  - steer and follow up, each delivered by the program's own mechanism;
+  - cancel;
+  - resume after a program restart.
+
+  Each adapter emits the same updates: message and thought chunks, tool calls with their status, the plan, permission requests, and a final idle state with a stop reason. These follow ACP v2's `session/update` and stop-reason names. Core maps the stop reasons to task states:
+  - `end_turn` becomes `settled`;
+  - `cancelled` becomes `interrupted`;
+  - `refusal`, `max_tokens` and `max_turn_requests` become `failed` with that reason.
+- **Permission requests.**
+  - The runner answers every request from the program itself and never leaves one waiting. A tool call inside the container is allowed, because the container is the sandbox and every governed action already goes through ExOS MCP under the agent's grants. Anything else is refused.
+  - A request the runner cannot classify ends the turn as `failed` with `permission_unclassified`; the runner never approves by default.
+  - ACP defines no timeout and its agents wait for an answer indefinitely, so the runner also cancels any request still open after 60 seconds.
+- **Transport.** ACP between the runner and an adapter runs over stdio only. The runner keeps its outbound WebSocket to the agent gateway. ACP's remote transport (Streamable HTTP, still being specified) is not used, and the container still listens on nothing.
+- **First release: pi native.** pi's own `pi --mode rpc` implements the contract. The ACP adapter for pi (`pi-acp`) is not used, for four reasons:
+  - it is an individual's project, which describes itself as an MVP that may still break;
+  - it does not pass MCP servers through to pi;
+  - it does not select a model;
+  - pi's RPC mode is official and has steer, follow-up, abort and state built in.
+- **Codex later: evaluate `codex-acp`.** It is Apache-2.0 and maintained by the ACP project, and it drives the official `codex app-server`, which `CODEX_PATH` points at the image's own binary. It supports API keys, resume, model choice and steering through the non-standard `_session/steering` extension. When the Codex adapter is built (task 3.1), it is qualified against both `codex-acp` and a native app-server adapter, and the simpler one that passes the fixture transcripts ships.
+- **Claude Code later: stays on stream-json.** The ACP adapter (`claude-agent-acp`) is built on the Claude Agent SDK, so it conflicts with this decision's "never the Agent SDK" and with `add-agent-gateway` decision 7's official, unmodified programs. It could only ever serve API-key mode, its README does not say how it signs in, and its steering supports only ACP v1. This is revisited only if Anthropic ships an ACP mode in Claude Code itself.
+- **Read on 2026-12-12.** These are the ACP site's v1 and v2 protocol pages (overview, prompt lifecycle, session setup, transports) and its agents list, and the READMEs of `codex-acp`, `claude-agent-acp` and `pi-acp`. ACP v2 is not frozen, and steering is not yet standard. Adapters are pinned to the image's program version, like the native ones.
+
 ### 4. Tasks
 
 - `agents.tasks.start {agent, prompt, workdir?}` returns a task ID. One task runs per agent at a time; a second start is refused with `agent_busy`.
@@ -65,13 +94,14 @@ Prompts, steering messages and events are task content. Core keeps them sealed, 
 The first release qualifies direct orchestration on a plain container and optional delegation to pi. The direct path requires governed create, exec and file access and share mounts.
 
 - **In:** `add-agent-gateway` tasks 1.1, 1.2, 2.1 to 2.4, 3.1 to 3.3, the pi image from 4.1 and pi provisioning from 4.2; all of `add-batch-execution`; this change except the Codex and Claude Code adapters in task 3.1.
-- **After:** sign-in slots (`add-agent-gateway` 1.3, 1.4 and 3.4), the Codex and Claude Code images and adapters, subscription-mode tasks and `add-agent-gateway` acceptance 4.3.
+- **After:** sign-in slots (`add-agent-gateway` 1.3, 1.4 and 3.4), the Codex and Claude Code images and adapters (Codex evaluated over ACP, decision 3a), subscription-mode tasks and `add-agent-gateway` acceptance 4.3.
 - pi covers both kinds of provider: owner-run servers such as a Mac Studio or DGX Spark serving Qwen4 35B-A3B, and cloud APIs with a key. Everything deferred is additive, so nothing in the first release changes when it lands.
 
 ## Risks
 
 - **Writes reach the Mac.** A writable mount lets the agent change files the owner may later run on the Mac (a `Makefile`, a `package.json` script). Mitigation: writable mounts need approval, the worktree layout keeps `.git` out of reach, and the outside agent reviews the diff before merging or running anything.
-- **Program protocol changes.** pi, Codex and Claude Code may change their structured modes. Mitigation: one adapter per program in the runner, pinned to the image's program version, with fixture tests.
+- **Program protocol changes.** pi, Codex and Claude Code may change their structured modes, and ACP v2 is not frozen. Mitigation: one adapter per program in the runner behind the ACP-shaped contract (decision 3a), pinned to the image's program version, with fixture transcripts.
+- **A stuck permission request.** ACP agents wait for an answer indefinitely. Mitigation: the runner answers every request itself, refuses what it cannot classify and cancels after 60 seconds (decision 3a).
 - **Long tasks and model servers.** A delegated task can hold a slot on a small model server for a long time. Mitigation: the relay's per-server `max_concurrency` and queue.
 
 ## Migration
@@ -81,4 +111,5 @@ Mounts require a host share. Runner and model operations require the local agent
 ## Open Questions
 
 - Whether `agents.tasks.get` should also offer an MCP progress stream for clients that support it.
+- Whether Macus should later offer a delegated agent to the owner's editor (Zed and other ACP clients) as an ACP agent, relaying through the agent gateway.
 - Whether the runner should offer a read-only git status of `/work` in task results when `.git` is not reachable.

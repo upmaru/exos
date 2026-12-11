@@ -20,6 +20,33 @@ Every agent image SHALL include `exos-agent-runner`, which SHALL connect out to 
 - **WHEN** a task starts on a pi agent
 - **THEN** the runner sends it to pi as an RPC `prompt` and reports pi's events until `agent_settled`.
 
+### Requirement: Adapter contract
+
+The runner SHALL drive every program through one adapter contract shaped on the Agent Client Protocol: open a session, prompt with the task ID as the idempotency key, steer, follow up, cancel and resume. Each adapter SHALL emit message chunks, tool calls, the plan, permission requests and a final idle state with an ACP stop reason. Core SHALL map `end_turn` to `settled`, `cancelled` to `interrupted`, and `refusal`, `max_tokens` and `max_turn_requests` to `failed` with that reason.
+
+The runner SHALL answer every permission request itself:
+- it SHALL allow a tool call inside the container and refuse anything else;
+- a request it cannot classify SHALL end the turn as `failed` with `permission_unclassified`;
+- it SHALL cancel any request still open after 60 seconds.
+
+ACP between the runner and an adapter SHALL run over stdio only, and the runner SHALL keep its outbound connection to the agent socket. In the first release, the pi adapter SHALL use pi's RPC mode and SHALL NOT use an ACP adapter for pi.
+
+#### Scenario: Same task events for any adapter
+
+- **WHEN** a pi task settles through pi's RPC mode
+- **THEN** its events end with an idle state and stop reason `end_turn`, and the task becomes `settled`
+- **AND** a task run through an ACP adapter that settles produces the same event shapes and state.
+
+#### Scenario: Permission request
+
+- **WHEN** a program asks permission to run a shell command inside its container
+- **THEN** the runner allows it without involving the owner, and the command's effects outside the container still go through ExOS MCP under the agent's grants.
+
+#### Scenario: Unclassified permission request
+
+- **WHEN** a program asks a permission the runner cannot classify
+- **THEN** the runner refuses it, the turn ends, and the task becomes `failed` with `permission_unclassified`.
+
 ### Requirement: Task operations
 
 ExOS SHALL provide `agents.tasks.start`, `agents.tasks.send` with mode `steer` or `follow_up`, `agents.tasks.interrupt` and `agents.tasks.get` with an optional cursor and a long-poll wait of at most 30 seconds. Only the agent's `requested_by` principal or the owner SHALL use them on that agent. One task SHALL run per agent at a time; a second start SHALL be refused with `agent_busy`. `agents.tasks.get` SHALL return bounded events after the cursor, the state, and once settled the final message and the files changed under the working directory.
