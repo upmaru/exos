@@ -16,7 +16,7 @@ The owner also decided that ExOS's Phoenix application serves only ExOS's own co
   - `exos-containers-gateway`: the Docker Engine API, using `:opsmaru_containers`, with an Incus credential restricted to the Docker projects.
 
   A shared `exos_provider` SDK holds the provider protocol, manifests, cassette builds and outcome reporting. ExOS core still builds without either Opsmaru library.
-- **An HTTP and JSON provider protocol replaces gRPC.** ExOS core talks to each provider over its private Unix socket using HTTP/1.1 and JSON on Bandit, with a versioned envelope, a deadline header, plan digests and step receipts. Observation streams use WebSockets. Operation inputs and results stay typed by each cassette's JSON Schema. `add-governed-incus-providers` is updated to match.
+- **An HTTP and JSON provider protocol replaces gRPC.** ExOS core talks to each provider over its private Unix socket using HTTP/1.1 and JSON on Cowboy, with a versioned envelope, a deadline header, plan digests and step receipts. Observation streams use WebSockets. Providers use Cowboy, not Bandit, because Bandit cannot hand over the non-WebSocket upgrades that Incus SFTP and NBD and Docker hijacks need. Operation inputs and results stay typed by each cassette's JSON Schema. `add-governed-incus-providers` is updated to match.
 - **A separate router in front of everything.** `exos-router` is a Caddy instance whose configuration NixOS builds into the store from the enabled providers. Its admin API is off. It routes by hostname:
   - `incus.<domain>` to `exos-incus-gateway`,
   - `docker.<domain>` to `exos-containers-gateway`,
