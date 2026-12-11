@@ -13,15 +13,15 @@ The coding programs also need model access. API keys must never enter an instanc
 - **`exos-agent-gateway`, a local gateway for the host's own instances.** A separate provider project and systemd unit with its own user and key. It listens only on per-instance Unix sockets, has no TCP listener and no hostname, and is not in the router's configuration. Each enabled container reaches it at `http://127.0.0.1:7300` through an Incus proxy device. The socket a request arrives on is the caller's identity: `instance:<project>/<name>`, bound to the instance UUID.
 - **It is a gateway, not a second core.** It serves MCP `search` and `execute` by forwarding to core's `POST /catalog/search` and `POST /executions`, signing assertions like Macus. Core accepts its assertions only for `instance:` principals and within the scopes the seed allows it. Policy, approvals and the journal are unchanged.
 - **A model relay on the same socket.** `/llm/<provider-id>/...` passes requests through in each provider's own API and adds the real key. Macus seals provider keys to the agent gateway's public key, so core never sees them. Core admits each model request against the agent's model grant and budget and records usage, never prompts or replies. Models running on the Mac are reached through Macus over a guest-to-host vsock port.
-- **Subscription sign-in in the instance.** Codex with a ChatGPT plan and Claude Code with a Claude plan sign in inside the instance with the program's own login. ExOS starts the login, surfaces the verification link and code to the owner through the gateway, and keeps the resulting credential on a per-instance storage volume that snapshots, copies and published images never include.
-- **Agent provisioning.** `agents.provision` creates or reuses an instance from a Nix-built agent image (`exos-agent/pi`, `exos-agent/codex`, `exos-agent/claude-code`), enables agent access and attaches a model grant, as one approved plan. Instance agents start with a narrow baseline: they cannot provision other agents, grant approvals or change policy.
+- **Subscription sign-in slots.** Codex on a ChatGPT plan and Claude Code on a Claude plan sign in with the official program's own login, done by the owner in the instance terminal. The credential lives on a slot: a storage volume that outlives containers and is lent to one agent container at a time, so the owner signs in once per slot rather than once per container. ExOS and Macus never read, store, copy or forward the credential, the sign-in link or its code, and subscription traffic never passes the relay. This follows the providers' published terms (see design decision 6).
+- **Agent provisioning.** `agents.provision` creates or reuses an instance from a Nix-built agent image (`exos-agent/pi`, `exos-agent/codex`, `exos-agent/claude-code`) with the official, unmodified program, enables agent access and attaches a model grant, as one approved plan. Instance agents start with a narrow baseline: they cannot provision other agents, grant approvals or change policy.
 
 ## Capabilities
 
 ### New Capabilities
 
 - `agent-gateway`: the local agent gateway, its per-instance channels, identity, signing limits and MCP surface.
-- `model-relay`: model providers, sealed keys, model grants, budgets, usage, local Mac models and subscription sign-in.
+- `model-relay`: model providers, sealed keys, model grants, budgets, usage, local Mac models and subscription sign-in slots.
 - `agent-provisioning`: agent images, the `agents.*` operations, the instance-agent baseline policy and revocation.
 
 ### Modified Capabilities

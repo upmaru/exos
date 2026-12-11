@@ -28,7 +28,9 @@ agent in container ── http://127.0.0.1:7300 ──┐  (Incus proxy device, 
 - Serving MCP to anything outside the host.
 - Exposing `/runtime`, `/live`, native `/1.0` or the Docker API to instances.
 - Translating between model APIs.
-- Relaying subscription OAuth tokens.
+- Relaying, reading, storing or copying subscription credentials, or the sign-in links and codes that produce them.
+- Running Anthropic's Agent SDK, or any program other than the official CLI, on a subscription.
+- Lending one person's subscription to another person's agents.
 - Instance VMs (open question).
 
 ## Decisions
@@ -69,19 +71,26 @@ Each assertion carries the instance principal and the gateway's allowance. Core 
 - **What the program sees.** A base URL such as `http://127.0.0.1:7300/llm/anthropic`, a model name and a fixed placeholder token. The relay replaces the placeholder with the real key.
 - **Mac-hosted models.** For providers registered as `local-<id>`, the gateway forwards over guest-to-host vsock port 8447 to Macus, which forwards only to the owner-configured loopback endpoint. This is Macus-only.
 
-### 6. Subscription accounts stay in the instance
+### 6. Subscription sign-in slots
 
-ChatGPT and Claude subscriptions issue no API key. Their OAuth credentials belong to a person, and refresh tokens rotate: a copy of the Mac's `~/.codex/auth.json` or Claude credentials would break the original and spread a personal credential. So:
+ChatGPT and Claude plans issue no API key, so the relay cannot serve them. What the providers publish (read 2026-12-11) sets the rules:
 
-- **Storage.** A per-instance custom storage volume `agent-auth-<instance-uuid>` is mounted at the program's configuration directory (`~/.codex`, `~/.claude`). Instance snapshots, copies, exports and published images do not include custom volumes. Unlinking or revoking deletes the volume.
-- **Sign-in.** `agents.sign_in.start` runs the program's own login in a named terminal session in the instance: `codex login --device-auth` for Codex, Claude Code's login for Claude Code. ExOS reads the verification URL and user code from that session and emits `agents.sign_in_required` with the instance, program, account kind, URL, code (or "finish in terminal" when the program asks for a pasted code) and expiry.
-- **Allowlisted hosts.** The URL's host must be on the program's allowlist (OpenAI's auth hosts for Codex; Anthropic and claude.ai hosts for Claude Code). Any other URL is refused with `sign_in_url_not_allowed` and not surfaced, so an agent cannot plant a phishing link.
-- **Linked state.** On success ExOS runs the program's own status check and journals `agent_account_linked` with program and account kind, never a token. When the status check reports signed out, at agent start or after the program exits with an authentication failure, ExOS emits a new `agents.sign_in_required`.
+- Anthropic allows "an end user ... signing in to the unmodified Claude Code binary with their own Claude subscription", documents browser login with a pasted code and `claude setup-token` for machines without a browser, and finds no limit on machines. It forbids third-party developers to offer Claude.ai login, to route requests through plan credentials for their users, or to "collect, store, or intermediate Claude.ai credentials or session tokens"; requires the binary to be unmodified; points Agent SDK use to API keys; and says plan limits assume "ordinary, individual usage" (code.claude.com/docs/en/legal-and-compliance, /authentication).
+- OpenAI documents ChatGPT sign-in for the Codex CLI, `codex login --device-auth` for remote machines (enabled by the owner in ChatGPT security settings), and treats `~/.codex/auth.json` as a password whose tokens refresh in use. It recommends API keys for automation and warns against sharing one `auth.json` across machines or concurrent jobs (learn.chatgpt.com/docs/auth, /codex/auth/ci-cd-auth).
+
+So:
+
+- **Slots.** The owner creates a slot per program and account (`agents.slots.create`, for example "Codex · slot 1"). A slot is a custom storage volume `agent-auth-slot-<slot-id>` mounted at the program's configuration directory (`~/.codex`, `~/.claude`). It is not part of any instance, so instance snapshots, copies, exports and published images never include it. Deleting the slot deletes the volume and with it the sign-in.
+- **One holder at a time.** Provisioning in subscription mode borrows a free slot for that program and attaches it to the agent's container. ExOS records the holder and never attaches a slot to a second instance. Revoking the agent or deleting its instance releases the slot. Copying the holder yields a copy without the slot, and restoring a snapshot never reattaches one. With no free slot, provisioning is refused with `no_free_slot`. Parallel subscription agents need one slot each, signed in once.
+- **The owner signs in, ExOS stays out of it.** `agents.sign_in.start` opens an interactive session in the holder running the official program's own login (`codex login --device-auth`; Claude Code's `/login` or, at the owner's choice, `claude setup-token`). The owner attaches to it from the Terminal and completes it in their own browser. ExOS passes the session's bytes like any terminal session, marks it sensitive so its content is never journaled or kept, and never parses the link, code or token.
+- **Status only.** ExOS learns a slot's state only from the program's own status command (`codex login status`, `claude auth status`). When it reports signed out, at agent start or after an authentication failure, or reports an expiry within seven days, ExOS emits `agents.sign_in_required` with the slot, program, account label, holder and reason. `agent_account_linked` is journaled with the slot and program, never a credential.
+- **Ordinary, own use.** A slot belongs to the person principal who created it and is lent only to that person's own agents. Subscription mode is for the owner's own interactive and light scripted work. Unattended, parallel or heavy runs use API keys through the relay, as both providers recommend for automation. Subscription traffic goes straight from the program to the provider, never through the relay.
 
 ### 7. Agent images and provisioning
 
-- `exos-agent/pi`, `exos-agent/codex` and `exos-agent/claude-code` are Nix-built images with the program installed and only non-secret configuration: MCP URL `http://127.0.0.1:7300/mcp`, model base URL and model name, written at provisioning.
-- `agents.provision` is one plan: create the instance (or adopt an existing container), create the auth volume for subscription mode, enable access, attach the model grant, then start sign-in for subscription mode. A refused or failed step leaves earlier steps in place and reports them, like any plan.
+- `exos-agent/pi`, `exos-agent/codex` and `exos-agent/claude-code` are Nix-built images with only non-secret configuration: MCP URL `http://127.0.0.1:7300/mcp`, model base URL and model name, written at provisioning.
+- Programs are official releases, never patched. pi and Codex are packaged from their official releases. Claude Code is not preinstalled in a shipped image, because Anthropic places preinstalling Claude Code in a product under its Commercial Terms; provisioning runs Anthropic's official installer inside the instance instead.
+- `agents.provision` is one plan: create the instance (or adopt an existing container), borrow a slot for subscription mode, enable access, attach the model grant, then raise `agents.sign_in_required` if the slot is signed out. A refused or failed step leaves earlier steps in place and reports them, like any plan.
 - `requested_by` records which principal asked. Instance agents are shown with that lineage.
 
 ### 8. Baseline policy for instance agents
@@ -97,7 +106,9 @@ ChatGPT and Claude subscriptions issue no API key. Their OAuth credentials belon
 - **Keys on the appliance.** Provider keys now rest in the appliance. Mitigation: sealed in transit through core, encrypted at rest with a systemd credential, readable only by the gateway's user; revocation in Macus deletes them.
 - **Container vsock access.** If a container could open guest vsock to the Mac, it might reach Macus's local-model bridge directly. Mitigation: Macus forwards only to owner-configured loopback endpoints; containers are denied `AF_VSOCK` by seccomp; qualify in task 1.2.
 - **Shared identity.** Several agents in one instance share its principal. Per-process identity would mean trusting the container.
-- **Login output parsing.** Programs may change their login output. Mitigation: per-program adapters with fixture tests, and the "finish in terminal" fallback.
+- **The agent can read its slot.** The program in the holder needs its credential, so an agent in that container can read it. Mitigation: slots are lent only to the owner's own agents, one at a time; API-key agents hold no credential at all.
+- **Terms change.** Providers may change what subscriptions allow. Mitigation: subscription mode is optional per program and API-key mode needs no change; the rules above cite the pages they rest on.
+- **Status output changes.** Programs may change their status commands. Mitigation: per-program status adapters with fixture tests; an unreadable status is reported as unknown, never as signed in.
 
 ## Migration
 
@@ -107,4 +118,6 @@ Nothing changes for existing gateways. Hosts without the agent gateway enabled b
 
 - An entry point for instance VMs.
 - Whether OpenRouter-style aggregators need per-model price feeds or owner-entered prices only.
+- Whether unattended use of a subscription by an instance agent (`claude -p` or `codex exec` started by ExOS) counts as ordinary individual use. Until the providers say so, ExOS starts subscription programs only interactively or for tasks the owner approves one at a time.
+- Registering Macus in OpenAI's "Sign in with ChatGPT" program, the documented route for an app to run `codex app-server` on a user's plan in a self-hosted VM.
 - Whether an owner-granted standing rule (for example "Claude may provision pi on local models") belongs in `add-agent-provisioning` or a later policy change.

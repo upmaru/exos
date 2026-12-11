@@ -8,16 +8,22 @@ Lets the owner, or an agent with the owner's approval, start a coding agent insi
 
 ### Requirement: Agent images
 
-ExOS SHALL build `exos-agent/pi`, `exos-agent/codex` and `exos-agent/claude-code` images with Nix. Provisioning SHALL write only non-secret configuration into them: the MCP URL `http://127.0.0.1:7300/mcp`, the model base URL, the model name and a placeholder credential.
+ExOS SHALL build `exos-agent/pi`, `exos-agent/codex` and `exos-agent/claude-code` images with Nix. Programs SHALL be official releases and SHALL NOT be patched. The `exos-agent/claude-code` image SHALL NOT contain Claude Code; provisioning SHALL install it in the instance with Anthropic's official installer. Provisioning SHALL write only non-secret configuration: the MCP URL `http://127.0.0.1:7300/mcp`, the model base URL, the model name and a placeholder credential.
 
 #### Scenario: No secret in the image
 
 - **WHEN** an agent image or a provisioned agent's root filesystem is inspected
 - **THEN** it contains no provider key, gateway key or subscription token.
 
+#### Scenario: Claude Code installed in the instance
+
+- **WHEN** a Claude Code agent is provisioned
+- **THEN** the shipped image contains no Claude Code
+- **AND** the instance runs the build Anthropic's official installer placed there, unmodified.
+
 ### Requirement: Provision as one plan
 
-`agents.provision` SHALL take `program` (`pi`, `codex` or `claude-code`), `instance` (new with project and name, or an existing container), `model` (relay with provider and model, or subscription with `chatgpt` or `claude`), `budget` and an optional `task`, and SHALL run as one plan: create or adopt the instance, create the auth volume for subscription mode, enable agent access, attach the model grant, and start sign-in for subscription mode. It SHALL refuse a program and model pair whose API kinds do not match with `incompatible_model`. The plan SHALL record `requested_by`.
+`agents.provision` SHALL take `program` (`pi`, `codex` or `claude-code`), `instance` (new with project and name, or an existing container), `model` (relay with provider and model, or subscription with `chatgpt` or `claude` and an optional slot), `budget` and an optional `task`, and SHALL run as one plan: create or adopt the instance, borrow a slot for subscription mode, enable agent access, attach the model grant, and emit `agents.sign_in_required` if the slot is signed out. It SHALL refuse a program and model pair whose API kinds do not match with `incompatible_model`. The plan SHALL record `requested_by`.
 
 #### Scenario: Codex on OpenAI
 
@@ -38,13 +44,13 @@ ExOS SHALL build `exos-agent/pi`, `exos-agent/codex` and `exos-agent/claude-code
 
 ### Requirement: Access and revocation operations
 
-ExOS SHALL provide `agents.access.enable`, `agents.access.disable`, `agents.sign_in.start` and `agents.revoke`. `agents.revoke` SHALL disable agent access, remove the model grant and delete the auth volume.
+ExOS SHALL provide `agents.access.enable`, `agents.access.disable`, `agents.sign_in.start`, `agents.slots.create`, `agents.slots.delete` and `agents.revoke`, all owner-only by default. `agents.revoke` SHALL disable agent access, remove the model grant and release the agent's slot without deleting it. `agents.slots.delete` SHALL refuse a slot that has a holder and otherwise delete its volume.
 
 #### Scenario: Revoke everything
 
 - **WHEN** the owner revokes `instance:default/codex-1`
 - **THEN** its MCP and relay requests fail
-- **AND** its auth volume no longer exists.
+- **AND** its slot is detached and free for the owner's next agent.
 
 ### Requirement: Instance agent baseline
 

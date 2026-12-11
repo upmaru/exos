@@ -75,27 +75,38 @@ For a provider registered as `local-<id>`, the gateway SHALL forward relay reque
 - **WHEN** pi in an enabled instance uses provider `local-ollama`
 - **THEN** its requests reach the owner's Ollama endpoint on the Mac through Macus.
 
-### Requirement: Subscription sign-in in the instance
+### Requirement: Subscription sign-in slots
 
-For a program using a ChatGPT or Claude subscription, ExOS SHALL keep its credential on the custom storage volume `agent-auth-<instance-uuid>` mounted at the program's configuration directory, so instance snapshots, copies, exports and published images do not include it. `agents.sign_in.start` SHALL run the program's own login in a named terminal session in the instance and emit `agents.sign_in_required` with the instance, program, account kind, verification URL, user code or "finish in terminal", and expiry. The verification URL's host SHALL be on the program's allowlist. ExOS SHALL NOT relay, read out or copy subscription tokens, and SHALL NOT copy credentials from outside the instance.
+For a program using a ChatGPT or Claude subscription, ExOS SHALL keep its credential on a slot: a custom storage volume `agent-auth-slot-<slot-id>` created by `agents.slots.create` for one program and owned by the person principal who created it, mounted at the program's configuration directory of at most one instance at a time. ExOS SHALL lend a slot only to agents of the principal that owns it, SHALL release it when its holder is revoked or deleted, SHALL NOT attach it to a copy or on snapshot restore, and SHALL refuse provisioning with `no_free_slot` when none is free. `agents.sign_in.start` SHALL open an interactive session in the holder running the official program's own login for the owner to complete. ExOS SHALL mark that session sensitive and SHALL NOT journal, store, parse or forward its content. ExOS SHALL learn a slot's state only from the program's own status command, and SHALL emit `agents.sign_in_required` with the slot, program, account label, holder and reason when it reports signed out or an expiry within seven days. ExOS SHALL NOT relay subscription traffic, read or copy subscription credentials, or copy credentials from outside the slot.
 
-#### Scenario: Codex with ChatGPT
+#### Scenario: Sign in once, reuse across containers
 
-- **WHEN** `agents.sign_in.start` runs for Codex in subscription mode
-- **THEN** the owner receives `agents.sign_in_required` with an OpenAI verification URL and user code
-- **AND** after the owner approves on that site, ExOS journals `agent_account_linked` without any token.
+- **WHEN** the owner signs in Codex on slot 1 in `codex-1`, then revokes `codex-1` and provisions `codex-2` in subscription mode
+- **THEN** `codex-2` borrows slot 1 and Codex is already signed in
+- **AND** no `agents.sign_in_required` is emitted.
 
-#### Scenario: Planted link refused
+#### Scenario: One holder at a time
 
-- **WHEN** the login session prints a verification URL whose host is not on the program's allowlist
-- **THEN** ExOS refuses with `sign_in_url_not_allowed` and surfaces nothing to the owner.
+- **WHEN** slot 1 is held by `codex-1` and the only Codex slot, and another Codex agent is provisioned in subscription mode
+- **THEN** the plan is refused with `no_free_slot` before any step runs.
 
-#### Scenario: Snapshot excludes the credential
+#### Scenario: Copy and snapshot do not carry the slot
 
-- **WHEN** the owner snapshots or publishes an image from a signed-in agent instance
-- **THEN** the snapshot or image contains no file from `agent-auth-<instance-uuid>`.
+- **WHEN** the owner copies `codex-1`, publishes an image from it, or restores one of its snapshots after the slot was released
+- **THEN** the copy, image or restored instance has no slot attached and contains no file from the slot.
+
+#### Scenario: Sign-in content is not kept
+
+- **WHEN** the owner runs `claude setup-token` in a sign-in session
+- **THEN** the journal records the session's start and end only
+- **AND** no part of its output is stored, parsed or sent to Macus.
 
 #### Scenario: Signed out later
 
-- **WHEN** the program's status check reports signed out at agent start or after an authentication failure exit
-- **THEN** ExOS emits a new `agents.sign_in_required`.
+- **WHEN** the program's status command reports signed out at agent start or after an authentication failure
+- **THEN** ExOS emits `agents.sign_in_required` naming the slot and its holder.
+
+#### Scenario: Another person's slot
+
+- **WHEN** an agent provisioned by one person principal requests subscription mode and only another person's slots are free
+- **THEN** the plan is refused with `no_free_slot`.

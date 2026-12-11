@@ -6,7 +6,8 @@ Start after upmaru/exos#10, #11, #12, #5 and #9 supply gateway-only core, provid
 
 - [ ] 1.1 Qualify the per-instance channel in a NixOS VM test: an Incus proxy device with `bind=instance`, `listen=tcp:127.0.0.1:7300` and a Unix `connect` reaches a test socket, other containers cannot reach it, and removing the device closes connections. Verification: VM test record, including the refusal for an instance VM.
 - [ ] 1.2 Qualify container isolation from guest vsock: a container cannot open `AF_VSOCK` under the profile ExOS applies. Verification: VM test that the socket call fails.
-- [ ] 1.3 Qualify the login adapters: capture `codex login --device-auth` and Claude Code's login output as fixtures and parse URL, code and expiry. Verification: fixture tests, including an off-allowlist URL.
+- [ ] 1.3 Qualify slots and status adapters: attach one custom volume to one container at a time, check `incus copy`, snapshot restore and image publish carry no slot, and capture `codex login status` and `claude auth status` output as fixtures. Verification: VM test record and fixture tests, including an unreadable status reported as unknown.
+- [ ] 1.4 Re-read the providers' terms pages cited in design decision 6 and record any change before implementing task 3.4. Verification: a dated note in the change.
 
 ## 2. Agent gateway
 
@@ -20,10 +21,10 @@ Start after upmaru/exos#10, #11, #12, #5 and #9 supply gateway-only core, provid
 - [ ] 3.1 Add the `models` context to core: recipient key, sealed providers, grants, admissions and usage. Verification: tests for unsealed keys, missing grants, exhausted budgets and that core's database holds only ciphertext.
 - [ ] 3.2 Add the relay to the agent gateway with streaming pass-through for Anthropic, OpenAI and OpenAI-compatible APIs. Verification: fixture upstreams for streamed and non-streamed replies, placeholder replacement, and that no prompt text appears in logs or journal.
 - [ ] 3.3 Forward `local-` providers over vsock 8447. Verification: VM test with a stub host listener; refusal on a host without Macus.
-- [ ] 3.4 Add subscription sign-in: auth volume, `agents.sign_in.start`, allowlists, `agents.sign_in_required` and `agent_account_linked`. Verification: fixture tests, and a VM test that a snapshot and a published image omit the volume.
+- [ ] 3.4 Add sign-in slots: `agents.slots.create`/`delete`, borrowing and release, sensitive sign-in sessions, status checks, `agents.sign_in_required` and `agent_account_linked`. Verification: tests for `no_free_slot`, another person's slot, release on revoke and delete, a copy and restore without the slot, and a journal with no sign-in session content.
 
 ## 4. Provisioning
 
-- [ ] 4.1 Build the three agent images with Nix. Verification: image inspection finds no secret and the configured URLs.
+- [ ] 4.1 Build the three agent images with Nix from official releases, with Claude Code installed at provisioning by Anthropic's installer. Verification: image inspection finds no secret, no Claude Code and the configured URLs.
 - [ ] 4.2 Add `agents.provision`, `agents.access.enable`/`disable` and `agents.revoke` as governed operations with the baseline policy. Verification: tests for every baseline refusal, `incompatible_model`, a failed step, and `requested_by`.
-- [ ] 4.3 On isolated Macus appliance state, provision pi on a relayed model and Codex on a ChatGPT subscription, run a task in each through MCP, then revoke both. Verification: hardware acceptance record with journal entries and usage.
+- [ ] 4.3 On isolated Macus appliance state, provision pi on a relayed model and Codex on a ChatGPT subscription, sign in slot 1 from the Terminal, run a task in each through MCP, revoke Codex, provision a second Codex agent and confirm it starts signed in. Verification: hardware acceptance record with journal entries, usage and no sign-in content.
