@@ -15,6 +15,10 @@ defmodule ExOS.Journal do
 
   This slice records `routed_request` and `refusal` entries. Sealed content,
   checkpoints, read routes and retention follow #9 tasks 2.2, 3.1, 5.1 and 5.2.
+
+  Writes go through `ExOS.Journal.Writer`, which never commits a job its caller has
+  stopped waiting for. The write functions accept its options: `:writer` (the server),
+  `:start_within` and `:timeout`.
   """
 
   import Ecto.Query
@@ -34,13 +38,34 @@ defmodule ExOS.Journal do
           optional(:metadata) => map()
         }
 
-  @doc "Appends one entry. Options: `:now` (Unix ms), `:writer`."
+  @doc "Appends one entry. Options: `:now` (Unix ms) and the writer options."
   @spec append(attrs(), keyword()) :: {:ok, Entry.t()} | {:error, :journal_unavailable}
   def append(attrs, opts \\ []) do
     now = Keyword.get_lazy(opts, :now, &now/0)
 
     fn -> insert_entry(attrs, now) end
-    |> Writer.run(Keyword.get(opts, :writer, Writer))
+    |> Writer.run(writer_opts(opts))
+    |> unavailable_unless([])
+  end
+
+  @doc """
+  Appends a `refusal` entry unless one with the same gateway, `assertion_id` and
+  `code` in its metadata already exists, which bounds the refusals one signed
+  assertion can add however often it is replayed. Returns `{:ok, :duplicate}` when
+  the refusal is already journaled.
+  """
+  @spec refuse(attrs(), keyword()) ::
+          {:ok, Entry.t() | :duplicate} | {:error, :journal_unavailable}
+  def refuse(%{gateway: gateway, metadata: %{"assertion_id" => id, "code" => code}} = attrs, opts)
+      when is_binary(gateway) and is_binary(id) and is_binary(code) do
+    now = Keyword.get_lazy(opts, :now, &now/0)
+
+    fn ->
+      if refused?(gateway, id, code),
+        do: {:ok, :duplicate},
+        else: insert_entry(Map.put(attrs, :kind, "refusal"), now)
+    end
+    |> Writer.run(writer_opts(opts))
     |> unavailable_unless([])
   end
 
@@ -67,7 +92,7 @@ defmodule ExOS.Journal do
         {:ok, entry}
       end
     end
-    |> Writer.run(Keyword.get(opts, :writer, Writer))
+    |> Writer.run(writer_opts(opts))
     |> unavailable_unless([:assertion_replayed])
   end
 
@@ -157,6 +182,29 @@ defmodule ExOS.Journal do
   defp unclaimed(%{gateway: gateway, assertion_id: id}) do
     query = from(u in AssertionUse, where: u.gateway == ^gateway and u.assertion_id == ^id)
     if Repo.exists?(query), do: {:error, :assertion_replayed}, else: :ok
+  end
+
+  # Matches the partial expression index journal_entries_refusals exactly, so SQLite
+  # answers from the index.
+  defp refused?(gateway, id, code) do
+    query =
+      from(e in Entry,
+        where:
+          e.kind == "refusal" and e.gateway == ^gateway and
+            fragment("json_extract(?, '$.assertion_id')", e.metadata) == ^id and
+            fragment("json_extract(?, '$.code')", e.metadata) == ^code
+      )
+
+    Repo.exists?(query)
+  end
+
+  defp writer_opts(opts) do
+    opts
+    |> Keyword.take([:writer, :start_within, :timeout])
+    |> Enum.map(fn
+      {:writer, server} -> {:server, server}
+      other -> other
+    end)
   end
 
   defp insert_claim(claim), do: claim |> AssertionUse.changeset() |> Repo.insert()

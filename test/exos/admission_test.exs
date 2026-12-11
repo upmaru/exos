@@ -175,6 +175,50 @@ defmodule ExOS.AdmissionTest do
       assert length(entries("refusal")) == 4
     end
 
+    test "replaying one expired assertion journals one refusal", %{
+      private: private,
+      seed: seed
+    } do
+      now = now()
+      claims = claims(%{"issued_at" => now - 91_000, "deadline" => now - 31_000})
+      request = signed_request(claims, private)
+
+      for offset <- 0..9 do
+        assert refused(admit(request, seed, now: now + offset * 60_000)).code ==
+                 :assertion_expired
+      end
+
+      assert [refusal] = entries("refusal")
+      assert Journal.metadata(refusal)["assertion_id"] == claims["id"]
+      assert Journal.verify_chain() == {:ok, 1}
+    end
+
+    test "another assertion, or another code, is journaled again", %{
+      private: private,
+      seed: seed
+    } do
+      now = now()
+      expired = %{"issued_at" => now - 91_000, "deadline" => now - 31_000}
+      first = claims(expired)
+      request = signed_request(first, private)
+
+      # The same signed assertion, refused for two different reasons.
+      assert refused(admit(%{request | method: "DELETE"}, seed, now: now - 40_000)).code ==
+               :request_mismatch
+
+      assert refused(admit(request, seed, now: now)).code == :assertion_expired
+      assert refused(admit(request, seed, now: now + 1)).code == :assertion_expired
+
+      assert refused(admit(signed_request(claims(expired), private), seed, now: now)).code ==
+               :assertion_expired
+
+      assert entries("refusal") |> Enum.map(&Journal.metadata(&1)["code"]) == [
+               "request_mismatch",
+               "assertion_expired",
+               "assertion_expired"
+             ]
+    end
+
     test "an assertion bound to another request", %{private: private, seed: seed} do
       claims = claims(%{"host" => "incus.macus.internal", "path" => "/1.0/instances"})
       header = Assertion.sign(claims, private)
@@ -192,17 +236,11 @@ defmodule ExOS.AdmissionTest do
         assert Error.status(error) == 403
       end
 
-      refusals = entries("refusal")
-
-      assert Enum.map(refusals, &Journal.metadata(&1)["field"]) == [
-               "method",
-               "host",
-               "path",
-               "headers"
-             ]
-
-      assert Enum.all?(refusals, &(Journal.metadata(&1)["code"] == "request_mismatch"))
-      refute Enum.any?(refusals, &Map.has_key?(Journal.metadata(&1), "body"))
+      # One assertion, one code: only the first mismatch is journaled.
+      assert [refusal] = entries("refusal")
+      metadata = Journal.metadata(refusal)
+      assert {metadata["code"], metadata["field"]} == {"request_mismatch", "method"}
+      refute Map.has_key?(metadata, "body")
       assert Repo.aggregate(AssertionUse, :count) == 0
     end
 
@@ -273,6 +311,21 @@ defmodule ExOS.AdmissionTest do
       assert length(entries("routed_request")) == 1
       assert [refusal] = entries("refusal")
       assert Journal.metadata(refusal)["code"] == "assertion_replayed"
+    end
+
+    test "replaying an admitted assertion journals one assertion_replayed refusal", %{
+      private: private,
+      seed: seed
+    } do
+      request = signed_request(claims(), private)
+      assert {:ok, _} = admit(request, seed)
+
+      for _ <- 1..5, do: assert(refused(admit(request, seed)).code == :assertion_replayed)
+
+      assert length(entries("routed_request")) == 1
+      assert [refusal] = entries("refusal")
+      assert Journal.metadata(refusal)["code"] == "assertion_replayed"
+      assert Journal.verify_chain() == {:ok, 2}
     end
 
     test "a replay after the writer restarts is refused", %{private: private, seed: seed} do

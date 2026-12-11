@@ -7,8 +7,9 @@ defmodule ExOS.Admission do
   binding, target, route and scope, and finally the replay claim together with the
   `routed_request` journal entry. After the signature verifies, the gateway is
   authenticated and refusals are journaled as `refusal` entries (best effort, without
-  bodies). Earlier refusals are not journaled, so an unauthenticated peer cannot fill
-  the journal.
+  bodies), at most once per gateway, assertion ID and code, so replaying one captured
+  assertion cannot grow the journal without bound. Earlier refusals are not journaled,
+  so an unauthenticated peer cannot fill the journal.
   """
 
   alias ExOS.Admission.{Error, Routes}
@@ -42,7 +43,7 @@ defmodule ExOS.Admission do
 
   @doc """
   Admits a request. Options: `:now` (Unix ms), `:seed` (instead of `ExOS.Gateway.Keys`)
-  and `:writer` (the journal writer).
+  and the journal writer options `:writer`, `:start_within` and `:timeout`.
   """
   @spec admit(Request.t(), keyword()) :: {:ok, Admitted.t()} | {:error, Error.t()}
   def admit(%Request{} = request, opts \\ []) do
@@ -170,7 +171,7 @@ defmodule ExOS.Admission do
       metadata: routed_metadata(assertion, route)
     }
 
-    case Journal.admit(claim, entry, now: now, writer: Keyword.get(opts, :writer, Journal.Writer)) do
+    case Journal.admit(claim, entry, journal_opts(opts, now)) do
       {:ok, journal_entry} ->
         {:ok,
          %Admitted{assertion: assertion, route: route, journal_sequence: journal_entry.sequence}}
@@ -193,8 +194,9 @@ defmodule ExOS.Admission do
     |> put_present("generation", assertion.generation)
   end
 
-  # Refusals after authentication are journaled without bodies. The refusal is returned
-  # even if this append fails: refusing is already the safe outcome.
+  # Refusals after authentication are journaled without bodies, once per gateway,
+  # assertion ID and code. The refusal is returned even if this append fails: refusing
+  # is already the safe outcome.
   defp journal_refusal(%Error{} = error, assertion, now, opts) do
     metadata =
       assertion
@@ -206,21 +208,22 @@ defmodule ExOS.Admission do
     # A clock behind the journal would append out of order, and a journal that cannot
     # append cannot record its own failure.
     unless error.code in [:journal_unavailable, :clock_unreliable] do
-      Journal.append(
+      Journal.refuse(
         %{
-          kind: "refusal",
           target: assertion.target,
           principal: assertion.principal,
           gateway: assertion.gateway,
           metadata: metadata
         },
-        now: now,
-        writer: Keyword.get(opts, :writer, Journal.Writer)
+        journal_opts(opts, now)
       )
     end
 
     error
   end
+
+  defp journal_opts(opts, now),
+    do: opts |> Keyword.take([:writer, :start_within, :timeout]) |> Keyword.put(:now, now)
 
   defp request_metadata(assertion) do
     %{

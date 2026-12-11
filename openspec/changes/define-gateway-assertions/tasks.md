@@ -21,7 +21,7 @@ Prerequisites: the gateway-only interface of `establish-raspberry-pi-mvp` as rew
 ## 4. Admission (requires 2.1 and 3.1)
 
 - [x] 4.1 Implement the canonical encoder, the envelope parser, the seed loader and the Ed25519 verifier. Verification: unit tests for every `assertion_malformed`, `unknown_key` and `signature_invalid` scenario, rotation overlap and a missing seed.
-- [x] 4.2 Implement freshness, the persistent replay table, the clock high-water check, request binding, host and route scopes and `GET /admission` with its `routed_request` and `refusal` entries. Verification: endpoint tests for every refusal scenario in `gateway-assertions`, replay after a writer restart, concurrent duplicates and journal failure without consuming the assertion ID.
+- [x] 4.2 Implement freshness, the persistent replay table, the clock high-water check, request binding, host and route scopes and `GET /admission` with its `routed_request` and `refusal` entries. Verification: endpoint tests for every refusal scenario in `gateway-assertions`, replay after a writer restart, concurrent duplicates, journal failure without consuming the assertion ID, an abandoned or overrunning write that never commits, and one refusal entry per assertion and code however often it is replayed.
 - [ ] 4.3 Enforce `generation` once `enrolled` mode exists (#5). Verification: a stale generation is refused.
 
 ## 5. Receivers and channels (requires 4.2)

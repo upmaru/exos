@@ -185,7 +185,7 @@ ExOS SHALL require scope `incus.native` for host `incus.<domain>` and `docker.en
 
 ### Requirement: Admission journals before it answers
 
-`GET /admission` SHALL check the request in a fixed order: keys, forwarded headers, envelope, key and signature, audience, clock, freshness, binding, target, route and scope, and finally replay. It SHALL claim the assertion ID and append a `routed_request` journal entry with the gateway, key ID, assertion ID, principal, scopes, target, method, host, path, body descriptor and client fingerprint in one transaction, and only then answer `204` with `exos-principal`, `exos-gateway`, `exos-scopes`, `exos-target`, `exos-assertion-id`, `exos-journal-sequence` and, when present, `exos-client-sha256`. If the transaction fails for any reason other than a replay, ExOS SHALL refuse with `503 journal_unavailable` and SHALL NOT consume the assertion ID. Refusals after the signature verifies, other than `clock_unreliable` and `journal_unavailable`, SHALL be journaled as `refusal` entries without request bodies. Refusals before it SHALL NOT be journaled.
+`GET /admission` SHALL check the request in a fixed order: keys, forwarded headers, envelope, key and signature, audience, clock, freshness, binding, target, route and scope, and finally replay. It SHALL claim the assertion ID and append a `routed_request` journal entry with the gateway, key ID, assertion ID, principal, scopes, target, method, host, path, body descriptor and client fingerprint in one transaction, and only then answer `204` with `exos-principal`, `exos-gateway`, `exos-scopes`, `exos-target`, `exos-assertion-id`, `exos-journal-sequence` and, when present, `exos-client-sha256`. If the transaction fails for any reason other than a replay, ExOS SHALL refuse with `503 journal_unavailable` and SHALL NOT consume the assertion ID. Journal writes SHALL fail closed: a write whose caller has stopped waiting SHALL NOT commit afterwards, so a refused request never appears as routed. Refusals after the signature verifies, other than `clock_unreliable` and `journal_unavailable`, SHALL be journaled as `refusal` entries without request bodies, at most once per `(gateway, assertion ID, code)`. Refusals before it SHALL NOT be journaled.
 
 #### Scenario: Valid owner request
 
@@ -196,6 +196,16 @@ ExOS SHALL require scope `incus.native` for host `incus.<domain>` and `docker.en
 
 - **WHEN** the journal database refuses the admission's write
 - **THEN** ExOS answers `503 journal_unavailable` with `retryable: true`, nothing is forwarded, and the same assertion is admitted if presented again before its deadline once the journal recovers
+
+#### Scenario: Abandoned journal write
+
+- **WHEN** the admission's journal write is still queued behind a slow write when its start deadline passes, or is still running at its commit deadline
+- **THEN** ExOS answers `503 journal_unavailable`, and neither the `routed_request` entry nor the replay claim is committed later
+
+#### Scenario: Repeated refusals of one assertion are journaled once
+
+- **WHEN** a captured assertion is presented again many times after it expired, or after it was admitted
+- **THEN** every attempt is refused, and the journal holds one `assertion_expired` or one `assertion_replayed` refusal for that assertion
 
 #### Scenario: Unauthenticated noise
 
