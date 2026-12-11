@@ -8,7 +8,7 @@ Lets programs inside enabled instances use the owner's model providers without h
 
 ### Requirement: Sealed provider keys
 
-Core SHALL publish the agent gateway's X25519 public key at `GET /models/recipient`. `PUT /models/providers/{id}` SHALL accept a provider key only sealed to that key, with the base URL, API kind, enabled models and prices. Core SHALL store and forward the ciphertext without the means to decrypt it. The gateway SHALL store the decrypted key encrypted with its systemd credential. No route, log, event or journal entry SHALL contain a key; the journal SHALL record its fingerprint.
+Core SHALL publish the agent gateway's X-Wing (ML-KEM-768 + X25519) public key at `GET /models/recipient`. `PUT /models/providers/{id}` SHALL accept a provider key only sealed to that key in the `exos-seal/1` envelope, bound to the provider ID, with the base URL, API kind, enabled models and prices. Core SHALL store and forward the ciphertext without the means to decrypt it. The gateway SHALL store the decrypted key encrypted with its systemd credential. No route, log, event or journal entry SHALL contain a key; the journal SHALL record its fingerprint.
 
 #### Scenario: Key provisioned
 
@@ -18,7 +18,7 @@ Core SHALL publish the agent gateway's X25519 public key at `GET /models/recipie
 
 #### Scenario: Unsealed key refused
 
-- **WHEN** a provider key is sent in plaintext or sealed to another key
+- **WHEN** a provider key is sent in plaintext, sealed to another key, sealed for another provider ID, or sealed with a classical-only scheme
 - **THEN** core refuses it with `invalid_sealed_key` and stores nothing.
 
 #### Scenario: Provider removed

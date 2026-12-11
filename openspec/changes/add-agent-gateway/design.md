@@ -65,7 +65,13 @@ Each assertion carries the instance principal and the gateway's allowance. Core 
 ### 5. Model relay: pass-through with sealed keys
 
 - **Pass-through.** Each provider is reached in its own API: Anthropic Messages, OpenAI Responses and Chat Completions, OpenRouter, or an OpenAI-compatible endpoint. The relay never rewrites one API into another. Provisioning offers only program and model pairs that speak the provider's API.
-- **Sealed keys.** Core publishes the gateway's X25519 public key at `GET /models/recipient`. Macus seals each provider key to it and sends `PUT /models/providers/{id}` with the ciphertext, base URL, enabled models and prices. Core stores and forwards the ciphertext but cannot read it. The gateway decrypts, then stores the key in its state directory encrypted with a systemd credential. The journal records a key fingerprint, never the key.
+- **Sealed keys.** Core publishes the gateway's X-Wing public key at `GET /models/recipient`, as `{"alg": "X-Wing", "key": <base64url>}`. X-Wing is a hybrid KEM that combines ML-KEM-768 with X25519 (`adopt-post-quantum-crypto`). Macus seals each provider key to it in the `exos-seal/1` envelope and sends `PUT /models/providers/{id}` with the ciphertext, base URL, enabled models and prices.
+- **The `exos-seal/1` envelope.**
+  - The sealer encapsulates to the recipient key with X-Wing.
+  - It derives a 32-byte key with HKDF-SHA-256 from the shared secret. The info is `exos-seal/1`, a zero byte and the context, which is the provider ID.
+  - It encrypts with AES-256-GCM under a random 12-byte nonce, with the context as associated data.
+  - The envelope is `exos-seal/1.<encapsulation>.<nonce>.<ciphertext and tag>`, each part base64url.
+  - Binding the provider ID means a sealed key cannot be moved to another provider. The gateway refuses any other version prefix or algorithm, so there is no classical fallback. Core stores and forwards the ciphertext but cannot read it. The gateway decrypts, then stores the key in its state directory encrypted with a systemd credential. The journal records a key fingerprint, never the key.
 - **Admission and usage.** Before forwarding, the gateway calls `POST /models/admissions` with the principal, provider, model and the request's output token limit. Core checks the principal's model grant and budget and returns a reservation or `budget_exhausted`, `model_not_granted` or `provider_unavailable`. After the response, or after the stream's final usage event, the gateway reports `POST /models/usage` with tokens and cost. A budget may be exceeded by at most the request in flight.
 - **Privacy.** Prompts, replies and tool payloads are never stored, logged or journaled. The journal gets model, token counts, cost, duration and outcome.
 - **What the program sees.** A base URL such as `http://127.0.0.1:7300/llm/anthropic`, a model name and a fixed placeholder token. The relay replaces the placeholder with the real key.
