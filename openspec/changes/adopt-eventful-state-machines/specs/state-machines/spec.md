@@ -8,7 +8,7 @@ How ExOS records change state, who changed them and how the journal records it.
 
 ### Requirement: Governed lifecycles
 
-Every ExOS record with a lifecycle SHALL have a `current_state` governed by an eventful transitions module with an optimistic `lock_version` and SHALL change state only through `Eventful.Transit.perform/4`. A transition outside the record's graph SHALL be refused, and a concurrent transition from a state that has since changed SHALL fail without writing an event.
+Every ExOS record with a lifecycle SHALL have a `current_state` governed by an eventful transitions module with an optimistic `lock_version` and SHALL change state only through eventful: `Eventful.Transit.perform/4`, or the journal writer's Multi built with the event module's `multi/3`. A transition outside the record's graph SHALL be refused, and a concurrent transition from a state that has since changed SHALL fail without writing an event.
 
 #### Scenario: Unknown is final
 

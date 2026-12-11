@@ -25,6 +25,6 @@ None in main specs.
 
 ## Impact
 
-- **Dependency:** `eventful ~> 3.3` in ExOS core.
+- **Dependency:** `eventful ~> 3.4` in ExOS core.
 - **Changes in this PR:** `add-agent-gateway`, `add-agent-delegation`, `add-batch-execution` and `add-policy-drafts` use these graphs for their records.
-- **Upstream requests:** zacksiri/eventful#12, #15, #16, #17.
+- **Upstream requests:** zacksiri/eventful#12, #15, #16 and #17, all resolved in eventful 3.4.0.
