@@ -43,7 +43,7 @@ upmaru/exos#5 defines owner grants in `baseline` mode: an allowlist of principal
 
 ### 3. Draft lifecycle
 
-- States: `proposed`, `refused`, `applied`, `rejected`, `withdrawn`, `stale`, `expired`.
+- States: `proposed`, `refused`, `applied`, `rejected`, `withdrawn`, `stale`, `expired`. The state is governed by eventful (`adopt-eventful-state-machines`), and each decision is journaled with its transition.
 - One open draft per proposing principal. Proposing again replaces it and increments the draft's own revision, so the console shows one evolving draft per agent.
 - A draft expires 7 days after its last revision. Applying any owner-grant revision marks every other open draft with an older base as `stale`; the agent can read the new revision and propose again.
 
