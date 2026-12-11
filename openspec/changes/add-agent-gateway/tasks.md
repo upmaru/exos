@@ -28,5 +28,5 @@ First release (`add-agent-delegation`, design decision 7): 1.1, 1.2, 2.1 to 2.4,
 ## 4. Provisioning
 
 - [ ] 4.1 Build the three agent images with Nix from official releases, with Claude Code installed at provisioning by Anthropic's installer. Verification: image inspection finds no secret, no Claude Code and the configured URLs.
-- [ ] 4.2 Add `agents.provision`, `agents.access.enable`/`disable` and `agents.revoke` as governed operations with the baseline policy. Verification: tests for every baseline refusal, `incompatible_model`, a failed step, and `requested_by`.
+- [ ] 4.2 Add `agents.provision`, `agents.access.enable`/`disable` and `agents.revoke` as governed operations with the baseline policy. Verification: tests for every baseline refusal, `incompatible_model`, a failed step, and `requested_by`. For pi, verify one grant-checked plan, create/adopt identity binding, mount before initial task dispatch, no start on mount failure, and recovery without duplicate task delivery.
 - [ ] 4.3 On isolated Macus appliance state, provision pi on a relayed model and Codex on a ChatGPT subscription, sign in slot 1 from the Terminal, run a task in each through MCP, revoke Codex, provision a second Codex agent and confirm it starts signed in. Verification: hardware acceptance record with journal entries, usage and no sign-in content.

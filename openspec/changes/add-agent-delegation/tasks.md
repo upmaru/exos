@@ -1,6 +1,6 @@
 # Tasks
 
-Start after `add-agent-gateway` and `add-batch-execution`. Portable checks are unit tests and NixOS VM tests. Hardware acceptance runs on isolated Macus appliance state and is recorded separately. For the first release (design decision 7), task 3.1 needs only the pi adapter; the Codex and Claude Code adapters follow.
+Direct orchestration depends on governed Incus create and access. Runner and model tasks depend on `add-agent-gateway`. Portable checks are unit tests and NixOS VM tests. Hardware acceptance runs on isolated Macus appliance state and is recorded separately. For the first release (design decision 7), task 3.1 needs only the pi adapter; the Codex and Claude Code adapters follow.
 
 ## 1. Qualification
 
@@ -20,4 +20,5 @@ Start after `add-agent-gateway` and `add-batch-execution`. Portable checks are u
 
 ## 4. Acceptance
 
-- [ ] 4.1 On isolated Macus appliance state with a model server registered as `local-<id>`: Claude on the Mac lists providers, creates a git worktree, then in one batch mounts it into a new instance, provisions pi on that server and starts a task; it steers once, reads the result and commits after reviewing the diff. Verification: hardware acceptance record with the batch, the plan approval, model usage and the journal.
+- [ ] 4.1 With explicit opt-in and isolated Macus state, disable the instance agent gateway and configure no model provider. From the Mac create or select a plain container, mount a shared worktree, run a governed build with a known failure, inspect its result, fix the source through governed file access and rerun successfully. Record the external principal, mount decision and both command outcomes; confirm the correction is visible on the Mac.
+- [ ] 4.2 With explicit opt-in and isolated Macus state, register a local model server. From the Mac submit one `agents.provision` request for pi with a writable worktree at `/work` and an initial task. Approve once, verify the provision and mount receipts precede task dispatch, steer using the returned task ID and review the diff. Record the approval, ordered receipts, usage and outcome.

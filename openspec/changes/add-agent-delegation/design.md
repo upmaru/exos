@@ -2,21 +2,10 @@
 
 ## Context
 
-```
-Claude Code on the Mac                                   appliance
-  1. git worktree add ../app-pi-1        (its own work, on the Mac)
-  2. models.providers.list                (picks local-spark · qwen4-35b-a3b)
-  3. execute steps:                       ── Macus /mcp ──▶ exOS core ── one plan, one approval
-       instance.mounts.add  src/app-pi-1 → pi-1:/work (writable)
-       agents.provision     pi on local-spark, instance pi-1
-       agents.tasks.start   "make the failing tests pass"
-  4. agents.tasks.get / send / interrupt  (polls, steers)
-  5. reviews the diff in ../app-pi-1 and commits
-                                                    pi-1 container
-                                                      exos-agent-runner ⇄ pi --mode rpc
-                                                      /work = /mnt/tama-shares/src/app-pi-1
-                                                      models via 127.0.0.1:7300/llm/local-spark
-```
+An outside agent creates a git worktree inside an owner share and chooses how to use it.
+
+- **Direct work.** Select or create a plain container, call `instance.mounts.add`, and run a governed build in the mounted directory. Read the result, edit the code and choose the next command from the Mac. Each operation uses the external principal's own grants. The instance needs no agent image, runner, model grant or local agent gateway.
+- **Delegate a task.** Select an authorized model and execute `agents.provision` with the instance, model, budget, optional mount and initial task. The approved plan provisions the agent, binds its instance UUID, attaches the mount, then delivers the task when the runner is ready. The outside agent can steer using the returned task ID and reviews the diff on the Mac. The provisioning contract owns ordering and recovery.
 
 ## Goals
 
@@ -73,7 +62,7 @@ Prompts, steering messages and events are task content. Core keeps them sealed, 
 
 ### 7. First release
 
-The first release is delegation to pi, the smallest path that delivers the main use case:
+The first release qualifies direct orchestration on a plain container and optional delegation to pi. The direct path requires governed create, exec and file access and share mounts.
 
 - **In:** `add-agent-gateway` tasks 1.1, 1.2, 2.1 to 2.4, 3.1 to 3.3, the pi image from 4.1 and pi provisioning from 4.2; all of `add-batch-execution`; this change except the Codex and Claude Code adapters in task 3.1.
 - **After:** sign-in slots (`add-agent-gateway` 1.3, 1.4 and 3.4), the Codex and Claude Code images and adapters, subscription-mode tasks and `add-agent-gateway` acceptance 4.3.
@@ -87,7 +76,7 @@ The first release is delegation to pi, the smallest path that delivers the main 
 
 ## Migration
 
-None. Hosts without the agent gateway or without shares refuse these operations.
+Mounts require a host share. Runner and model operations require the local agent gateway. Disabling it leaves governed external container operations available.
 
 ## Open Questions
 

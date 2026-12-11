@@ -23,7 +23,28 @@ ExOS SHALL build `exos-agent/pi`, `exos-agent/codex` and `exos-agent/claude-code
 
 ### Requirement: Provision as one plan
 
-`agents.provision` SHALL take `program` (`pi`, `codex` or `claude-code`), `instance` (new with project and name, or an existing container), `model` (relay with provider and model, or subscription with `chatgpt` or `claude` and an optional slot), `budget` and an optional `task`, and SHALL run as one plan: create or adopt the instance, borrow a slot for subscription mode, enable agent access, attach the model grant, and emit `agents.sign_in_required` if the slot is signed out. It SHALL refuse a program and model pair whose API kinds do not match with `incompatible_model`. The plan SHALL record `requested_by`.
+`agents.provision` SHALL take `program` (`pi`, `codex` or `claude-code`), `instance` (new with project and name, or an existing container), `model` (relay with provider and model, or subscription with `chatgpt` or `claude` and an optional slot), `budget` and an optional `task`. For pi on a relayed model it SHALL also accept an optional `mount` with the standalone mount's `source`, `path` and `readonly` fields. It SHALL run as one plan: create or adopt the instance, borrow a slot for subscription mode, enable agent access, attach the model grant, and emit `agents.sign_in_required` if the slot is signed out. It SHALL refuse a program and model pair whose API kinds do not match with `incompatible_model`. The plan SHALL record `requested_by`.
+
+#### Scenario: One approval for pi and its workspace
+
+- **WHEN** the caller requests pi with a mount and an initial task
+- **THEN** ExOS SHALL check all requested actions under the caller's grants before dispatch and bind the caller, target, create or adopt choice, program, model, budget, mount source, destination, access mode and initial task including working directory to one plan digest. Changing an approved input requires fresh approval.
+- **AND** ExOS SHALL provision pi, attach the approved mount to the bound instance UUID using the standalone mount rules, then start the task once the runner is ready. The execution SHALL expose the task ID to the caller.
+
+#### Scenario: Instance identity changes
+
+- **WHEN** a requested new name is taken before create, or an instance approved for adoption has been replaced
+- **THEN** ExOS SHALL refuse to use the conflicting instance and SHALL leave the mount and task unstarted.
+
+#### Scenario: Mount fails after creation
+
+- **WHEN** pi was provisioned and the mount fails
+- **THEN** ExOS SHALL report the created instance, the failed mount and the task as `not_run`.
+
+#### Scenario: Reply lost after task dispatch
+
+- **WHEN** the caller recovers the same execution after losing a reply
+- **THEN** ExOS SHALL return the recorded task ID if known, or report an uncertain dispatch as `unknown`, without starting a second task.
 
 #### Scenario: Codex on OpenAI
 
