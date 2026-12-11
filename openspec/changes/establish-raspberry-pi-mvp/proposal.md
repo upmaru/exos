@@ -8,7 +8,7 @@ An agent needs a small, discoverable interface to operate a Linux host without s
 
 - Boot a pinned NixOS configuration on a documented Pi and run a supervised Elixir/OTP release with an independent recovery path.
 - Package the hardware-independent runtime for Docker, LXC system containers and a generic Linux VM. Verify service startup in each environment.
-- Define the shared capability registry, execution policy and audit contract. Expose authorized capabilities to gateways through a catalog search and execution API. Gateways such as Opsmaru or Macus authenticate agents and serve them the two Dex tools over MCP. ExOS serves no MCP itself.
+- Define the shared capability registry, execution policy and audit contract. Expose authorized capabilities to gateways through a catalog search and execution API. Gateways such as Opsmaru or Macus authenticate agents and serve them the two Dex tools over MCP. ExOS core serves no MCP itself. A later change (`add-agent-gateway`) adds a local agent gateway that serves MCP only to the host's own instances.
 - Deliver workspace files, host inspection, constrained process execution and basic Nix package generations in an agent profile.
 - Qualify an external coding agent installing Git and cloning an approved repository, then verify reboot and recovery on the same host.
 

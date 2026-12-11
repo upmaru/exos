@@ -2,13 +2,13 @@
 
 ## Purpose
 
-Lets a gateway such as Macus or Opsmaru, which authenticates agents and serves them MCP, discover the operations ExOS offers and run them on an agent's behalf. ExOS serves no MCP itself.
+Lets a gateway such as Macus or Opsmaru, which authenticates agents and serves them MCP, discover the operations ExOS offers and run them on an agent's behalf. ExOS core serves no MCP itself. The only MCP the host serves is the local agent gateway's, to the host's own instances.
 
 ## ADDED Requirements
 
 ### Requirement: Gateway-only access
 
-ExOS SHALL accept requests only from configured gateways over an authenticated private transport. Each request SHALL carry a gateway-signed assertion that binds the principal, scopes, target, method, resource, request digest, deadline and a unique assertion ID. ExOS SHALL NOT serve MCP or authenticate agents directly. Operator recovery SHALL stay available through its own route.
+ExOS core SHALL accept requests only from configured gateways over an authenticated private transport. A configured gateway is Macus, Opsmaru, or the local agent gateway `exos-agent-gateway`, which serves only the host's own instances through per-instance channels and SHALL be unreachable from outside the host. Each request SHALL carry a gateway-signed assertion that binds the principal, scopes, target, method, resource, request digest, deadline and a unique assertion ID. ExOS core SHALL NOT serve MCP or authenticate agents directly. Nothing outside the host SHALL reach ExOS except through Macus or Opsmaru. Operator recovery SHALL stay available through its own route.
 
 #### Scenario: Request through a configured gateway
 
@@ -22,8 +22,14 @@ ExOS SHALL accept requests only from configured gateways over an authenticated p
 
 #### Scenario: Agent connects directly
 
-- **WHEN** an MCP client connects to the ExOS host directly
+- **WHEN** an MCP client connects to the ExOS host from outside it, or to ExOS core directly
 - **THEN** it finds no MCP endpoint and cannot discover or run operations
+
+#### Scenario: Agent inside an enabled instance
+
+- **WHEN** an MCP client inside an instance with agent access enabled connects to its loopback agent endpoint
+- **THEN** it reaches only the local agent gateway
+- **AND** the agent gateway signs each request to core as `instance:<project>/<name>`, and core evaluates it under that principal's policy
 
 ### Requirement: Catalog and permission-filtered search
 

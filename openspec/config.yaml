@@ -3,7 +3,9 @@ context: |
   ExOS is an open-source governed execution host for both macOS applications
   and Linux workloads. Agents reach it only through a gateway, such as Macus or
   Opsmaru, that authenticates people and agents, serves MCP and issues policy.
-  ExOS enforces policy, executes and records. It serves no MCP itself.
+  ExOS enforces policy, executes and records. ExOS core serves no MCP. The only
+  MCP on the host is the local agent gateway's, served to the host's own
+  instances through per-instance channels and unreachable from outside the host.
   Bind execution to an authorized target.
   Keep the OTP core independent of board, bootloader and deployment topology.
   The Linux runtime targets bare metal, Docker, LXC system containers and VMs.

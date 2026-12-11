@@ -1,6 +1,6 @@
 # ExOS
 
-ExOS is a proposed open-source governed execution host for Mac apps and Linux workloads. Agents never connect to it directly. A gateway such as Macus or Opsmaru authenticates them, serves them MCP with two tools, `search` and `execute`, and forwards their calls to ExOS, which enforces policy, runs the operations in the selected environment and records them. The first milestone boots NixOS on a Raspberry Pi. The next qualifies a native Mac app and a Linux VM side by side on one Apple silicon Mac.
+ExOS is a proposed open-source governed execution host for Mac apps and Linux workloads. Agents never connect to its core directly. A gateway such as Macus or Opsmaru authenticates them, serves them MCP with two tools, `search` and `execute`, and forwards their calls to ExOS, which enforces policy, runs the operations in the selected environment and records them. Agents running inside the host's own instances use a local agent gateway that is unreachable from outside the host. The first milestone boots NixOS on a Raspberry Pi. The next qualifies a native Mac app and a Linux VM side by side on one Apple silicon Mac.
 
 The first implementation is a hardware-independent Elixir/OTP release. Run it locally with `mix test` or `mix run --no-halt`. For Linux, use the Docker image or the shared NixOS service module in a Pi image, LXC system container or QEMU VM. The bootstrap starts the supervision tree and logs the release version. The gateway API and the management capabilities are subsequent milestones.
 
