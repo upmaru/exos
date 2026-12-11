@@ -69,7 +69,8 @@ Each assertion carries the instance principal and the gateway's allowance. Core 
 - **Admission and usage.** Before forwarding, the gateway calls `POST /models/admissions` with the principal, provider, model and the request's output token limit. Core checks the principal's model grant and budget and returns a reservation or `budget_exhausted`, `model_not_granted` or `provider_unavailable`. After the response, or after the stream's final usage event, the gateway reports `POST /models/usage` with tokens and cost. A budget may be exceeded by at most the request in flight.
 - **Privacy.** Prompts, replies and tool payloads are never stored, logged or journaled. The journal gets model, token counts, cost, duration and outcome.
 - **What the program sees.** A base URL such as `http://127.0.0.1:7300/llm/anthropic`, a model name and a fixed placeholder token. The relay replaces the placeholder with the real key.
-- **Mac-hosted models.** For providers registered as `local-<id>`, the gateway forwards over guest-to-host vsock port 8447 to Macus, which forwards only to the owner-configured loopback endpoint. This is Macus-only.
+- **Owner-run model servers.** For providers registered as `local-<id>` (Ollama or LM Studio on the Mac, or vLLM, llama.cpp or SGLang on a Mac Studio or DGX Spark on the owner's network), the gateway forwards over guest-to-host vsock port 8447 to Macus, which forwards only to that provider's owner-registered URL: a loopback address or an address on the Mac's local network. Instances never get a route to the owner's network, and nothing an agent sends can add or change a URL. This is Macus-only.
+- **Concurrency per server.** Each provider has `max_concurrency` (default 2 for `local-` providers, unlimited for cloud APIs). The gateway queues requests beyond it in arrival order, up to the request's deadline, and reports `provider_busy` when the deadline passes. Macus applies the same limit as a backstop.
 
 ### 6. Subscription sign-in slots
 
@@ -104,7 +105,7 @@ So:
 ## Risks
 
 - **Keys on the appliance.** Provider keys now rest in the appliance. Mitigation: sealed in transit through core, encrypted at rest with a systemd credential, readable only by the gateway's user; revocation in Macus deletes them.
-- **Container vsock access.** If a container could open guest vsock to the Mac, it might reach Macus's local-model bridge directly. Mitigation: Macus forwards only to owner-configured loopback endpoints; containers are denied `AF_VSOCK` by seccomp; qualify in task 1.2.
+- **Container vsock access.** If a container could open guest vsock to the Mac, it might reach Macus's local-model bridge directly. Mitigation: Macus forwards only to owner-registered URLs; containers are denied `AF_VSOCK` by seccomp; qualify in task 1.2.
 - **Shared identity.** Several agents in one instance share its principal. Per-process identity would mean trusting the container.
 - **The agent can read its slot.** The program in the holder needs its credential, so an agent in that container can read it. Mitigation: slots are lent only to the owner's own agents, one at a time; API-key agents hold no credential at all.
 - **Terms change.** Providers may change what subscriptions allow. Mitigation: subscription mode is optional per program and API-key mode needs no change; the rules above cite the pages they rest on.

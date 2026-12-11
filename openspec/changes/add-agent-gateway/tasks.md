@@ -20,7 +20,7 @@ Start after upmaru/exos#10, #11, #12, #5 and #9 supply gateway-only core, provid
 
 - [ ] 3.1 Add the `models` context to core: recipient key, sealed providers, grants, admissions and usage. Verification: tests for unsealed keys, missing grants, exhausted budgets and that core's database holds only ciphertext.
 - [ ] 3.2 Add the relay to the agent gateway with streaming pass-through for Anthropic, OpenAI and OpenAI-compatible APIs. Verification: fixture upstreams for streamed and non-streamed replies, placeholder replacement, and that no prompt text appears in logs or journal.
-- [ ] 3.3 Forward `local-` providers over vsock 8447. Verification: VM test with a stub host listener; refusal on a host without Macus.
+- [ ] 3.3 Forward `local-` providers over vsock 8447 with `max_concurrency` queuing. Verification: VM test with a stub host listener, a queued and a `provider_busy` request, and a refusal on a host without Macus.
 - [ ] 3.4 Add sign-in slots: `agents.slots.create`/`delete`, borrowing and release, sensitive sign-in sessions, status checks, `agents.sign_in_required` and `agent_account_linked`. Verification: tests for `no_free_slot`, another person's slot, release on revoke and delete, a copy and restore without the slot, and a journal with no sign-in session content.
 
 ## 4. Provisioning

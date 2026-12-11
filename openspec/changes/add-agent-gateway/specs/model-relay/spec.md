@@ -66,14 +66,20 @@ The journal SHALL record, for each relayed request, the principal, provider, mod
 - **THEN** they show models, tokens and cost
 - **AND** no prompt or reply text.
 
-### Requirement: Mac-hosted models
+### Requirement: Owner-run model servers
 
-For a provider registered as `local-<id>`, the gateway SHALL forward relay requests over guest-to-host vsock port 8447 to Macus, which forwards only to that provider's owner-configured loopback endpoint. Hosts without Macus SHALL refuse `local-` providers with `provider_unavailable`.
+For a provider registered as `local-<id>`, the gateway SHALL forward relay requests over guest-to-host vsock port 8447 to Macus, which forwards only to that provider's owner-registered URL, a loopback address or an address on the Mac's local network. The gateway SHALL hold at most the provider's `max_concurrency` requests in flight, queue the rest in arrival order until their deadline, and then refuse with `provider_busy`. Hosts without Macus SHALL refuse `local-` providers with `provider_unavailable`.
 
 #### Scenario: Ollama on the Mac
 
 - **WHEN** pi in an enabled instance uses provider `local-ollama`
 - **THEN** its requests reach the owner's Ollama endpoint on the Mac through Macus.
+
+#### Scenario: Model server on the network
+
+- **WHEN** pi uses provider `local-spark`, registered as `http://spark.local:8000/v1` with `max_concurrency` 2, and three requests arrive together
+- **THEN** two reach the server and the third waits, then proceeds when one finishes
+- **AND** the instance has no route to `spark.local` itself.
 
 ### Requirement: Subscription sign-in slots
 
