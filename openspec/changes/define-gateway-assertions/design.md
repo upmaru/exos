@@ -205,6 +205,20 @@ Errors are `application/json`:
 
 A Phoenix Channel join carries an `assertion` in its payload in the same envelope, with method `JOIN`, the endpoint's host, and path `/<topic>`, followed by `?after=<cursor>` when resuming. `headers_sha256` is the empty digest and `body` is `{"length": 0, "sha256": <empty digest>}`. The socket upgrade itself is admitted like any request. ExOS refuses a join whose assertion fails any check above and closes the channel at the assertion's deadline unless the gateway sends a fresh one.
 
+### 10. Primary keys
+
+Owner decision, 2026-12-11. Every exOS table has a UUIDv7 `id` primary key, stored as TEXT. Schemas `use ExOS.Schema`, which sets `@primary_key {:id, ExOS.UUIDv7, autogenerate: true}` and `@foreign_key_type ExOS.UUIDv7`. Table names are Ecto's snake_case plurals and foreign keys are `<assoc>_id`. Natural identifiers (certificate fingerprints, provider IDs, key IDs, policy revision numbers, checkpoint sequences) are unique indexes, not primary keys.
+
+- **Not enumerable.** IDs appear in API paths (`/executions/{id}`) and channel topics (`executions:{id}`). Sequential integers there would let a caller guess other IDs and read the host's volume from them. 74 random bits per millisecond prevent both.
+- **Generated before insert.** A controller can name the row, its journal metadata and its channel topic before the transaction commits, without a round trip for the ID.
+- **Append-mostly indexes.** The 48-bit millisecond prefix makes new keys sort after older ones, so SQLite's B-tree inserts land at the right edge instead of at random pages. A random v4 UUID would not.
+- **`ExOS.UUIDv7`, not `:binary_id`.** Ecto passes `:binary_id` primary keys to the adapter to generate, and ecto_sqlite3 generates version 4 UUIDs. The exOS type reports `:string` (TEXT) to Ecto and generates v7 itself from `:crypto.strong_rand_bytes/1`. It adds no dependency. Casting accepts only version 7 UUIDs with the RFC variant and normalizes them to the canonical lowercase hyphenated form, so a malformed path ID is refused before it reaches a query.
+
+There are two exceptions:
+
+- **`journal_entries`** keeps the integer `sequence`. The single writer assigns it gap-free, the hash chain links entries by it, and journal reads and channel joins resume with an `after=` cursor over it.
+- **`assertion_uses`** keeps its composite key `(gateway, assertion_id)`. The key is what makes a replay fail, and rows are pruned once they expire.
+
 ## Risks
 
 - **Caddy `forward_auth` details.** Admission depends on Caddy passing the original headers and the three `X-Forwarded-*` values. `add-routed-workload-providers` task 1.1 qualifies this. A gap means the router config must copy the values explicitly.
