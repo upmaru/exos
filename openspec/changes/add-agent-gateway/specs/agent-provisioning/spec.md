@@ -1,0 +1,66 @@
+# agent provisioning
+
+## Purpose
+
+Lets the owner, or an agent with the owner's approval, start a coding agent inside an instance with a chosen program and model, and keeps instance agents under a narrow baseline policy.
+
+## ADDED Requirements
+
+### Requirement: Agent images
+
+ExOS SHALL build `exos-agent/pi`, `exos-agent/codex` and `exos-agent/claude-code` images with Nix. Provisioning SHALL write only non-secret configuration into them: the MCP URL `http://127.0.0.1:7300/mcp`, the model base URL, the model name and a placeholder credential.
+
+#### Scenario: No secret in the image
+
+- **WHEN** an agent image or a provisioned agent's root filesystem is inspected
+- **THEN** it contains no provider key, gateway key or subscription token.
+
+### Requirement: Provision as one plan
+
+`agents.provision` SHALL take `program` (`pi`, `codex` or `claude-code`), `instance` (new with project and name, or an existing container), `model` (relay with provider and model, or subscription with `chatgpt` or `claude`), `budget` and an optional `task`, and SHALL run as one plan: create or adopt the instance, create the auth volume for subscription mode, enable agent access, attach the model grant, and start sign-in for subscription mode. It SHALL refuse a program and model pair whose API kinds do not match with `incompatible_model`. The plan SHALL record `requested_by`.
+
+#### Scenario: Codex on OpenAI
+
+- **WHEN** an external agent requests Codex on an OpenAI model in a new instance and the owner approves
+- **THEN** the instance runs Codex configured for the relay and MCP URLs
+- **AND** the journal records the requesting principal as `requested_by`.
+
+#### Scenario: Incompatible pair
+
+- **WHEN** Claude Code is requested with an OpenAI-only model
+- **THEN** the plan is refused with `incompatible_model` before any step runs.
+
+#### Scenario: Step fails
+
+- **WHEN** enabling access fails after the instance was created
+- **THEN** the plan reports the created instance and the failed step
+- **AND** nothing is rolled back silently or retried.
+
+### Requirement: Access and revocation operations
+
+ExOS SHALL provide `agents.access.enable`, `agents.access.disable`, `agents.sign_in.start` and `agents.revoke`. `agents.revoke` SHALL disable agent access, remove the model grant and delete the auth volume.
+
+#### Scenario: Revoke everything
+
+- **WHEN** the owner revokes `instance:default/codex-1`
+- **THEN** its MCP and relay requests fail
+- **AND** its auth volume no longer exists.
+
+### Requirement: Instance agent baseline
+
+Only the owner SHALL grant anything to an `instance:` principal. By default an instance agent SHALL NOT hold `agents.provision`, SHALL NOT grant approvals or change policy, MAY read its own instance without approval, and SHALL need the owner's approval to stop, delete or restore its own instance. Operations on other instances SHALL follow the baseline for external agents.
+
+#### Scenario: Agent tries to spawn an agent
+
+- **WHEN** an instance agent without an owner grant calls `agents.provision`
+- **THEN** it is refused as not permitted and the refusal is journaled.
+
+#### Scenario: Agent stops its own instance
+
+- **WHEN** an instance agent requests to stop its own instance
+- **THEN** the request waits for the owner's approval.
+
+#### Scenario: Agent grants an approval
+
+- **WHEN** an instance agent tries to approve a pending plan
+- **THEN** the approval is refused and the plan stays pending.
