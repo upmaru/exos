@@ -66,10 +66,16 @@ defmodule ExOS.UUIDv7 do
   defp parse(value) do
     canonical = String.downcase(value)
 
-    with true <- canonical =~ ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/,
-         <<_::48, @version::4, _::12, @variant::2, _::62>> <- decode!(canonical) do
-      {:ok, canonical}
-    else
+    case canonical |> String.split("-") |> Enum.map(&byte_size/1) do
+      [8, 4, 4, 4, 12] -> version_7(canonical)
+      _ -> :error
+    end
+  end
+
+  # Base.decode16/2 refuses anything that is not lowercase hex.
+  defp version_7(canonical) do
+    case Base.decode16(String.replace(canonical, "-", ""), case: :lower) do
+      {:ok, <<_::48, @version::4, _::12, @variant::2, _::62>>} -> {:ok, canonical}
       _ -> :error
     end
   end
