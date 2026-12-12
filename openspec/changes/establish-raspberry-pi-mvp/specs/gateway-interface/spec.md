@@ -8,7 +8,7 @@ Lets a gateway such as Macus or Opsmaru, which authenticates agents and serves t
 
 ### Requirement: Gateway-only access
 
-ExOS core SHALL accept requests only from configured gateways over an authenticated private transport. A configured gateway is Macus, Opsmaru, or the local agent gateway `exos-agent-gateway`, which serves only the host's own instances through per-instance channels and SHALL be unreachable from outside the host. Each request SHALL carry a gateway-signed assertion that binds the principal, scopes, target, method, resource, request digest, deadline and a unique assertion ID. ExOS core SHALL NOT serve MCP or authenticate agents directly. Nothing outside the host SHALL reach ExOS except through Macus or Opsmaru. Operator recovery SHALL stay available through its own route.
+ExOS core SHALL accept requests only from configured gateways over an authenticated private transport. A configured gateway is Macus, Opsmaru, or the local agent gateway `exos-agent-gateway`, which serves only the host's own instances through per-instance channels and SHALL be unreachable from outside the host. Each request SHALL meet the [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) contract. ExOS core SHALL NOT serve MCP or authenticate agents directly. Nothing outside the host SHALL reach ExOS except through Macus or Opsmaru. Operator recovery SHALL stay available through its own route.
 
 #### Scenario: Request through a configured gateway
 
@@ -61,7 +61,7 @@ ExOS SHALL keep its operation catalog in a Dex index built from verified operati
 
 ### Requirement: Streams over Phoenix Channels
 
-ExOS SHALL deliver live events to gateways over Phoenix Channels. A channel join SHALL carry a gateway-signed assertion that binds the principal, topic and resume cursor. ExOS SHALL check visibility for every event and SHALL close the channel when the assertion expires or the principal's grants no longer allow the topic.
+ExOS SHALL deliver live events to gateways over Phoenix Channels. Channel joins and renewals SHALL follow `gateway-assertions`. ExOS SHALL check visibility for every event and SHALL close the channel when the assertion expires or the principal's grants no longer allow the topic.
 
 #### Scenario: Grant revoked during a stream
 
