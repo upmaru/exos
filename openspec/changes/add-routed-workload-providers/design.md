@@ -80,8 +80,7 @@ The router is Caddy because it already handles HTTP/1.1, HTTP/2, WebSocket and h
 
 Before forwarding a request, the router sends its method, host, URI and headers to `GET /admission` on ExOS core.
 
-- **The assertion** is a gateway-signed token in `exos-assertion` that binds: gateway ID, principal, scopes, target, method, host, path and query, a digest of the security-relevant headers, the declared body length or `streamed`, a deadline and a unique ID.
-- **Core checks** the signature against the gateway keys provisioned in the appliance seed, freshness, the unique ID against a replay window, and that every bound field matches the request. It checks the principal's scope for the host: `incus.native` for `exos-incus-gateway`, `docker.engine` for `exos-containers-gateway`. Agent principals hold neither.
+- **Admission** follows [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) for request verification, replay protection, scope checks and typed refusals. Agent principals hold neither native Incus nor Docker authority.
 - **Core records** a `routed_request` journal entry before answering 2xx. If the journal cannot append, core refuses (fail closed, as `add-execution-journal` requires).
 - **On success** core returns the verified principal and journal sequence in response headers, which the router copies onto the forwarded request. The provider trusts those headers only on its private socket, which only the router and core can open.
 - **On failure** the router returns the core's typed error and the provider never sees the request.
@@ -89,7 +88,7 @@ Before forwarding a request, the router sends its method, host, URI and headers 
 
 ### 5. Streamed bodies and the integrity trailer
 
-- The gateway streams request bodies without buffering, hashes them in flight and sends `exos-body-sha256` and `exos-body-length` as a signed HTTP trailer.
+- The gateway streams request bodies without buffering, hashes them in flight and sends the signed trailers defined by `gateway-assertions`.
 - The router forwards chunked bodies and trailers unchanged and flushes immediately (`flush_interval -1`).
 - Providers stage uploads (build contexts, image tarballs, `file push`, image imports) in their state directory, hash them as they arrive and commit only after the trailer matches the received bytes. A mismatch, a truncated body or a missing trailer discards the staged bytes and the request fails with no effect.
 - Responses stream back without buffering. Docker progress streams and Incus operation output pass through as they are produced.

@@ -52,7 +52,7 @@ The router SHALL listen on `/run/exos-router/router.sock` and route by the reque
 
 ### Requirement: Admission before forwarding
 
-The router SHALL forward no request until ExOS core's `GET /admission` accepts it. Core SHALL verify the gateway's signed assertion: its signature against provisioned gateway keys, its freshness, its unique ID against a replay window, and that the bound method, host, path and query, header digest and declared length match the request. Core SHALL check the principal's scope for the host, `incus.native` for native Incus and `docker.engine` for Docker, and SHALL append a `routed_request` journal entry before accepting. Core SHALL refuse if the journal cannot append.
+The router SHALL forward no request until ExOS core's `GET /admission` accepts it under [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). Core SHALL enforce the host scope and append a `routed_request` journal entry before accepting. Core SHALL refuse if the journal cannot append.
 
 #### Scenario: Valid owner request
 
@@ -87,7 +87,7 @@ The router SHALL forward no request until ExOS core's `GET /admission` accepts i
 
 ### Requirement: Streamed bodies and integrity
 
-The router SHALL forward chunked request bodies and trailers without buffering and SHALL flush responses immediately. A provider SHALL stage an uploaded body, hash it as it arrives and commit it only when the signed `exos-body-sha256` and `exos-body-length` trailer matches the received bytes. A mismatch, a truncated body or a missing trailer SHALL discard the staged bytes with no effect.
+The router SHALL forward chunked request bodies and trailers without buffering and SHALL flush responses immediately. A provider SHALL stage an uploaded body, hash it as it arrives and commit it only after verifying the signed trailers against the received bytes and original assertion under `gateway-assertions`. A mismatch, a truncated body or a missing trailer SHALL discard the staged bytes with no effect.
 
 #### Scenario: Large build context
 
