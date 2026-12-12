@@ -6,7 +6,7 @@ An operator wants to open a Mac application or run a Linux workload through the 
 
 ## What Changes
 
-- Discover authorized execution environments and select a specific target using the existing MCP search and execute tools.
+- Discover authorized execution environments and select a specific target using the existing catalog search and execution API that gateways serve as MCP search and execute.
 - Qualify two targets on one Apple silicon Mac: an interactive macOS session and an ARM64 Linux VM. Also support native Linux execution on the reference Pi.
 - Launch an installed, approved Mac application bundle and observe it running. Execute an approved Linux program with structured arguments and capture its result inside the selected Linux environment.
 - Qualify remote use of the same Mac endpoint from a Pi. Hosted macOS guests on supported Apple hardware are a further isolation option.
