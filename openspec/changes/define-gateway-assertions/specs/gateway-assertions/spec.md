@@ -51,7 +51,14 @@ The payload SHALL contain `gateway`, `key_id`, `id`, `audience`, `issued_at`, `d
 
 ### Requirement: ML-DSA-65 signatures with provisioned gateway keys
 
+Each `public_key` in the appliance seed SHALL be the canonical unpadded base64url encoding of the raw 1,952-byte ML-DSA-65 public key (FIPS 204). ExOS SHALL treat the seed as invalid if any key uses a different encoding or decodes to a different length.
+
 ExOS SHALL verify the ML-DSA-65 (FIPS 204, empty context) signature over the bytes `exos-assertion/1`, a zero byte and the received payload, using the public key that the appliance seed provisions for the assertion's `gateway` and `key_id`. A key SHALL be usable only when `issued_at` lies within its optional `not_before` and `not_after`. ExOS SHALL refuse an unknown gateway, an unknown key ID or a key outside its validity with `401 unknown_key`, and a signature that does not verify with `401 signature_invalid`. When the seed is missing, unreadable or invalid, ExOS SHALL still start and SHALL answer every admission with `503 keys_unavailable`.
+
+#### Scenario: Invalid public key during rotation
+
+- **WHEN** a seed contains a valid ML-DSA-65 key and another `public_key` that uses padding or decodes to a 32-byte Ed25519 key
+- **THEN** ExOS rejects the whole seed and answers admission with `503 keys_unavailable`
 
 #### Scenario: Classical signature
 

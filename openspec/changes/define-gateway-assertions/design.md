@@ -89,6 +89,8 @@ Identifiers match `[A-Za-z0-9._:-]{1,128}`. Unknown fields are refused: a new fi
 
 ### 3. Keys from the appliance seed, rotated by key ID
 
+Each `public_key` encodes the raw 1,952-byte ML-DSA-65 public key from [FIPS 204, Table 2](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf#page=26) as 2,603 unpadded base64url characters. Macus and Opsmaru encode the public key directly, without a PEM or DER wrapper.
+
 The seed is a JSON file that the appliance provisioner writes outside the Nix store. On the VZ appliance Macus writes it; on an Opsmaru host the enrollment does. The NixOS module passes it to the service with systemd `LoadCredential=`, so the ExOS account reads it without access to the seed's directory.
 
 ```json
@@ -101,8 +103,8 @@ The seed is a JSON file that the appliance provisioner writes outside the Nix st
     {
       "id": "macus",
       "keys": [
-        { "key_id": "2026-12-a", "public_key": "<base64url of 32 bytes>", "not_after": 1798761600000 },
-        { "key_id": "2027-06-a", "public_key": "<base64url of 32 bytes>", "not_before": 1796083200000 }
+        { "key_id": "2026-12-a", "public_key": "<unpadded base64url of the old 1952-byte ML-DSA-65 public key>", "not_after": 1798761600000 },
+        { "key_id": "2027-06-a", "public_key": "<unpadded base64url of the new 1952-byte ML-DSA-65 public key>", "not_before": 1796083200000 }
       ]
     }
   ]
