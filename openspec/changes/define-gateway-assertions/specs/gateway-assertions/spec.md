@@ -8,7 +8,7 @@ Defines `exos-assertion/1`, the signed statement a gateway attaches to every req
 
 ### Requirement: Assertion envelope and canonical encoding
 
-A gateway SHALL send each assertion in one `exos-assertion` header of the form `v1.<payload>.<signature>`, where both parts are base64url without padding and the whole value is at most 8192 bytes. The payload SHALL be a JSON object in canonical form: keys sorted by byte order, no insignificant whitespace, only strings, unsigned integers up to 2^53−1, arrays of strings, `true` and nested objects, and only `"`, `\` and U+0000–U+001F escaped, the last as `\b`, `\t`, `\n`, `\f`, `\r` or lowercase `\u00xx`. ExOS SHALL refuse a value with another prefix, invalid base64url, more than 8192 bytes, invalid JSON, a payload that does not re-encode to identical bytes, a missing required field, an unknown field or a field outside its grammar, with `401 assertion_malformed`.
+A gateway SHALL send each assertion in one `exos-assertion` header of the form `v1.<payload>.<signature>`, where both parts are base64url without padding and the whole value is at most 20,480 bytes. The payload SHALL be a JSON object in canonical form: keys sorted by byte order, no insignificant whitespace, only strings, unsigned integers up to 2^53−1, arrays of strings, `true` and nested objects, and only `"`, `\` and U+0000–U+001F escaped, the last as `\b`, `\t`, `\n`, `\f`, `\r` or lowercase `\u00xx`. ExOS SHALL refuse a value with another prefix, invalid base64url, more than 20,480 bytes, invalid JSON, a payload that does not re-encode to identical bytes, a missing required field, an unknown field or a field outside its grammar, with `401 assertion_malformed`.
 
 #### Scenario: Well-formed assertion
 
@@ -49,9 +49,21 @@ The payload SHALL contain `gateway`, `key_id`, `id`, `audience`, `issued_at`, `d
 - **WHEN** an assertion declares an inline body of 8 MiB
 - **THEN** ExOS refuses it with `401 assertion_malformed`, because larger bodies must be streamed
 
-### Requirement: Ed25519 signatures with provisioned gateway keys
+### Requirement: ML-DSA-65 signatures with provisioned gateway keys
 
-ExOS SHALL verify the Ed25519 signature over the bytes `exos-assertion/1`, a zero byte and the received payload, using the public key that the appliance seed provisions for the assertion's `gateway` and `key_id`. A key SHALL be usable only when `issued_at` lies within its optional `not_before` and `not_after`. ExOS SHALL refuse an unknown gateway, an unknown key ID or a key outside its validity with `401 unknown_key`, and a signature that does not verify with `401 signature_invalid`. When the seed is missing, unreadable or invalid, ExOS SHALL still start and SHALL answer every admission with `503 keys_unavailable`.
+Each `public_key` in the appliance seed SHALL be the canonical unpadded base64url encoding of the raw 1,952-byte ML-DSA-65 public key (FIPS 204). ExOS SHALL treat the seed as invalid if any key uses a different encoding or decodes to a different length.
+
+ExOS SHALL verify the ML-DSA-65 (FIPS 204, empty context) signature over the bytes `exos-assertion/1`, a zero byte and the received payload, using the public key that the appliance seed provisions for the assertion's `gateway` and `key_id`. A key SHALL be usable only when `issued_at` lies within its optional `not_before` and `not_after`. ExOS SHALL refuse an unknown gateway, an unknown key ID or a key outside its validity with `401 unknown_key`, and a signature that does not verify with `401 signature_invalid`. When the seed is missing, unreadable or invalid, ExOS SHALL still start and SHALL answer every admission with `503 keys_unavailable`.
+
+#### Scenario: Invalid public key during rotation
+
+- **WHEN** a seed contains a valid ML-DSA-65 key and another `public_key` that uses padding or decodes to a 32-byte Ed25519 key
+- **THEN** ExOS rejects the whole seed and answers admission with `503 keys_unavailable`
+
+#### Scenario: Classical signature
+
+- **WHEN** an assertion names a provisioned gateway and key ID but carries a 64-byte Ed25519 signature
+- **THEN** ExOS refuses it with `401 signature_invalid` and journals nothing
 
 #### Scenario: Forged assertion
 

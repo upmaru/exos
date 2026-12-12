@@ -16,7 +16,7 @@ The owner decided on 2026-12-11 that the first ExOS target is the Macus Virtuali
 ## What Changes
 
 - Define one versioned assertion, `exos-assertion/1`, as the single source for the four proposals above. They reference it instead of listing fields.
-- Encode the payload as canonical JSON (an RFC 8785 subset with integers only), carried as `exos-assertion: v1.<payload>.<signature>` in base64url, and sign it with Ed25519 under a domain-separation prefix.
+- Encode the payload as canonical JSON (an RFC 8785 subset with integers only), carried as `exos-assertion: v1.<payload>.<signature>` in base64url, and sign it with ML-DSA-65 (FIPS 204) under a domain-separation prefix. ML-DSA is post-quantum, following the owner's rule that exOS uses post-quantum cryptography by default (upmaru/exos#13, `adopt-post-quantum-crypto`).
 - Bind the gateway ID, key ID, unique ID, audience, issue time, deadline, principal, scopes, target, method, host, path with query, a digest of a fixed list of security-relevant headers, the body (length and digest inline, or `streamed`), and optionally the TLS client-certificate fingerprint, API version and enrollment generation.
 - Provision gateway public keys from the appliance seed, keyed by gateway ID and key ID, and rotate by adding a new key ID with an overlapping validity window.
 - Fix freshness: a maximum lifetime of 300 seconds, 30 seconds of clock skew, and a replay window persisted in the ExOS database until each assertion's deadline plus the skew has passed. Refuse admission while the clock is behind the journal.
