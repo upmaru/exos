@@ -39,7 +39,7 @@ Start with disposable media on the reference board. Record the board, boot path,
 | Decision point | Alternatives and selection evidence |
 | --- | --- |
 | Reference hardware | Pi model, RAM, storage medium and serial versus local console affect image and recovery testing. Record one supported configuration after a cold boot and independent login |
-| Qualifying gateway | The physical Pi acceptance needs a gateway that serves MCP to an external agent: Opsmaru in enrolled mode, or a minimal reference gateway shipped separately from ExOS. ExOS is the same either way. Contract tests use a test gateway in the suite |
+| Qualifying gateway | Use Opsmaru in enrolled mode for the external agent on the physical Pi. The test gateway exists only in the contract suite. The local agent gateway remains restricted to instances on this host. |
 | Dex integration and index | Evaluate the available Dex API and packaging against the two-tool contract served by a gateway. In-memory search simplifies startup for a small catalog. SQLite FTS5 can improve ranking and indexing at the cost of a rebuildable on-disk index. Compare latency, memory and permission filtering on the Pi |
 | Gateway trust and approval transport | Operator-provisioned gateway keys keep bring-up small. A delegated authority enables revocation and multiple gateways. Use `gateway-assertions` for signing and rotation. Select the protected transport and an independent approval path for authorized actors. Agent authentication belongs to the gateway |
 | Durable state backend | ExOS uses the Phoenix default stack, so durable state is an Ecto repository on SQLite. Qualify restart, full-disk and corruption behaviour on the Pi |

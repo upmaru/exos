@@ -26,6 +26,7 @@ Groups identify prerequisites. Tasks within a group are ordered. Use portable fi
 - [ ] 4.1 Add the Phoenix endpoint for gateway requests and document gateway key provisioning, rotation, assertion verification and protected transport. A test gateway must be accepted, and an unknown gateway, an invalid, expired or replayed assertion and a direct MCP connection must be refused without host data.
 - [ ] 4.2 Implement `GET /catalog` and permission-filtered `POST /catalog/search` of contracts and usage docs. Compare candidate indexes with a representative catalog and record the choice. Test schema discovery, hidden exact matches and bounded results.
 - [ ] 4.3 Connect `POST /executions` to the shared dispatcher. Submit the same fixture read locally and through the test gateway and compare result fields and decisions. Test malformed arguments, hidden IDs, revocation after search and an incompatible API version.
+- [ ] 4.4 Implement Phoenix Channel joins, renewals and cursor replay through the test gateway under `gateway-assertions`. Check visibility for every event. Test topic and cursor substitutions, replayed renewals, expiry without renewal, revocation while subscribed and a successful renewal with continuous delivery.
 
 ## 5. Native system inspection (requires 2 and 3)
 
