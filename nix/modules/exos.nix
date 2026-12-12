@@ -4,7 +4,23 @@ let
   cfg = config.services.exos;
 in
 {
-  options.services.exos.enable = lib.mkEnableOption "the ExOS management runtime";
+  options.services.exos = {
+    enable = lib.mkEnableOption "the ExOS management runtime";
+
+    seedFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      example = "/var/lib/exos-seed/seed.json";
+      description = ''
+        The appliance seed: host ID, domain, targets and the gateway public keys that
+        sign exos-assertion/1 (see the gateway-assertions capability). The appliance
+        provisioner writes it outside the Nix store; systemd passes it to the service
+        with LoadCredential=, so the exos account needs no access to its directory.
+        The file must exist when the service starts. Without a seed, ExOS runs and
+        admission answers keys_unavailable.
+      '';
+    };
+  };
 
   config = lib.mkIf cfg.enable {
     users.groups.exos = {};
@@ -21,6 +37,9 @@ in
         RELEASE_COOKIE = "unused";
         RELEASE_TMP = "/run/exos";
         ERL_CRASH_DUMP = "/var/lib/exos/erl_crash.dump";
+        EXOS_STATE_DIRECTORY = "/var/lib/exos";
+        # The router and, on the Macus VZ appliance, the guest bridge reach ExOS here.
+        EXOS_HTTP_SOCKET = "/run/exos/http.sock";
       };
       serviceConfig = {
         ExecStart = "${pkgs.callPackage ../package.nix {}}/bin/exos start";
@@ -38,6 +57,7 @@ in
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateTmp = true;
+        LoadCredential = lib.optional (cfg.seedFile != null) "seed.json:${cfg.seedFile}";
       };
     };
   };

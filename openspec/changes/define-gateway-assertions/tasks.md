@@ -1,0 +1,36 @@
+# Tasks
+
+Prerequisites: the gateway-only interface of `establish-raspberry-pi-mvp` as rewritten by upmaru/exos#10 (Phoenix default stack, context-named routes). The first target is the Macus VZ appliance; the Raspberry Pi follows. Portable checks are ExUnit tests and NixOS VM tests. Hardware acceptance on a Macus VZ appliance is explicit, opt-in, uses isolated state and is recorded separately.
+
+## 1. Contract
+
+- [x] 1.1 Write `gateway-assertions` and reconcile the field lists of #10, #5, #11 and macus#86. Verification: `openspec validate --all --strict --no-interactive`.
+- [ ] 1.2 Replace the field lists in #10, #5, #11 and macus#86 with a reference to `gateway-assertions`. Verification: each proposal names this capability and none restates the encoding.
+- [ ] 1.3 Publish shared test vectors (seed, private test key, canonical payloads, assertions, header digests and trailer signatures, valid and refused) in this repository, and run them in ExOS's suite and in the Macus server's signer tests. Verification: both suites pass the same vectors.
+
+## 2. Phoenix core shell (requires 1.1)
+
+- [x] 2.1 Turn the bootstrap into a Phoenix API application on Bandit with Ecto on `ecto_sqlite3`, Jason and Phoenix.PubSub, no HTML, assets or MCP, listening on the Unix socket from runtime configuration (default `/run/exos/http.sock`) and migrating its repository at start. Verification: the application test and an endpoint test over a temporary Unix socket.
+- [x] 2.2 Package the release with its locked dependencies for Nix and Docker, and pass the seed through `services.exos.seedFile` and `LoadCredential=`. Verification: `nix build` of the package, the service VM test (socket and database modes, a typed refusal, a signed admission and a replay refused after the BEAM is killed and restarted), the VZ image test reaching the socket, and the Docker startup check.
+
+## 3. Journal foundation (requires 2.1)
+
+- [x] 3.1 Add the append-only `journal_entries` table with sequence, time, kind, target, principal, gateway, canonical metadata, content digest placeholder and the hash chain, with database triggers refusing updates and deletes. Verification: tests for chain linkage, refused update and delete, and canonical metadata.
+- [ ] 3.2 Sealed content, checkpoints, read routes and retention as `add-execution-journal` (#9) tasks 2.2, 3.1, 5.1 and 5.2 define. Verification: as stated there.
+
+## 4. Admission (requires 2.1 and 3.1)
+
+- [x] 4.1 Implement the canonical encoder, the envelope parser, the seed loader and the ML-DSA-65 verifier using `Teals.MLDSA65` from Teals 0.3.0. The seed provisions ML-DSA-65 public keys. Verification: unit tests for every `assertion_malformed`, `unknown_key` and `signature_invalid` scenario, rotation overlap and a missing seed. Verify an independent OpenSSL signature and refuse Ed25519.
+- [x] 4.2 Implement freshness, the persistent replay table, the clock high-water check, request binding, host and route scopes and `GET /admission` with its `routed_request` and `refusal` entries. Verification: endpoint tests for every refusal scenario in `gateway-assertions`, replay after a writer restart, concurrent duplicates, journal failure without consuming the assertion ID, an abandoned or overrunning write that never commits, and one refusal entry per assertion and code however often it is replayed.
+- [ ] 4.3 Enforce `generation` once `enrolled` mode exists (#5). Verification: a stale generation is refused.
+- [ ] 4.4 Accept assertion headers up to 20,480 bytes in the router, core's Bandit endpoint and the Cowboy provider SDK. Verification: a request with a maximum-size assertion is admitted, and one byte over is refused with `assertion_malformed`.
+
+## 5. Receivers and channels (requires 4.2)
+
+- [ ] 5.1 Verify inline body digests in ExOS context controllers, starting with `POST /executions`. Verification: a changed body is refused with `body_integrity` and creates nothing.
+- [ ] 5.2 Verify streamed trailers in the provider SDK (`add-routed-workload-providers` task 2.1). Verification: match, mismatch, truncation, missing trailer and a trailer signed for another assertion.
+- [x] 5.3 Verify channel join assertions and close channels at the deadline. Verification: a refused join for another topic and closure after the deadline without renewal.
+
+## 6. VZ appliance acceptance (requires 2.2, 4.2 and the Macus signer)
+
+- [ ] 6.1 With explicit opt-in and isolated state, boot the VZ appliance with a Macus-written seed, send one signed request per host through the router and check the journal. Verification: a hardware acceptance record with the admission sequences and a refused replay.

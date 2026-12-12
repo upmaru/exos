@@ -1,33 +1,52 @@
 # Linux bootstrap
 
-The core is a Mix application with a named OTP supervisor. It starts without a network listener, hardware probe or shell command. Deploy the same application in a foreground container or as a system service. Each environment determines its own devices, mounts and privileges. Raspberry Pi firmware belongs in the SD image profile.
+The core is a Phoenix application on Bandit with an Ecto repository on SQLite. It serves the private gateway API (REST and Phoenix Channels, no HTML or MCP) on a Unix socket only, and starts without a TCP listener, hardware probe or shell command. Deploy the same application in a foreground container or as a system service. Each environment determines its own devices, mounts and privileges. The first target is the Macus Virtualization.framework appliance; Raspberry Pi firmware belongs in the SD image profile.
+
+Runtime configuration comes from the environment:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `EXOS_HTTP_SOCKET` | `/run/exos/http.sock` | Unix socket of the gateway API, reached by the router and the VZ guest bridge |
+| `EXOS_STATE_DIRECTORY` | `/var/lib/exos` | Private state directory (mode 0700) holding the journal database `exos.db` |
+| `EXOS_DATABASE_PATH` | `$EXOS_STATE_DIRECTORY/exos.db` | Overrides the database path |
+| `EXOS_SEED_FILE` | `$CREDENTIALS_DIRECTORY/seed.json`, else `/etc/exos/seed.json` | Appliance seed with the host identity and gateway public keys |
+
+Without a seed, ExOS still starts and `GET /admission` answers `503 keys_unavailable`. The seed format and the assertion contract are defined in [`define-gateway-assertions`](../openspec/changes/define-gateway-assertions/design.md).
+
+## Forwarding to core
+
+After a successful `GET /admission`, preserve the original `exos-assertion`, host, path, query and covered headers. Replace any client-supplied `exos-journal-sequence` with the sequence from the admission response. Core verifies the signed request again and consumes the matching delivery once. A retry needs a fresh assertion.
+
+For a Phoenix WebSocket, admit `GET /socket/websocket?vsn=2.0.0` including its upgrade headers. Then send a fresh signed `JOIN` in the `assertion` field of each join payload. An optional nonnegative integer `after` adds `?after=<number>` to the signed topic path. For example, joining `activity:exos-vz-1` at cursor 17 binds `/activity:exos-vz-1?after=17`. Every join binds the socket's gateway, principal, target, generation and host. Send the `renew` event with a fresh assertion for the same path before the current deadline. A failed renewal leaves the original timer in place. Topics support admission and expiry only until the contexts implement authorized event delivery.
+
+For `POST /executions`, send one `Content-Length` and an inline body of at most 4 MiB. A framing or digest mismatch returns `403 body_integrity` before JSON decoding. The execution controller is still pending, so a verified request currently returns `404 unknown_route`.
 
 ## Local development
 
-Use Elixir 1.18 or later in the 1.x series and a compatible OTP. Run these from the checkout.
+Tools are pinned in `mise.toml`. Run `mise trust && mise install` once, then from the checkout:
 
 ```sh
-mix format --check-formatted
-mix test
-mix run --no-halt
+mise exec -- mix setup        # fetch dependencies and create the development database
+mise run check                # format, warnings, Credo, tests and strict OpenSpec validation
+mise exec -- mix run --no-halt
 ```
 
-The last command logs the ExOS release version and stays in the foreground. To assemble the distributable runtime, run `MIX_ENV=prod mix release`. Build a release on the OS and architecture where it will run. The Nix outputs below package a Linux release with its own Erlang runtime.
+The last command logs the ExOS release version and serves the API on `.integration/dev/http.sock`, for example `curl --unix-socket .integration/dev/http.sock http://localhost/admission`. To assemble the distributable runtime, run `MIX_ENV=prod mix release`. Build a release on the OS and architecture where it will run. The Nix outputs below package a Linux release with its own Erlang runtime.
 
 ## Docker
 
 ```sh
 docker build -t exos:bootstrap .
-docker run --rm --name exos --read-only --tmpfs /tmp --cap-drop ALL --network none exos:bootstrap
+docker run --rm --name exos --read-only --tmpfs /tmp --tmpfs /var/lib/exos:uid=10001,gid=10001,mode=0700 --cap-drop ALL --network none exos:bootstrap
 ```
 
-Expect `Starting ExOS 0.1.0-dev`. In another terminal, `docker exec exos id` shows the service user and `docker stop exos` requests a graceful shutdown. The bootstrap needs no host devices or Docker socket. A later stateful deployment can attach a writable volume at `/var/lib/exos` for UID 10001.
+Expect `Starting ExOS 0.1.0-dev`. In another terminal, `docker exec exos id` shows the service user and `docker stop exos` requests a graceful shutdown. ExOS needs no host devices or Docker socket. The journal lives in `/var/lib/exos`: use a volume owned by UID 10001 instead of the tmpfs to keep it. The API socket is `/tmp/exos/http.sock` inside the container.
 
 ## NixOS, LXC and virtual machines
 
 Use Nix with `nix-command` and `flakes` enabled. The flake exposes release, VM and LXC packages for `aarch64-linux` and `x86_64-linux`. From macOS, use a Linux builder for the desired architecture. The Pi SD image requires an ARM64 Linux builder or equivalent build support. Allow disk space for both unpacked closures and image assembly.
 
-- **Existing NixOS host.** Import `nixosModules.exos` from this flake, set `services.exos.enable = true;` in the host configuration and activate it through the host's usual deployment process. The service starts at multi-user boot, runs as `exos` and owns the private state directory `/var/lib/exos`.
+- **Existing NixOS host.** Import `nixosModules.exos` from this flake, set `services.exos.enable = true;` in the host configuration and activate it through the host's usual deployment process. The service starts at multi-user boot, runs as `exos`, owns the private state directory `/var/lib/exos` and serves `/run/exos/http.sock`. Set `services.exos.seedFile` to the appliance seed written outside the Nix store; systemd passes it with `LoadCredential=`, and the file must exist when the service starts.
 - **Generic Linux VM.** Run `nix build .#vm -o result-vm` on a Linux builder matching the guest architecture. On that Linux host run `result-vm/bin/run-*-vm` from a writable directory. The text console logs in an unprivileged observer with journal access. Use `journalctl -b -u exos` to see startup. The VM uses its own kernel and virtual disk.
 - **LXC system container.** The flake builds a root filesystem with systemd and separate metadata for import with Incus. The container uses the Linux kernel of its host. Run the following with the intended local Incus remote selected.
 
