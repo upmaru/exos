@@ -258,7 +258,14 @@ A submitter SHALL need a current own-execution read grant. An assigned approver 
 
 ### Requirement: Target activity feed
 
-ExOS SHALL assign each committed execution event a monotonically increasing sequence in a feed for its target, in addition to its per-execution sequence. It SHALL expose the feed at `GET /activity?after={sequence}` in increasing order after the supplied cursor as replay, and live from a cursor on the `activity:{target}` channel. It SHALL expose at `GET /executions` a bounded snapshot of unfinished and recent executions the caller may read, together with the feed sequence the snapshot reflects. Each event SHALL be filtered by the execution visibility rules at delivery time: a target-scoped operator read grant SHALL see every execution on the target, a submitter only their own, and an assigned approver only the approval request and its preview. The feed SHALL grant no authority beyond those rules.
+ExOS SHALL assign each committed execution event a monotonically increasing sequence in a feed for its target, in addition to its per-execution sequence. It SHALL expose the feed at `GET /activity?after={sequence}` in increasing order after the supplied cursor as replay, and live from a cursor on the `activity:{target}` channel. It SHALL expose at `GET /executions` a consistent snapshot, in bounded pages, of all unfinished and a bounded set of recent executions the caller may read, together with the feed sequence the snapshot reflects. Each event SHALL be filtered by the execution visibility rules at delivery time: a target-scoped operator read grant SHALL see every execution on the target, a submitter only their own, and an assigned approver only the approval request and its preview. The feed SHALL grant no authority beyond those rules.
+
+Every page SHALL use the same target feed sequence. Opaque continuation tokens SHALL bind the snapshot, caller, target and generation. ExOS SHALL recheck visibility on each page. The gateway SHALL replace its view and advance the feed cursor only after reading the final page. On expiration, a visibility change or an unavailable snapshot it SHALL discard partial results and restart with fresh authorization.
+
+#### Scenario: Outstanding approvals span multiple pages
+
+- **WHEN** the cursor expires with more outstanding approval prompts than fit on one page and another approval arrives during pagination
+- **THEN** the gateway recovers every visible prompt at the snapshot sequence and replays the newer event after the final page without losing a prompt
 
 #### Scenario: Owner follows every agent
 
