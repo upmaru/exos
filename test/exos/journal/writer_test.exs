@@ -3,6 +3,7 @@ defmodule ExOS.Journal.WriterTest do
 
   alias ExOS.Journal
   alias ExOS.Journal.{AssertionUse, Entry, Writer}
+  alias Exqlite.Sqlite3
 
   @writer __MODULE__.Writer
 
@@ -90,6 +91,66 @@ defmodule ExOS.Journal.WriterTest do
 
     assert result == {:error, :journal_unavailable}
     nothing_written()
+  end
+
+  @tag :tmp_dir
+  test "a caller waits for SQLite if COMMIT outlasts the timeout", %{tmp_dir: dir} do
+    # A reader in rollback journal mode permits INSERT but blocks COMMIT.
+    # Use a separate database so the sandbox cannot turn COMMIT into a savepoint.
+    path = Path.join(dir, "commit.db")
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: __MODULE__.DiskRepo,
+         database: path,
+         pool: DBConnection.ConnectionPool,
+         pool_size: 1,
+         journal_mode: :delete}
+      )
+
+    :sys.replace_state(@writer, fn state ->
+      Repo.put_dynamic_repo(repo)
+      state
+    end)
+
+    {:ok, reader} = Sqlite3.open(path)
+
+    on_exit(fn ->
+      Sqlite3.close(reader)
+      File.rm(path)
+    end)
+
+    :ok =
+      Sqlite3.execute(
+        reader,
+        "CREATE TABLE probe (id INTEGER PRIMARY KEY); BEGIN; SELECT * FROM probe"
+      )
+
+    test = self()
+
+    task =
+      Task.async(fn ->
+        Writer.run(
+          fn ->
+            Repo.query!("INSERT INTO probe VALUES (1)")
+            send(test, :inserted)
+            {:ok, :written}
+          end,
+          server: @writer,
+          start_within: 200,
+          timeout: 500
+        )
+      end)
+
+    assert_receive :inserted, 1_000
+    result = Task.yield(task, 600)
+    :ok = Sqlite3.execute(reader, "COMMIT")
+    assert result == nil
+    assert Task.await(task) == {:ok, :written}
+    {:ok, statement} = Sqlite3.prepare(reader, "SELECT id FROM probe")
+    assert {:ok, [[1]]} = Sqlite3.fetch_all(reader, statement)
+    :ok = Sqlite3.release(reader, statement)
   end
 
   test "a caller exiting during a transaction rolls back its writes" do

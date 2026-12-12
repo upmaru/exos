@@ -2,7 +2,7 @@ defmodule ExOS.Gateway.SeedTest do
   use ExUnit.Case, async: true
 
   import ExOS.GatewayFixtures
-  alias ExOS.Gateway.Seed
+  alias ExOS.Gateway.{Keys, Seed}
 
   setup do
     {public, _} = keypair()
@@ -39,6 +39,24 @@ defmodule ExOS.Gateway.SeedTest do
     for invalid <- [legacy, encoded <> "=", alternate, nil, 123] do
       keys = [{"old", public, %{}}, {"new", public, %{"public_key" => invalid}}]
       assert Seed.parse(seed_document([{"macus", keys}])) == {:error, :invalid}
+    end
+  end
+
+  @tag :tmp_dir
+  test "non-string keys disable admission without crashing startup or reload", %{
+    public: public,
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "seed.json")
+    on_exit(fn -> File.rm(path) end)
+
+    for invalid <- [nil, 123] do
+      document = seed_document([{"macus", [{"k1", public, %{"public_key" => invalid}}]}])
+      File.write!(path, Jason.encode!(document))
+      {:ok, server} = GenServer.start_link(Keys, path)
+      assert GenServer.call(server, :current) == {:error, :invalid}
+      assert GenServer.call(server, :reload) == {:error, :invalid}
+      GenServer.stop(server)
     end
   end
 

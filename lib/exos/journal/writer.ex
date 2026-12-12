@@ -17,8 +17,8 @@ defmodule ExOS.Journal.Writer do
       (default 5 s). A job that started in time but is still running then is rolled
       back instead of committed.
 
-  The remaining time is headroom for SQLite to commit and for the reply.
-  Once COMMIT begins, a timeout cannot cancel it.
+  A timeout can cancel a pending job. Once the writer has claimed permission
+  to commit, the caller waits for the database result even past the timeout.
   """
 
   use GenServer
@@ -28,6 +28,10 @@ defmodule ExOS.Journal.Writer do
 
   @start_within 4_000
   @timeout 5_000
+
+  @pending 0
+  @committing 1
+  @cancelled 2
 
   @doc false
   def start_link(opts),
@@ -40,7 +44,8 @@ defmodule ExOS.Journal.Writer do
 
   Options: `:server` (default `#{inspect(__MODULE__)}`), `:start_within` and `:timeout`
   in milliseconds (defaults #{@start_within} and #{@timeout}). `:timeout` must be
-  greater than `:start_within`.
+  greater than `:start_within`. It bounds the wait for a commit decision,
+  not the duration of SQLite's COMMIT.
   """
   @spec run((-> {:ok, term()} | {:error, term()}), keyword()) ::
           {:ok, term()} | {:error, term()}
@@ -58,30 +63,55 @@ defmodule ExOS.Journal.Writer do
     start_by = now + start_within
     commit_by = now + div(start_within + timeout, 2)
 
-    GenServer.call(server, {:run, fun, start_by, commit_by}, timeout)
+    decision = :atomics.new(1, [])
+    request = :gen_server.send_request(server, {:run, fun, start_by, commit_by, decision})
+
+    case :gen_server.wait_response(request, timeout) do
+      :timeout -> cancel_or_wait(request, decision)
+      response -> outcome(response)
+    end
   catch
     :exit, _ -> {:error, :journal_unavailable}
   end
+
+  # Only one side can move the job out of pending. wait_response keeps the
+  # request alias alive on timeout so we can still receive a slow COMMIT.
+  defp cancel_or_wait(request, decision) do
+    case :atomics.compare_exchange(decision, 1, @pending, @cancelled) do
+      :ok ->
+        _ = :gen_server.receive_response(request, 0)
+        {:error, :journal_unavailable}
+
+      @committing ->
+        outcome(:gen_server.receive_response(request, :infinity))
+    end
+  end
+
+  defp outcome({:reply, result}), do: result
+  defp outcome({:error, _}), do: {:error, :journal_unavailable}
 
   @impl true
   def init(:ok), do: {:ok, nil}
 
   @impl true
-  def handle_call({:run, fun, start_by, commit_by}, {caller, _}, state) do
+  def handle_call({:run, fun, start_by, commit_by, decision}, {caller, _}, state) do
     if waiting?(caller, start_by) do
-      {:reply, transact(fun, caller, commit_by), state}
+      {:reply, transact(fun, caller, commit_by, decision), state}
     else
       {:reply, {:error, :journal_unavailable}, state}
     end
   end
 
-  defp transact(fun, caller, commit_by) do
-    Repo.transaction(fn ->
-      case fun.() do
-        {:ok, value} -> commit_if_waiting(value, caller, commit_by)
-        {:error, reason} -> Repo.rollback(reason)
-      end
-    end)
+  defp transact(fun, caller, commit_by, decision) do
+    Repo.transaction(
+      fn ->
+        case fun.() do
+          {:ok, value} -> commit_if_waiting(value, caller, commit_by, decision)
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end,
+      timeout: :infinity
+    )
   rescue
     exception ->
       # Log the exception type only: messages can quote statement parameters.
@@ -94,8 +124,9 @@ defmodule ExOS.Journal.Writer do
       Process.alive?(caller)
   end
 
-  defp commit_if_waiting(value, caller, commit_by) do
-    if waiting?(caller, commit_by) do
+  defp commit_if_waiting(value, caller, commit_by, decision) do
+    if waiting?(caller, commit_by) and
+         :atomics.compare_exchange(decision, 1, @pending, @committing) == :ok do
       value
     else
       Logger.error("Journal write rolled back after caller exit or commit deadline")

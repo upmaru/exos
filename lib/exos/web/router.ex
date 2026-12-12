@@ -7,13 +7,9 @@ defmodule ExOS.Web.Router do
 
   use Phoenix.Router, helpers: false
 
-  pipeline :gateway do
-    plug(:accepts, ["json"])
-  end
-
   scope "/", ExOS.Web do
-    pipe_through(:gateway)
-
+    # forward_auth carries the upstream client's Accept header. Admission
+    # always returns an empty success or a typed JSON refusal.
     get("/admission", AdmissionController, :show)
   end
 end

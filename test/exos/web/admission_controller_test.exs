@@ -69,6 +69,21 @@ defmodule ExOS.Web.AdmissionControllerTest do
     refute Map.has_key?(error, "field")
   end
 
+  test "the upstream Accept header does not negotiate the admission response", %{
+    conn: conn,
+    private: private
+  } do
+    claims = claims()
+    headers = [{"accept", "application/octet-stream"}]
+    admitted = forward_auth(conn, claims, Assertion.sign(claims, private), headers)
+    assert admitted.status == 204
+    assert get_resp_header(admitted, "exos-principal") == ["owner"]
+
+    refused = forward_auth(conn, claims, nil, headers)
+    assert %{"error" => %{"code" => "assertion_missing"}} = json_response(refused, 401)
+    assert get_resp_header(refused, "www-authenticate") == ["exos-assertion"]
+  end
+
   test "a missing assertion is 401 assertion_missing", %{conn: conn} do
     conn = forward_auth(conn, claims(), nil)
     assert %{"error" => %{"code" => "assertion_missing"}} = json_response(conn, 401)

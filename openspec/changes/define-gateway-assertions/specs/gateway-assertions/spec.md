@@ -197,7 +197,7 @@ ExOS SHALL require scope `incus.native` for host `incus.<domain>` and `docker.en
 
 ### Requirement: Admission journals before it answers
 
-`GET /admission` SHALL check the request in a fixed order: keys, forwarded headers, envelope, key and signature, audience, clock, freshness, binding, target, route and scope, and finally replay. It SHALL claim the assertion ID and append a `routed_request` journal entry with the gateway, key ID, assertion ID, principal, scopes, target, method, host, path, body descriptor and client fingerprint in one transaction, and only then answer `204` with `exos-principal`, `exos-gateway`, `exos-scopes`, `exos-target`, `exos-assertion-id`, `exos-journal-sequence` and, when present, `exos-client-sha256`. If the transaction fails for any reason other than a replay, ExOS SHALL refuse with `503 journal_unavailable` and SHALL NOT consume the assertion ID. Journal writes SHALL fail closed: a write whose caller has stopped waiting SHALL NOT commit afterwards, so a refused request never appears as routed. Refusals after the signature verifies, other than `clock_unreliable` and `journal_unavailable`, SHALL be journaled as `refusal` entries without request bodies, at most once per `(gateway, assertion ID, code)`. Refusals before it SHALL NOT be journaled.
+`GET /admission` SHALL ignore the forwarded `Accept` header and check the request in a fixed order: keys, forwarded headers, envelope, key and signature, audience, clock, freshness, binding, target, route and scope, and finally replay. It SHALL claim the assertion ID and append a `routed_request` journal entry with the gateway, key ID, assertion ID, principal, scopes, target, method, host, path, body descriptor and client fingerprint in one transaction, and only then answer `204` with `exos-principal`, `exos-gateway`, `exos-scopes`, `exos-target`, `exos-assertion-id`, `exos-journal-sequence` and, when present, `exos-client-sha256`. If the transaction fails for any reason other than a replay, ExOS SHALL refuse with `503 journal_unavailable` and SHALL NOT consume the assertion ID. The writer SHALL roll back a pending write if its caller exits or cancels before the commit decision. Once the writer takes permission to commit, the caller SHALL wait for the result even if its timeout passes. Refusals after the signature verifies, other than `clock_unreliable` and `journal_unavailable`, SHALL be journaled as `refusal` entries without request bodies, at most once per `(gateway, assertion ID, code)`. Refusals before it SHALL NOT be journaled.
 
 #### Scenario: Valid owner request
 
@@ -211,8 +211,13 @@ ExOS SHALL require scope `incus.native` for host `incus.<domain>` and `docker.en
 
 #### Scenario: Abandoned journal write
 
-- **WHEN** the admission's journal write is still queued behind a slow write when its start deadline passes, or is still running at its commit deadline
+- **WHEN** the admission's journal write is still queued behind a slow write when its start deadline passes, or has yet to take permission to commit at its decision deadline
 - **THEN** ExOS answers `503 journal_unavailable`, and neither the `routed_request` entry nor the replay claim is committed later
+
+#### Scenario: Slow SQLite commit
+
+- **WHEN** the writer takes permission to commit before its deadline and SQLite completes the commit successfully after the caller timeout
+- **THEN** admission waits for completion and answers `204` with the committed journal sequence
 
 #### Scenario: Repeated refusals of one assertion are journaled once
 
