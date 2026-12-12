@@ -5,7 +5,7 @@ defmodule ExOS.MixProject do
     [
       app: :exos,
       version: "0.1.0-dev",
-      elixir: "~> 1.18",
+      elixir: "~> 1.19",
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
@@ -31,6 +31,7 @@ defmodule ExOS.MixProject do
       {:ecto_sql, "~> 3.13"},
       {:ecto_sqlite3, "~> 0.22"},
       {:bandit, "~> 1.8"},
+      {:teals, "~> 0.3.0"},
       {:jason, "~> 1.4"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
     ]

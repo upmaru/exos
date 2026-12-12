@@ -1,8 +1,9 @@
 defmodule ExOS.Web.EndpointTest do
-  use ExUnit.Case, async: false
+  use ExOS.DataCase
 
-  alias ExOS.StateDirectory
-  alias ExOS.Web.GatewaySocket
+  alias ExOS.{Assertion, CanonicalJSON, StateDirectory}
+  alias ExOS.Gateway.Keys
+  alias ExOS.Web.{Endpoint, GatewaySocket}
 
   setup do
     dir = Path.join(System.tmp_dir!(), "exos-#{System.unique_integer([:positive])}")
@@ -36,6 +37,54 @@ defmodule ExOS.Web.EndpointTest do
     # The test configuration provisions no seed, so admission refuses with a typed error.
     assert response =~ "HTTP/1.1 503"
     assert response =~ ~s("code":"keys_unavailable")
+  end
+
+  test "Bandit admits exactly 20,480 bytes and forwards one extra byte for typed refusal", %{
+    path: path
+  } do
+    {public, private} = keypair()
+    :ok = Keys.put(seed(public))
+    on_exit(fn -> Keys.put({:error, :no_seed}) end)
+    :ok = StateDirectory.prepare_socket(path)
+
+    opts =
+      Keyword.merge(Endpoint.config(:http),
+        plug: Endpoint,
+        ip: {:local, path},
+        port: 0,
+        startup_log: false
+      )
+
+    start_supervised!({Bandit, opts})
+
+    # 20,480 minus "v1.", a dot and 4,412 signature characters leaves
+    # 16,064 base64url characters for a 12,048-byte canonical payload.
+    uri = "/" <> String.duplicate("x", 8191)
+    base = claims(%{"path" => uri, "scopes" => ["docker.engine", ""]})
+    padding = String.duplicate("z", 12_048 - byte_size(CanonicalJSON.encode!(base)))
+    signed = Assertion.sign(%{base | "scopes" => ["docker.engine", padding]}, private)
+    assert byte_size(signed) == 20_480
+    assert admission(path, uri, signed) =~ "HTTP/1.1 204"
+    refused = admission(path, uri, signed <> "A")
+    assert refused =~ "HTTP/1.1 401"
+    assert refused =~ ~s("code":"assertion_malformed")
+  end
+
+  defp admission(path, uri, signed) do
+    {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false])
+
+    :ok =
+      :gen_tcp.send(socket, [
+        "GET /admission HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n",
+        "x-forwarded-method: GET\r\nx-forwarded-host: docker.macus.internal\r\n",
+        "x-forwarded-uri: ",
+        uri,
+        "\r\nexos-assertion: ",
+        signed,
+        "\r\n\r\n"
+      ])
+
+    recv_all(socket, "")
   end
 
   test "a socket in use by a running instance is refused", %{path: path} do

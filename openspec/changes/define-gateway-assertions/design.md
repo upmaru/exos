@@ -15,7 +15,7 @@ Caddy's `forward_auth` sends ExOS a `GET` carrying the original request's header
 
 ## Goals
 
-- One assertion format that Macus's server, Opsmaru and ExOS (all Elixir) implement identically without a shared library.
+- One assertion format that Macus's server, Opsmaru and ExOS can implement independently using the same cryptographic primitive.
 - Admission that can be verified from what `forward_auth` delivers, with body integrity checked by whoever receives the body.
 - Replay protection that survives an ExOS restart.
 - Typed refusals that a gateway can map to its own protocol's error shape.
@@ -55,11 +55,11 @@ The router, core (Bandit) and every Cowboy provider accept a header value of tha
 
 A verifier checks the signature over the received bytes, so it never re-serializes to verify. It also decodes the payload, re-encodes it canonically and requires the same bytes. That refuses duplicate keys, alternative number forms and whitespace, so one assertion has exactly one byte string and its SHA-256 identifies it in the journal.
 
-**Why JSON and not deterministic CBOR.** Swift Foundation and Elixir's Jason handle JSON natively; deterministic CBOR (RFC 8949 §4.2) would need a CBOR library on both sides. The assertion travels in an HTTP header, so CBOR's size advantage is irrelevant once base64 encoded. JSON is readable in `curl -v` and in journal metadata. Excluding floats removes the hard part of RFC 8785: Swift's `JSONEncoder` with `.sortedKeys` and `.withoutEscapingSlashes` and integer fields already produces this form for ASCII strings, and the round-trip check catches any difference.
+**Canonical JSON.** The Elixir services already use Jason. Restricting numbers to integers simplifies canonical encoding, and the verifier rejects any payload that fails the byte-for-byte round trip.
 
 **Why not JWS or JWT.** A JOSE header invites algorithm negotiation and `alg` confusion, and JWT claim names (`exp` in seconds) don't fit a millisecond deadline or the request binding. This envelope fixes one algorithm per version, so the version prefix is the only negotiation.
 
-**Why ML-DSA-65.** It is the NIST post-quantum signature standard (FIPS 204) at security category 3, and Erlang's `:crypto` provides it from OTP 28.1 when built against OpenSSL 3.5. Every signer and verifier is an Elixir service that runs that runtime (`adopt-post-quantum-crypto`), so no peer needs a classical signature. Ed25519 would be smaller, but it is not post-quantum. A composite Ed25519 + ML-DSA signature would add a second algorithm with no peer that needs it. Signers may use hedged (randomized) signing. Verifiers check fixed signatures, so the test vectors stay stable. `v1` has not shipped, so it switches algorithm without a version bump.
+**ML-DSA-65.** ExOS uses the standalone `Teals.MLDSA65` API from Teals 0.3.0 for pure FIPS 204 signatures with an empty context. This works on OTP 27 independently of TLS negotiation. The gateway owns its private key and supplies the exact domain-separated bytes. ExOS loads only public keys on the appliance. A missing native verifier fails closed with `503 keys_unavailable`. There is no Ed25519 fallback. Signatures may be randomized, so peers verify the shared signatures and compare canonical payloads.
 
 ### 2. Fields
 
@@ -153,7 +153,7 @@ Canonical form:
   ```
 
   The receiver stages the bytes, hashes them as they arrive and commits only when all three trailers are present, the signature verifies under the assertion's key and the digest and length match what it received.
-- Admission sees no body, because `forward_auth` sends none. It validates the body descriptor, and the provider or context controller that receives the body enforces it. Body verification is outside this first slice because no receiver exists yet.
+- Admission sees no body because `forward_auth` sends none. It validates the descriptor. The core receiver checks inline execution bodies before JSON parsing. Providers must verify staged streams before committing any effect.
 
 ### 7. Host and route scopes
 
@@ -232,7 +232,7 @@ There are two exceptions:
 
 - **Caddy `forward_auth` details.** Admission depends on Caddy passing the original headers and the three `X-Forwarded-*` values. `add-routed-workload-providers` task 1.1 qualifies this. A gap means the router config must copy the values explicitly.
 - **A compromised gateway key** can assert any principal and scope the gateway may grant until it is removed from the seed. The restricted provider credentials remain the backstop.
-- **Swift canonical JSON.** `JSONEncoder` escapes `/` unless `.withoutEscapingSlashes` is set. The round-trip check refuses the difference, and a shared test vector in both repositories keeps them aligned (task 1.3).
+- **Signer interoperability.** The shared [OpenSSL test vector](../../../test/fixtures/gateway-assertion-v1.json) covers the seed, canonical payload, header digest, detached signatures and negative cases. Its synthetic private key is public test data. Never provision it on an appliance.
 - **SQLite on the admission path.** Each admitted request costs one write transaction. #11 task 1.2 measures it on the VZ appliance.
 
 ## Migration

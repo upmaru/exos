@@ -5,8 +5,8 @@ let
   # that trusts its public key.
   gateway = pkgs.runCommand "exos-test-gateway" { nativeBuildInputs = [ pkgs.openssl pkgs.jq ]; } ''
     mkdir $out
-    openssl genpkey -algorithm ed25519 -out $out/key.pem
-    public=$(openssl pkey -in $out/key.pem -pubout -outform DER | tail -c 32 | base64 -w0 | tr '+/' '-_' | tr -d '=')
+    openssl genpkey -algorithm ML-DSA-65 -out $out/key.pem
+    public=$(openssl pkey -in $out/key.pem -pubout -outform DER | tail -c 1952 | base64 -w0 | tr '+/' '-_' | tr -d '=')
     jq -n --arg key "$public" '{
       version: 1, host_id: "exos-test", domain: "macus.internal",
       gateways: [{id: "macus", keys: [{key_id: "k1", public_key: $key}]}]
@@ -14,7 +14,7 @@ let
   '';
 
   # Signs an owner's `docker ps` the way a gateway does: canonical JSON (sorted keys, no
-  # whitespace, ASCII only) signed with Ed25519 under the exos-assertion/1 prefix.
+  # whitespace, ASCII only) signed with ML-DSA-65 under the exos-assertion/1 prefix.
   sign = pkgs.writeScript "sign-assertion" ''
     #!${pkgs.python3}/bin/python3
     import base64, hashlib, json, subprocess, sys, tempfile, time
@@ -28,7 +28,7 @@ let
         "headers_sha256": empty, "body": {"length": 0, "sha256": empty},
     }
     payload = json.dumps(claims, sort_keys=True, separators=(",", ":")).encode()
-    # Ed25519 signs in one shot, so openssl needs the message as a file, not a stream.
+    # Give OpenSSL the entire domain-separated message in one file.
     with tempfile.NamedTemporaryFile() as message:
         message.write(b"exos-assertion/1\x00" + payload)
         message.flush()

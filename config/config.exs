@@ -19,6 +19,9 @@ config :exos, ExOS.Repo,
 # The gateway API serves JSON and Phoenix Channels only: no HTML, assets or sessions.
 config :exos, ExOS.Web.Endpoint,
   adapter: Bandit.PhoenixAdapter,
+  # Bandit counts the header name and framing too. Let admission return a
+  # typed refusal for an assertion one byte over its 20,480-byte limit.
+  http: [http_1_options: [max_header_length: 21_000]],
   render_errors: [formats: [json: ExOS.Web.ErrorJSON], layout: false],
   pubsub_server: ExOS.PubSub,
   server: true

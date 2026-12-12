@@ -1,18 +1,23 @@
 defmodule ExOS.GatewayFixtures do
-  @moduledoc "Generated Ed25519 gateway keys, seeds and signed assertions for tests."
+  @moduledoc "Generated ML-DSA-65 gateway keys, seeds and signed assertions for tests."
 
   alias ExOS.Admission.Request
   alias ExOS.Assertion
   alias ExOS.Assertion.Headers
   alias ExOS.Gateway.Seed
+  alias Teals.MLDSA65
 
   @host_id "exos-vz-1"
   @domain "macus.internal"
 
   def host_id, do: @host_id
 
-  @doc "A fresh Ed25519 key pair: `{public, private}`."
-  def keypair, do: :crypto.generate_key(:eddsa, :ed25519)
+  @doc "A fresh ML-DSA-65 public key and opaque signing handle."
+  def keypair do
+    {:ok, signing_key, _der} = MLDSA65.generate_key()
+    {:ok, public} = MLDSA65.public_key(signing_key)
+    {public, signing_key}
+  end
 
   @doc "A seed document trusting `gateways`, a list of `{gateway_id, [{key_id, public_key, extra}]}`."
   def seed_document(gateways, overrides \\ %{}) do

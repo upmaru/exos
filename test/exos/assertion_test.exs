@@ -4,6 +4,7 @@ defmodule ExOS.AssertionTest do
   import ExOS.GatewayFixtures
   alias ExOS.{Assertion, CanonicalJSON}
   alias ExOS.Gateway.Seed
+  alias Teals.MLDSA65
 
   setup do
     {public, private} = keypair()
@@ -17,10 +18,8 @@ defmodule ExOS.AssertionTest do
   end
 
   defp signed_header(payload, private) do
-    header(
-      payload,
-      :crypto.sign(:eddsa, :none, "exos-assertion/1" <> <<0>> <> payload, [private, :ed25519])
-    )
+    {:ok, signature} = MLDSA65.sign(private, "exos-assertion/1" <> <<0>> <> payload)
+    header(payload, signature)
   end
 
   describe "envelope" do
@@ -109,7 +108,7 @@ defmodule ExOS.AssertionTest do
             "v1." <> payload <> "." <> binary_part(signature, 0, 40),
             "v1." <> payload <> "." <> signature <> ".x",
             "v1." <> payload,
-            "v1." <> String.duplicate("A", 8200) <> "." <> signature
+            "v1." <> String.duplicate("A", 20_480) <> "." <> signature
           ] do
         assert Assertion.decode(bad) == {:error, :assertion_malformed}
       end
@@ -136,7 +135,8 @@ defmodule ExOS.AssertionTest do
       seed: seed
     } do
       payload = CanonicalJSON.encode!(claims())
-      value = header(payload, :crypto.sign(:eddsa, :none, payload, [private, :ed25519]))
+      {:ok, signature} = MLDSA65.sign(private, payload)
+      value = header(payload, signature)
       {:ok, unverified} = Assertion.decode(value)
       assert Assertion.verify(unverified, seed) == {:error, :signature_invalid}
     end

@@ -3,7 +3,7 @@ defmodule ExOS.Assertion do
   `exos-assertion/1`: the gateway-signed statement attached to every forwarded request.
 
       exos-assertion: v1.<base64url(payload)>.<base64url(signature)>
-      signature = Ed25519(gateway key, "exos-assertion/1" <> <<0>> <> payload)
+      signature = ML-DSA-65(gateway key, "exos-assertion/1" <> <<0>> <> payload)
 
   The payload is canonical JSON (see `ExOS.CanonicalJSON`). The signature covers the
   exact bytes received, and the payload must also round-trip to the same bytes, so an
@@ -13,11 +13,12 @@ defmodule ExOS.Assertion do
 
   alias ExOS.CanonicalJSON
   alias ExOS.Gateway.Seed
+  alias Teals.MLDSA65
 
   @prefix "v1."
   @domain "exos-assertion/1" <> <<0>>
   @body_domain "exos-body/1" <> <<0>>
-  @max_header_bytes 8192
+  @max_header_bytes 20_480
   @max_inline_body 4_194_304
   @max_scopes 64
   @max_path_bytes 8192
@@ -95,8 +96,9 @@ defmodule ExOS.Assertion do
   def decode(value) when is_binary(value) and byte_size(value) <= @max_header_bytes do
     with @prefix <> rest <- value,
          [encoded_payload, encoded_signature] <- String.split(rest, ".", parts: 3),
-         {:ok, payload} <- Base.url_decode64(encoded_payload, padding: false),
-         {:ok, <<_::512>> = signature} <- Base.url_decode64(encoded_signature, padding: false),
+         {:ok, payload} <- decode_part(encoded_payload),
+         {:ok, signature} when byte_size(signature) in [3309, 64] <-
+           decode_part(encoded_signature),
          {:ok, claims} when is_map(claims) <- CanonicalJSON.decode_canonical(payload),
          {:ok, assertion} <- from_claims(claims) do
       {:ok,
@@ -112,19 +114,30 @@ defmodule ExOS.Assertion do
 
   def decode(_), do: {:error, :assertion_malformed}
 
+  defp decode_part(encoded) do
+    with {:ok, bytes} <- Base.url_decode64(encoded, padding: false),
+         ^encoded <- Base.url_encode64(bytes, padding: false) do
+      {:ok, bytes}
+    else
+      _ -> :error
+    end
+  end
+
   @doc """
   Verifies the signature with the seed's key for the assertion's gateway and key ID.
   The key must be valid at the assertion's `issued_at`.
   """
   @spec verify(unverified(), Seed.t()) ::
-          {:ok, t()} | {:error, :unknown_key | :signature_invalid}
+          {:ok, t()} | {:error, :unknown_key | :signature_invalid | :keys_unavailable}
   def verify(%{assertion: assertion, payload: payload, signature: signature}, %Seed{} = seed) do
     with {:ok, key} <- Seed.key(seed, assertion.gateway, assertion.key_id),
          true <- Seed.Key.valid_at?(key, assertion.issued_at) do
-      if :crypto.verify(:eddsa, :none, @domain <> payload, signature, [key.public_key, :ed25519]) do
-        {:ok, assertion}
-      else
-        {:error, :signature_invalid}
+      # A legacy 64-byte signature must produce signature_invalid after key
+      # lookup. Only ML-DSA-65 is ever used to verify an assertion.
+      case MLDSA65.verify(key.public_key, @domain <> payload, signature) do
+        :ok -> {:ok, assertion}
+        {:error, :unavailable} -> {:error, :keys_unavailable}
+        {:error, _} -> {:error, :signature_invalid}
       end
     else
       _ -> {:error, :unknown_key}
@@ -135,10 +148,10 @@ defmodule ExOS.Assertion do
   Encodes and signs claims into a header value. Gateways implement the same steps; ExOS
   uses this for tests and shared test vectors.
   """
-  @spec sign(map(), binary()) :: String.t()
+  @spec sign(map(), MLDSA65.signing_key()) :: String.t()
   def sign(claims, private_key) when is_map(claims) do
     payload = CanonicalJSON.encode!(claims)
-    signature = :crypto.sign(:eddsa, :none, @domain <> payload, [private_key, :ed25519])
+    {:ok, signature} = MLDSA65.sign(private_key, @domain <> payload)
 
     @prefix <>
       Base.url_encode64(payload, padding: false) <>

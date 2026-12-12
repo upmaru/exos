@@ -1,8 +1,22 @@
-{ lib, beamPackages }:
+{ lib, beamPackages, stdenv, fetchurl, autoPatchelfHook }:
 
+let
+  # Match the Teals Hex package's checksum-Elixir.Teals.Native.exs.
+  tealsVersion = "0.3.0";
+  cpu = stdenv.hostPlatform.parsed.cpu.name;
+  archive = "libteals_nif-v${tealsVersion}-nif-2.17-${cpu}-unknown-linux-gnu.so.tar.gz";
+  tealsNif = fetchurl {
+    url = "https://github.com/upmaru/teals/releases/download/v${tealsVersion}/${archive}";
+    hash = {
+      aarch64 = "sha256-N5D2i8wkzDJvRLm7jle7h3erYT4d8/yz/lzLURgPez0=";
+      x86_64 = "sha256-vbxZD+5CYISyawyX9/P0ILz4BRp/MxB4WRQ4m3pog14=";
+    }.${cpu};
+  };
+in
 beamPackages.mixRelease rec {
   pname = "exos";
   version = "0.1.0-dev";
+  elixir = beamPackages.elixir_1_19;
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [ ../mix.exs ../mix.lock ../config ../lib ../priv ];
@@ -11,7 +25,22 @@ beamPackages.mixRelease rec {
   # build once with lib.fakeHash and copy the hash Nix reports.
   mixFodDeps = beamPackages.fetchMixDeps {
     pname = "${pname}-mix-deps";
-    inherit src version;
-    hash = "sha256-VSpULl1gY22EPhUthp9TwhcvYFhwfNS8+Md56qc9VWY=";
+    inherit src version elixir;
+    hash = "sha256-USv+OEIn38l2/bPY0Aesq48Tx5OXg4BE3xNhkTa3TzQ=";
   };
+
+  # Rustler checks the pinned archive again during offline compilation.
+  preConfigure = ''
+    export RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH="$TMPDIR/teals-cache"
+    mkdir -p "$RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH"
+    cp ${tealsNif} "$RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH/${archive}"
+  '';
+  nativeBuildInputs = [ autoPatchelfHook ];
+  buildInputs = [ stdenv.cc.cc.lib ];
+  # Only the external NIF needs a library search path. ERTS is already
+  # linked against the libraries selected by nixpkgs.
+  dontAutoPatchelf = true;
+  postInstall = ''
+    autoPatchelf "$out/lib/teals-${tealsVersion}/priv/native"
+  '';
 }

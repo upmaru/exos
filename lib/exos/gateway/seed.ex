@@ -30,7 +30,7 @@ defmodule ExOS.Gateway.Seed do
     @type t :: %__MODULE__{
             gateway: String.t(),
             key_id: String.t(),
-            public_key: <<_::256>>,
+            public_key: <<_::15_616>>,
             not_before: non_neg_integer() | nil,
             not_after: non_neg_integer() | nil
           }
@@ -123,7 +123,9 @@ defmodule ExOS.Gateway.Seed do
 
   defp parse_key(gateway, %{"key_id" => key_id, "public_key" => public_key} = key) do
     with true <- identifier?(key_id),
-         {:ok, <<_::256>> = raw} <- Base.url_decode64(public_key, padding: false),
+         true <- is_binary(public_key) and byte_size(public_key) == 2603,
+         {:ok, <<raw::binary-size(1952)>>} <- Base.url_decode64(public_key, padding: false),
+         ^public_key <- Base.url_encode64(raw, padding: false),
          {:ok, not_before} <- optional_time(key, "not_before"),
          {:ok, not_after} <- optional_time(key, "not_after"),
          true <- is_nil(not_before) or is_nil(not_after) or not_before <= not_after do

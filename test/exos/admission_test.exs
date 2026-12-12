@@ -118,6 +118,26 @@ defmodule ExOS.AdmissionTest do
   end
 
   describe "refusals before authentication are not journaled" do
+    test "a legacy Ed25519 signature is refused without a replay claim", %{seed: seed} do
+      {_, private} = :crypto.generate_key(:eddsa, :ed25519)
+      claims = claims()
+      payload = ExOS.CanonicalJSON.encode!(claims)
+
+      signature =
+        :crypto.sign(:eddsa, :none, "exos-assertion/1" <> <<0>> <> payload, [private, :ed25519])
+
+      value =
+        "v1." <>
+          Base.url_encode64(payload, padding: false) <>
+          "." <> Base.url_encode64(signature, padding: false)
+
+      error = refused(admit(request(claims, value), seed))
+      assert error.code == :signature_invalid
+      assert Error.status(error) == 401
+      assert Repo.aggregate(Entry, :count) == 0
+      assert Repo.aggregate(AssertionUse, :count) == 0
+    end
+
     test "no seed is keys_unavailable", %{private: private} do
       :ok = Keys.put({:error, :no_seed})
       error = refused(Admission.admit(signed_request(claims(), private)))

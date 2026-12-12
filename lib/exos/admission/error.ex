@@ -48,7 +48,7 @@ defmodule ExOS.Admission.Error do
     host_not_routed: {403, "the host is not routed by this appliance"},
     scope_missing: {403, "the principal lacks the scope this host requires"},
     unknown_route: {404, "no ExOS context serves this path"},
-    keys_unavailable: {503, "no gateway keys are provisioned"},
+    keys_unavailable: {503, "gateway signature verification is unavailable"},
     clock_unreliable: {503, "the host clock is behind the journal"},
     journal_unavailable: {503, "the journal cannot record the request"}
   }

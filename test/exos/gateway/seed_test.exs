@@ -24,6 +24,24 @@ defmodule ExOS.Gateway.SeedTest do
     assert {:ok, %Seed{targets: ["exos-vz-1"]}} = Seed.parse(document)
   end
 
+  test "rotation rejects the whole seed for a legacy or noncanonical public key", %{
+    public: public
+  } do
+    encoded = Base.url_encode64(public, padding: false)
+    assert byte_size(encoded) == 2603
+    # The last character has two unused bits. Changing one must be rejected
+    # even if a permissive decoder yields the same public key.
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    {index, 1} = :binary.match(alphabet, String.last(encoded))
+    alternate = binary_part(encoded, 0, 2602) <> binary_part(alphabet, index + 1, 1)
+    legacy = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+    for invalid <- [legacy, encoded <> "=", alternate, nil, 123] do
+      keys = [{"old", public, %{}}, {"new", public, %{"public_key" => invalid}}]
+      assert Seed.parse(seed_document([{"macus", keys}])) == {:error, :invalid}
+    end
+  end
+
   test "refuses invalid documents", %{public: public} do
     key = {"k1", public, %{}}
 
