@@ -104,7 +104,7 @@ Before forwarding a request, the router sends its method, host, URI and headers 
 
 - Uses `:opsmaru_containers` with `:opsmaru_incus` and an Incus client certificate restricted to the Docker projects, delivered through `LoadCredential=`.
 - Preserves the engine's routes, version negotiation, errors and hijack semantics.
-- **Who is calling.** Requests from the Mac's Unix socket arrive with the owner principal asserted by the gateway. Requests to `docker.<domain>` over TLS carry the client-certificate fingerprint, which ExOS checks against the same trust store as native Incus.
+- **Who is calling.** Requests from the Mac's Unix socket arrive with the owner principal asserted by the gateway. Requests to `docker.<domain>` over TLS carry the client-certificate fingerprint, which `exos-containers-gateway` checks against the same ExOS trust store as native Incus before invoking the Engine. Admission authenticates the assertion and forwards the verified fingerprint.
 - **Bind mounts.** The gateway provisions a path table (Mac path to guest path for shared folders). The provider maps bind mount sources through it and refuses any source outside it.
 - **Published ports.** The provider reports port changes as activity events. Macus forwards them on the Mac. ExOS forwards nothing to the host.
 

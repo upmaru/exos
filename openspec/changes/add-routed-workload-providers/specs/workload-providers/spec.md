@@ -33,7 +33,7 @@ Defines the native Incus and Docker providers, how routed traffic is journaled, 
 
 ### Requirement: Docker provider
 
-`exos-containers-gateway` SHALL serve the Docker Engine API using `:opsmaru_containers` and SHALL preserve its routes, version negotiation, errors, status codes and hijack semantics. It SHALL use an Incus client certificate restricted to the Docker projects. Requests over TLS SHALL be admitted only for a client-certificate fingerprint in the ExOS trust store. It SHALL map bind mount sources through the path table the gateway provisions and SHALL refuse any source outside it. It SHALL report published port changes as activity events and SHALL forward no ports to the host itself.
+`exos-containers-gateway` SHALL serve the Docker Engine API using `:opsmaru_containers` and SHALL preserve its routes, version negotiation, errors, status codes and hijack semantics. It SHALL use an Incus client certificate restricted to the Docker projects. For TLS requests, `exos-containers-gateway` SHALL check the verified client fingerprint against the ExOS trust store and refuse missing or untrusted fingerprints before invoking the Engine or upgrading a connection. It SHALL map bind mount sources through the path table the gateway provisions and SHALL refuse any source outside it. It SHALL report published port changes as activity events and SHALL forward no ports to the host itself.
 
 #### Scenario: Compose project starts
 
@@ -49,7 +49,7 @@ Defines the native Incus and Docker providers, how routed traffic is journaled, 
 #### Scenario: Untrusted Docker TLS client
 
 - **WHEN** a request to `docker.macus.internal` over TLS carries a fingerprint that is not trusted
-- **THEN** admission refuses it and nothing reaches the provider.
+- **THEN** admission passes the verified fingerprint to `exos-containers-gateway`, which refuses the request without an Engine call or upgrade.
 
 #### Scenario: Restricted credential
 
