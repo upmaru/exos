@@ -6,10 +6,9 @@ defmodule ExOS.Journal.Writer do
   Every failure, including this process being down, is reported as
   `:journal_unavailable` so callers fail closed.
 
-  A caller that stops waiting refuses its request, so the job it abandoned must never
-  commit afterwards: a refused request must not appear in the journal as routed. Each
-  job therefore carries two monotonic deadlines that the caller derives from its own
-  call timeout:
+  The writer checks the local caller is alive before starting work and again
+  before returning from the transaction callback. Each job also carries two
+  monotonic deadlines derived from its call timeout:
 
     * the start deadline, `start_within` after the call (default 4 s). A job still
       queued at that point, for example behind a slow write, is skipped and answered
@@ -18,8 +17,8 @@ defmodule ExOS.Journal.Writer do
       (default 5 s). A job that started in time but is still running then is rolled
       back instead of committed.
 
-  The call timeout is strictly longer than both, so the caller is still waiting when
-  any job that commits replies, and the reply it observes is the outcome.
+  The remaining time is headroom for SQLite to commit and for the reply.
+  Once COMMIT begins, a timeout cannot cancel it.
   """
 
   use GenServer
@@ -68,18 +67,18 @@ defmodule ExOS.Journal.Writer do
   def init(:ok), do: {:ok, nil}
 
   @impl true
-  def handle_call({:run, fun, start_by, commit_by}, _from, state) do
-    if System.monotonic_time(:millisecond) < start_by do
-      {:reply, transact(fun, commit_by), state}
+  def handle_call({:run, fun, start_by, commit_by}, {caller, _}, state) do
+    if waiting?(caller, start_by) do
+      {:reply, transact(fun, caller, commit_by), state}
     else
       {:reply, {:error, :journal_unavailable}, state}
     end
   end
 
-  defp transact(fun, commit_by) do
+  defp transact(fun, caller, commit_by) do
     Repo.transaction(fn ->
       case fun.() do
-        {:ok, value} -> commit_unless_late(value, commit_by)
+        {:ok, value} -> commit_if_waiting(value, caller, commit_by)
         {:error, reason} -> Repo.rollback(reason)
       end
     end)
@@ -90,11 +89,16 @@ defmodule ExOS.Journal.Writer do
       {:error, :journal_unavailable}
   end
 
-  defp commit_unless_late(value, commit_by) do
-    if System.monotonic_time(:millisecond) < commit_by do
+  defp waiting?(caller, deadline) do
+    System.monotonic_time(:millisecond) < deadline and node(caller) == node() and
+      Process.alive?(caller)
+  end
+
+  defp commit_if_waiting(value, caller, commit_by) do
+    if waiting?(caller, commit_by) do
       value
     else
-      Logger.error("Journal write rolled back after its commit deadline")
+      Logger.error("Journal write rolled back after caller exit or commit deadline")
       Repo.rollback(:journal_unavailable)
     end
   end

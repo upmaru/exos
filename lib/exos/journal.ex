@@ -16,8 +16,8 @@ defmodule ExOS.Journal do
   This slice records `routed_request` and `refusal` entries. Sealed content,
   checkpoints, read routes and retention follow #9 tasks 2.2, 3.1, 5.1 and 5.2.
 
-  Writes go through `ExOS.Journal.Writer`, which never commits a job its caller has
-  stopped waiting for. The write functions accept its options: `:writer` (the server),
+  Appends go through `ExOS.Journal.Writer`, which checks caller liveness and
+  deadlines. The write functions accept its options: `:writer` (the server),
   `:start_within` and `:timeout`.
   """
 
@@ -79,21 +79,67 @@ defmodule ExOS.Journal do
           attrs(),
           keyword()
         ) ::
-          {:ok, Entry.t()} | {:error, :assertion_replayed | :journal_unavailable}
+          {:ok, Entry.t()}
+          | {:error, :assertion_replayed | :clock_unreliable | :journal_unavailable}
   def admit(claim, attrs, opts \\ []) do
     now = Keyword.get_lazy(opts, :now, &now/0)
+    skew = Keyword.get(opts, :skew_ms, 30_000)
 
     fn ->
-      Repo.delete_all(from(u in AssertionUse, where: u.expires_at < ^now))
-
-      with :ok <- unclaimed(claim),
+      with :ok <- prune_claims(now, skew),
+           :ok <- unclaimed(claim),
            {:ok, entry} <- insert_entry(attrs, now),
            {:ok, _} <- claim |> Map.put(:journal_sequence, entry.sequence) |> insert_claim() do
         {:ok, entry}
       end
     end
     |> Writer.run(writer_opts(opts))
-    |> unavailable_unless([:assertion_replayed])
+    |> unavailable_unless([:assertion_replayed, :clock_unreliable])
+  end
+
+  # Another writer job may have advanced the high-water mark since admission
+  # checked it. Recheck under the write lock, and retain every claim that could
+  # still be fresh after an allowed clock rollback.
+  defp prune_claims(now, skew) do
+    case latest_recorded_at() do
+      {:ok, latest} when is_integer(latest) and latest > now + skew ->
+        {:error, :clock_unreliable}
+
+      {:ok, _} ->
+        cutoff = now - skew
+        Repo.delete_all(from(u in AssertionUse, where: u.expires_at < ^cutoff))
+        :ok
+
+      error ->
+        error
+    end
+  end
+
+  @doc """
+  Consumes a router delivery once, without admitting the assertion twice.
+  The signed payload must be the exact one recorded by forward_auth, even
+  if the signer reused an ID. Only the replay table is mutable.
+  """
+  def take_delivery(assertion, sequence) do
+    admitted =
+      from(e in Entry,
+        where: e.sequence == ^sequence and e.kind == "routed_request",
+        where: fragment("json_extract(?, '$.assertion_sha256')", e.metadata) == ^assertion.sha256,
+        select: e.sequence
+      )
+
+    pending =
+      from(u in AssertionUse,
+        where: u.gateway == ^assertion.gateway and u.assertion_id == ^assertion.id,
+        where: u.delivered == 0 and u.journal_sequence in subquery(admitted)
+      )
+
+    case Repo.update_all(pending, set: [delivered: 1]) do
+      {1, _} -> :ok
+      _ -> {:error, :assertion_replayed}
+    end
+  rescue
+    _ -> {:error, :journal_unavailable}
   end
 
   @doc "The time of the latest entry, used as a persisted clock high-water mark."

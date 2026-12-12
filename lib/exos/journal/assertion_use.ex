@@ -13,6 +13,7 @@ defmodule ExOS.Journal.AssertionUse do
     field(:assertion_id, :string, primary_key: true)
     field(:expires_at, :integer)
     field(:journal_sequence, :integer)
+    field(:delivered, :integer, default: 0)
   end
 
   @doc false

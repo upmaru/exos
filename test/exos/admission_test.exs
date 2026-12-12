@@ -367,6 +367,19 @@ defmodule ExOS.AdmissionTest do
       assert Enum.count(results, &match?({:error, %Error{code: :assertion_replayed}}, &1)) == 7
     end
 
+    test "a rollback inside the clock tolerance cannot reopen a pruned ID", %{
+      private: private,
+      seed: seed
+    } do
+      now = now()
+      first = claims(%{"issued_at" => now - 60_000, "deadline" => now - 30_000})
+      request = signed_request(first, private)
+
+      assert {:ok, _} = admit(request, seed, now: now)
+      assert {:ok, _} = admit(signed_request(claims(), private), seed, now: now + 30_000)
+      assert refused(admit(request, seed, now: now)).code == :assertion_replayed
+    end
+
     test "expired claims are pruned while still refused by expiry", %{
       private: private,
       seed: seed
@@ -377,7 +390,7 @@ defmodule ExOS.AdmissionTest do
       Repo.insert!(%AssertionUse{
         gateway: "macus",
         assertion_id: old["id"],
-        expires_at: now - 30_000,
+        expires_at: now - 30_001,
         journal_sequence: 1
       })
 

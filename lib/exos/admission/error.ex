@@ -18,6 +18,7 @@ defmodule ExOS.Admission.Error do
           | :assertion_expired
           | :assertion_replayed
           | :request_mismatch
+          | :body_integrity
           | :wrong_target
           | :host_not_routed
           | :scope_missing
@@ -42,6 +43,7 @@ defmodule ExOS.Admission.Error do
     assertion_expired: {401, "the assertion deadline has passed"},
     assertion_replayed: {401, "the assertion ID has already been admitted"},
     request_mismatch: {403, "the assertion is bound to a different request"},
+    body_integrity: {403, "the request body does not match the signed descriptor"},
     wrong_target: {403, "the assertion names a target this host does not serve"},
     host_not_routed: {403, "the host is not routed by this appliance"},
     scope_missing: {403, "the principal lacks the scope this host requires"},

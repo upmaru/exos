@@ -40,7 +40,8 @@ defmodule ExOS.Web.AdmissionController do
     |> send_resp(204, "")
   end
 
-  defp refused(conn, %Error{} = error) do
+  @doc false
+  def refused(conn, %Error{} = error) do
     conn
     |> then(fn conn ->
       if Error.status(error) == 401,

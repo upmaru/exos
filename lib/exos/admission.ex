@@ -47,6 +47,27 @@ defmodule ExOS.Admission do
   """
   @spec admit(Request.t(), keyword()) :: {:ok, Admitted.t()} | {:error, Error.t()}
   def admit(%Request{} = request, opts \\ []) do
+    verify(request, :http, opts)
+  end
+
+  @doc "Matches a forwarded context request to its one-use admission record."
+  def deliver(%Request{} = request, sequence) do
+    verify(request, {:delivery, sequence}, [])
+  end
+
+  @doc "Records a receiver refusal without keeping the submitted body."
+  def body_failure(%Admitted{assertion: assertion}) do
+    journal_refusal(Error.new(:body_integrity), assertion, System.os_time(:millisecond), [])
+  end
+
+  @doc "Admits a signed join or renewal on an already admitted socket."
+  def join(%Assertion{} = upgrade, topic, cursor, signed) do
+    path = "/" <> topic <> if(is_nil(cursor), do: "", else: "?after=#{cursor}")
+    request = %Request{assertion: signed, method: "JOIN", host: upgrade.host, uri: path}
+    verify(request, {:join, upgrade, topic}, [])
+  end
+
+  defp verify(request, mode, opts) do
     now = Keyword.get_lazy(opts, :now, fn -> System.os_time(:millisecond) end)
     config = Application.get_env(:exos, __MODULE__, [])
     skew = Keyword.get(config, :skew_ms, 30_000)
@@ -58,21 +79,21 @@ defmodule ExOS.Admission do
          {:ok, assertion} <- wrap(Assertion.verify(unverified, seed)) do
       context = %{seed: seed, now: now, skew: skew, max_lifetime: max_lifetime, opts: opts}
 
-      case authenticated(assertion, request, context) do
+      case authenticated(assertion, request, mode, context) do
         {:ok, admitted} -> {:ok, admitted}
         {:error, error} -> {:error, journal_refusal(error, assertion, now, opts)}
       end
     end
   end
 
-  defp authenticated(assertion, request, context) do
+  defp authenticated(assertion, request, mode, context) do
     with :ok <- audience(assertion, context.seed),
          :ok <- clock(context),
          :ok <- freshness(assertion, context),
          :ok <- binding(assertion, request),
          :ok <- target(assertion, context.seed),
-         {:ok, route} <- route(assertion, context.seed) do
-      record(assertion, route, context)
+         {:ok, route} <- route(assertion, context.seed, mode) do
+      finish(assertion, route, mode, context)
     end
   end
 
@@ -141,7 +162,35 @@ defmodule ExOS.Admission do
     if target in targets, do: :ok, else: {:error, Error.new(:wrong_target)}
   end
 
-  defp route(assertion, seed) do
+  defp route(assertion, seed, {:join, upgrade, topic}) do
+    cond do
+      assertion.gateway != upgrade.gateway ->
+        mismatch("gateway")
+
+      assertion.principal != upgrade.principal ->
+        mismatch("principal")
+
+      assertion.target != upgrade.target ->
+        {:error, Error.new(:wrong_target)}
+
+      assertion.generation != upgrade.generation ->
+        mismatch("generation")
+
+      assertion.body != %{length: 0, sha256: Assertion.empty_sha256()} ->
+        mismatch("body")
+
+      assertion.deadline <= System.os_time(:millisecond) ->
+        {:error, Error.new(:assertion_expired)}
+
+      true ->
+        Routes.join(topic, assertion, seed.domain) |> wrap()
+    end
+  end
+
+  # JOIN is reserved for channel frames. It is never a forwarded HTTP method.
+  defp route(%Assertion{method: "JOIN"}, _, _), do: mismatch("method")
+
+  defp route(assertion, seed, _) do
     case Routes.classify(assertion.host, assertion.path, seed.domain) do
       {:ok, {:provider, _label, scope} = route} ->
         if scope in assertion.scopes,
@@ -156,7 +205,16 @@ defmodule ExOS.Admission do
     end
   end
 
-  defp record(assertion, route, %{now: now, skew: skew, opts: opts}) do
+  defp finish(assertion, {:context, _} = route, {:delivery, sequence}, _) do
+    case Journal.take_delivery(assertion, sequence) do
+      :ok -> {:ok, %Admitted{assertion: assertion, route: route, journal_sequence: sequence}}
+      {:error, reason} -> {:error, Error.new(reason)}
+    end
+  end
+
+  defp finish(_, _, {:delivery, _}, _), do: {:error, Error.new(:host_not_routed)}
+
+  defp finish(assertion, route, _, %{now: now, skew: skew, opts: opts}) do
     claim = %{
       gateway: assertion.gateway,
       assertion_id: assertion.id,
@@ -171,7 +229,7 @@ defmodule ExOS.Admission do
       metadata: routed_metadata(assertion, route)
     }
 
-    case Journal.admit(claim, entry, journal_opts(opts, now)) do
+    case Journal.admit(claim, entry, Keyword.put(journal_opts(opts, now), :skew_ms, skew)) do
       {:ok, journal_entry} ->
         {:ok,
          %Admitted{assertion: assertion, route: route, journal_sequence: journal_entry.sequence}}

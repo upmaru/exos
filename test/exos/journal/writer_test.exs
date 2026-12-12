@@ -92,6 +92,41 @@ defmodule ExOS.Journal.WriterTest do
     nothing_written()
   end
 
+  test "a caller exiting during a transaction rolls back its writes" do
+    test = self()
+    writer = Process.whereis(@writer)
+
+    {caller, monitor} =
+      spawn_monitor(fn ->
+        Writer.run(
+          fn ->
+            Repo.insert!(%AssertionUse{
+              gateway: "macus",
+              assertion_id: assertion_id(),
+              expires_at: now() + 60_000,
+              journal_sequence: 1
+            })
+
+            send(test, :inserted)
+
+            receive do
+              :finish -> {:ok, :done}
+            after
+              1_000 -> {:error, :test_timeout}
+            end
+          end,
+          server: @writer
+        )
+      end)
+
+    assert_receive :inserted, 500
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^caller, :killed}
+    send(writer, :finish)
+    _ = :sys.get_state(writer)
+    nothing_written()
+  end
+
   test "a job that starts and finishes in time commits" do
     slow = occupy(50)
     id = assertion_id()
@@ -99,6 +134,14 @@ defmodule ExOS.Journal.WriterTest do
     assert {:ok, %Entry{sequence: 1}} = admit(id, start_within: 1_000, timeout: 2_000)
     assert Task.await(slow) == {:ok, :slow}
     assert Repo.get_by!(AssertionUse, assertion_id: id).journal_sequence == 1
+  end
+
+  test "the writer rechecks the journal clock before pruning and claiming" do
+    time = now()
+    assert {:ok, _} = Journal.append(%{kind: "later"}, now: time + 30_001)
+    assert {:error, :clock_unreliable} = admit(assertion_id(), now: time)
+    assert Repo.aggregate(AssertionUse, :count) == 0
+    assert Repo.aggregate(Entry, :count) == 1
   end
 
   test "the call timeout must exceed the start deadline" do

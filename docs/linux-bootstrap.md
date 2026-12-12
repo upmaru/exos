@@ -13,6 +13,14 @@ Runtime configuration comes from the environment:
 
 Without a seed, ExOS still starts and `GET /admission` answers `503 keys_unavailable`. The seed format and the assertion contract are defined in [`define-gateway-assertions`](../openspec/changes/define-gateway-assertions/design.md).
 
+## Forwarding to core
+
+After a successful `GET /admission`, preserve the original `exos-assertion`, host, path, query and covered headers. Replace any client-supplied `exos-journal-sequence` with the sequence from the admission response. Core verifies the signed request again and consumes the matching delivery once. A retry needs a fresh assertion.
+
+For a Phoenix WebSocket, admit `GET /socket/websocket?vsn=2.0.0` including its upgrade headers. Then send a fresh signed `JOIN` in the `assertion` field of each join payload. An optional nonnegative integer `after` adds `?after=<number>` to the signed topic path. For example, joining `activity:exos-vz-1` at cursor 17 binds `/activity:exos-vz-1?after=17`. Every join binds the socket's gateway, principal, target, generation and host. Send the `renew` event with a fresh assertion for the same path before the current deadline. A failed renewal leaves the original timer in place. Topics support admission and expiry only until the contexts implement authorized event delivery.
+
+For `POST /executions`, send one `Content-Length` and an inline body of at most 4 MiB. A framing or digest mismatch returns `403 body_integrity` before JSON decoding. The execution controller is still pending, so a verified request currently returns `404 unknown_route`.
+
 ## Local development
 
 Tools are pinned in `mise.toml`. Run `mise trust && mise install` once, then from the checkout:

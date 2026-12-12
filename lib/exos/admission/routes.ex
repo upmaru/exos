@@ -34,6 +34,29 @@ defmodule ExOS.Admission.Routes do
   @spec contexts() :: [String.t()]
   def contexts, do: @contexts
 
+  @doc "Channel topics use a colon after the context, unlike HTTP paths."
+  def join(topic, assertion, domain) do
+    case classify(assertion.host, "/socket", domain) do
+      {:ok, {:context, "socket"}} -> channel(topic, assertion.target)
+      _ -> {:error, :host_not_routed}
+    end
+  end
+
+  defp channel("executions:" <> id, _) do
+    case ExOS.UUIDv7.cast(id) do
+      {:ok, ^id} -> {:ok, {:context, "executions"}}
+      _ -> {:error, :unknown_route}
+    end
+  end
+
+  defp channel(topic, target) do
+    case String.split(topic, ":", parts: 2) do
+      [context, ^target] when context in ["activity", "workloads"] -> {:ok, {:context, context}}
+      [context, _] when context in ["activity", "workloads"] -> {:error, :wrong_target}
+      _ -> {:error, :unknown_route}
+    end
+  end
+
   defp provider(hostname, domain) do
     suffix = "." <> domain
 

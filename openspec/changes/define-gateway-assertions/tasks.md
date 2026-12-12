@@ -28,7 +28,7 @@ Prerequisites: the gateway-only interface of `establish-raspberry-pi-mvp` as rew
 
 - [ ] 5.1 Verify inline body digests in ExOS context controllers, starting with `POST /executions`. Verification: a changed body is refused with `body_integrity` and creates nothing.
 - [ ] 5.2 Verify streamed trailers in the provider SDK (`add-routed-workload-providers` task 2.1). Verification: match, mismatch, truncation, missing trailer and a trailer signed for another assertion.
-- [ ] 5.3 Verify channel join assertions and close channels at the deadline. Verification: a refused join for another topic and closure after the deadline without renewal.
+- [x] 5.3 Verify channel join assertions and close channels at the deadline. Verification: a refused join for another topic and closure after the deadline without renewal.
 
 ## 6. VZ appliance acceptance (requires 2.2, 4.2 and the Macus signer)
 

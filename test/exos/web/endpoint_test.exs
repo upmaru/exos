@@ -83,8 +83,11 @@ defmodule ExOS.Web.EndpointTest do
     assert :ok = StateDirectory.prepare_database(Path.join(dir, "exos.db"), false)
   end
 
-  test "Channels refuse every connection until join assertions land" do
+  test "the socket refuses connections without a verified upgrade" do
     assert GatewaySocket.connect(%{}, %Phoenix.Socket{}, %{}) == {:error, :unauthorized}
+
+    assert GatewaySocket.connect(%{"upgrade" => %{}}, %Phoenix.Socket{}, %{}) ==
+             {:error, :unauthorized}
   end
 
   defp recv_all(socket, acc) do
