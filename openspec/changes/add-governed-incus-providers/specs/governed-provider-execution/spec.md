@@ -126,7 +126,7 @@ The Incus provider's service identity SHALL hold a restricted Incus credential l
 
 ### Requirement: Gateway forwarding contract
 
-ExOS SHALL accept a forwarded call only with a gateway-signed assertion naming the principal and scopes, target ID, enrollment generation where applicable, HTTP method, resource and query, request digest, deadline and a unique assertion ID. For submissions the assertion SHALL also bind the operation, negotiated contract version and stable dispatch ID. ExOS SHALL verify the gateway key, audience, expiry and request digest, and SHALL accept each assertion ID once. Agent-provided arguments SHALL NOT determine the backend address, transport or credentials.
+ExOS SHALL authenticate each forwarded call under [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). For submissions ExOS SHALL verify the inline body containing the operation, negotiated contract version and stable dispatch ID before creating an execution. Agent-provided arguments SHALL NOT determine the backend address, transport or credentials.
 
 #### Scenario: Replayed assertion
 
@@ -136,7 +136,7 @@ ExOS SHALL accept a forwarded call only with a gateway-signed assertion naming t
 #### Scenario: Input changed after signing
 
 - **WHEN** the forwarded input does not match the request digest in the assertion
-- **THEN** ExOS refuses the call before admission
+- **THEN** the receiver refuses the call before creating an execution or invoking a provider
 
 #### Scenario: Wrong audience or generation
 
@@ -145,7 +145,7 @@ ExOS SHALL accept a forwarded call only with a gateway-signed assertion naming t
 
 ### Requirement: Gateway-only agent access
 
-In every mode ExOS SHALL accept agent calls only through its private API from configured gateways and SHALL NOT serve MCP. The private API SHALL use REST routes for requests and Phoenix Channels for streams, namespaced by the owning context with no version prefix. A channel join SHALL carry a gateway-signed assertion binding the principal, topic and cursor, and ExOS SHALL close the channel when that assertion expires or the principal's grants no longer allow the topic. Appliance recovery through the host runtime SHALL remain available in every mode and SHALL NOT bypass ExOS.
+In every mode ExOS SHALL accept agent calls only through its private API from configured gateways and SHALL NOT serve MCP. The private API SHALL use REST routes for requests and Phoenix Channels for streams, namespaced by the owning context with no version prefix. Channel joins SHALL follow `gateway-assertions`, and ExOS SHALL close the channel when the join assertion expires or the principal's grants no longer allow the topic. Appliance recovery through the host runtime SHALL remain available in every mode and SHALL NOT bypass ExOS.
 
 #### Scenario: Agent connects directly to a host
 

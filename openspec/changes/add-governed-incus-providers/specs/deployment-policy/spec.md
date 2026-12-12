@@ -61,7 +61,7 @@ Policy SHALL grant principals, targets, operations, projects, image identities, 
 
 ### Requirement: Owner grants through the gateway
 
-In `baseline` mode ExOS SHALL accept a replacement owner-grant document only through the private API at `PUT /policy/owner-grants`, from a gateway-signed assertion whose principal the active baseline designates as an owner and that binds the document's revision and digest. ExOS SHALL refuse a document that grants authority the active baseline excludes, identifying the offending entries, and SHALL activate a valid document atomically under the revision rules. Owner grants MAY name approvers and target-scoped operator readers. ExOS SHALL report the active policy identity, baseline and owner grants at `GET /policy` to callers permitted to read them, including grants a later baseline no longer permits. In `enrolled` and `standalone` modes ExOS SHALL refuse the route.
+In `baseline` mode ExOS SHALL accept a replacement owner-grant document only through the private API at `PUT /policy/owner-grants`, from a gateway-signed assertion whose principal the active baseline designates as an owner under `gateway-assertions`. The verified document body SHALL include the revision. ExOS SHALL refuse a document that grants authority the active baseline excludes, identifying the offending entries, and SHALL activate a valid document atomically under the revision rules. Owner grants MAY name approvers and target-scoped operator readers. ExOS SHALL report the active policy identity, baseline and owner grants at `GET /policy` to callers permitted to read them, including grants a later baseline no longer permits. In `enrolled` and `standalone` modes ExOS SHALL refuse the route.
 
 #### Scenario: Owner narrows a grant
 
