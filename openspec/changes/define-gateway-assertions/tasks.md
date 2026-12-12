@@ -6,7 +6,7 @@ Prerequisites: the gateway-only interface of `establish-raspberry-pi-mvp` as rew
 
 - [x] 1.1 Write `gateway-assertions` and reconcile the field lists of #10, #5, #11 and macus#86. Verification: `openspec validate --all --strict --no-interactive`.
 - [ ] 1.2 Replace the field lists in #10, #5, #11 and macus#86 with a reference to `gateway-assertions`. Verification: each proposal names this capability and none restates the encoding.
-- [ ] 1.3 Publish shared test vectors (seed, private test key, canonical payloads, assertions, header digests and trailer signatures, valid and refused) in this repository, and run them in ExOS's suite and in Macus's Swift signer tests. Verification: both suites pass the same vectors.
+- [ ] 1.3 Publish shared test vectors (seed, private test key, canonical payloads, assertions, header digests and trailer signatures, valid and refused) in this repository, and run them in ExOS's suite and in the Macus server's signer tests. Verification: both suites pass the same vectors.
 
 ## 2. Phoenix core shell (requires 1.1)
 
@@ -20,9 +20,10 @@ Prerequisites: the gateway-only interface of `establish-raspberry-pi-mvp` as rew
 
 ## 4. Admission (requires 2.1 and 3.1)
 
-- [x] 4.1 Implement the canonical encoder, the envelope parser, the seed loader and the Ed25519 verifier. Verification: unit tests for every `assertion_malformed`, `unknown_key` and `signature_invalid` scenario, rotation overlap and a missing seed.
+- [ ] 4.1 Implement the canonical encoder, the envelope parser, the seed loader and the ML-DSA-65 verifier, replacing the Ed25519 verifier. This needs OTP 28.4+ built against OpenSSL 3.5 (upmaru/exos#13, `adopt-post-quantum-crypto`). The seed provisions ML-DSA-65 public keys. Verification: unit tests for every `assertion_malformed`, `unknown_key` and `signature_invalid` scenario, rotation overlap and a missing seed.
 - [x] 4.2 Implement freshness, the persistent replay table, the clock high-water check, request binding, host and route scopes and `GET /admission` with its `routed_request` and `refusal` entries. Verification: endpoint tests for every refusal scenario in `gateway-assertions`, replay after a writer restart, concurrent duplicates, journal failure without consuming the assertion ID, an abandoned or overrunning write that never commits, and one refusal entry per assertion and code however often it is replayed.
 - [ ] 4.3 Enforce `generation` once `enrolled` mode exists (#5). Verification: a stale generation is refused.
+- [ ] 4.4 Accept assertion headers up to 20,480 bytes in the router, core's Bandit endpoint and the Cowboy provider SDK. Verification: a request with a maximum-size assertion is admitted, and one byte over is refused with `assertion_malformed`.
 
 ## 5. Receivers and channels (requires 4.2)
 
