@@ -8,6 +8,7 @@ See the [Linux bootstrap guide](docs/linux-bootstrap.md) for build, launch and r
 
 - [Project vision](docs/vision.md) describes the operator experience and the project's scope.
 - [Architecture](docs/architecture.md) describes ownership of system state, capability domains and trust boundaries.
+- [Execution intake](docs/execution-intake.md) describes signed submissions, receipt recovery and the current limits on dispatch.
 - [Roadmap](docs/roadmap.md) gives the order of delivery and the evidence for each milestone.
 - [Raspberry Pi MVP proposal](openspec/changes/establish-raspberry-pi-mvp/proposal.md) links the proposed contracts to the implementation checklist.
 - [macOS and Linux environments proposal](openspec/changes/support-macos-and-linux-environments/proposal.md) defines target selection, native Mac application launch and Linux workload execution.

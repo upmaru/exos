@@ -8,7 +8,7 @@ Prerequisites: the gateway-only interface of `establish-raspberry-pi-mvp` as rew
 - [x] 1.2 Replace the field lists in #10, #5, #11 and macus#86 with a reference to `gateway-assertions`. Verification: each proposal names this capability and none restates the encoding.
 - [x] 1.3 Publish shared test vectors (seed, private test key, canonical payloads, assertions, header digests and trailer signatures, valid and refused) in this repository, and run them in ExOS's suite and in the Macus server's signer tests. Verification: both suites pass the same vectors.
 
-See [implementation evidence](implementation.md#cross-repository-checks) for the four companion commits, signer checks and remaining publication steps.
+See [implementation evidence](implementation.md#cross-repository-checks) for the four companion commits and signer checks.
 
 ## 2. Phoenix core shell (requires 1.1)
 
@@ -29,7 +29,7 @@ See [implementation evidence](implementation.md#cross-repository-checks) for the
 
 ## 5. Receivers and channels (requires 4.2)
 
-- [ ] 5.1 Verify inline body digests in ExOS context controllers, starting with `POST /executions`. Verification: a changed body is refused with `body_integrity` and creates nothing.
+- [x] 5.1 Verify inline body digests in ExOS context controllers, starting with `POST /executions`. Verification: a changed body is refused with `body_integrity` and creates nothing.
 - [ ] 5.2 Verify streamed trailers in the provider SDK (`add-routed-workload-providers` task 2.1). Verification: match, mismatch, truncation, missing trailer and a trailer signed for another assertion.
 - [x] 5.3 Verify channel join assertions and close channels at the deadline. Verification: a refused join for another topic and closure after the deadline without renewal.
 
