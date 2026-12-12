@@ -1,0 +1,97 @@
+# batch execution
+
+## Purpose
+
+Lets a gateway submit several operations in one request, with the same validation, policy, approval and journal guarantees as single calls.
+
+## ADDED Requirements
+
+### Requirement: Batch request
+
+`POST /executions` SHALL accept `steps`, an array of 1 to 32 operation calls, and `on_error` of `stop` (default) or `continue`. A batch with more than 32 steps SHALL be refused with `batch_too_large`. The single-call form SHALL remain unchanged.
+
+#### Scenario: Oversize batch
+
+- **WHEN** a gateway submits 33 steps
+- **THEN** ExOS refuses with `batch_too_large` and runs nothing.
+
+### Requirement: Validate and authorize before running
+
+ExOS SHALL validate every step's input and confirmation field and evaluate policy for every step before dispatching any. Any refusal SHALL refuse the whole batch with `batch_refused`, naming the step index and code, and SHALL run nothing. Steps resolving to more than one source SHALL be refused with `mixed_sources`.
+
+#### Scenario: One step not permitted
+
+- **WHEN** the third of four steps is not permitted for the principal
+- **THEN** ExOS returns `batch_refused` for step 3
+- **AND** no step runs.
+
+#### Scenario: Mixed sources
+
+- **WHEN** a batch mixes an Incus operation and a package operation served by different sources
+- **THEN** ExOS refuses with `mixed_sources`.
+
+### Requirement: One approval per batch
+
+If any step needs approval, ExOS SHALL create one plan listing every step and return `approval_required` with the plan ID. The approval SHALL bind the batch digest. A batch whose steps differ from the approved plan SHALL need a new plan.
+
+#### Scenario: Approved batch runs
+
+- **WHEN** the owner approves the plan and the gateway resubmits the identical batch
+- **THEN** all steps run in order.
+
+#### Scenario: Changed step
+
+- **WHEN** the gateway changes one step after approval
+- **THEN** ExOS returns `approval_required` with a new plan.
+
+### Requirement: Ordered execution and outcomes
+
+ExOS SHALL run steps in order and SHALL report each step as `ok`, `failed`, `not_run` or `unknown`. With `on_error: stop`, steps after the first `failed` step SHALL be `not_run`. A step whose outcome is lost after dispatch SHALL be `unknown`, SHALL NOT be replayed, and SHALL make every later step `not_run`. ExOS SHALL NOT roll back completed steps.
+
+#### Scenario: Stop on failure
+
+- **WHEN** step 2 of 3 fails with `on_error: stop`
+- **THEN** the result is `ok`, `failed`, `not_run`.
+
+#### Scenario: Continue on failure
+
+- **WHEN** step 2 of 3 fails with `on_error: continue`
+- **THEN** step 3 runs and the result reports its own outcome.
+
+#### Scenario: Restart mid-batch
+
+- **WHEN** the provider restarts while step 2 runs
+- **THEN** step 1 is `ok` from its receipt, step 2 is `unknown` and step 3 is `not_run`
+- **AND** nothing is retried automatically.
+
+### Requirement: Provider plans and non-interactive exec
+
+ExOS SHALL send a batch to its provider as one plan with a receipt per step. Batched `instance.exec` SHALL run without a WebSocket, with recorded output read back, capped at 64 KiB per stream per step and 1 MiB per batch, and marked when truncated. Interactive exec and console SHALL be refused in a batch with `not_batchable`.
+
+#### Scenario: Large output
+
+- **WHEN** a batched command writes 5 MiB to stdout
+- **THEN** its step result carries the first 64 KiB marked truncated.
+
+#### Scenario: Interactive step
+
+- **WHEN** a batch contains an interactive exec
+- **THEN** ExOS refuses the batch with `not_batchable`.
+
+### Requirement: Batch deadline
+
+One deadline SHALL cover the batch. When it passes, ExOS SHALL cancel the step in flight where its operation supports cancellation, report it `unknown` otherwise, and report later steps `not_run`.
+
+#### Scenario: Deadline passes
+
+- **WHEN** the deadline passes during step 4 of 6
+- **THEN** steps 5 and 6 are `not_run`.
+
+### Requirement: Batch journal entries
+
+The journal SHALL record a `batch` entry with the batch ID, principal, step count and digest, and one entry per step with the batch ID and step index, following the same content rules as single calls.
+
+#### Scenario: Audit a batch
+
+- **WHEN** the owner reads the journal for a batch
+- **THEN** they find the batch entry and one linked entry per step, including `not_run` steps.

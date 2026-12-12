@@ -1,0 +1,37 @@
+# Proposal
+
+## Why
+
+Today an agent reaches ExOS only from outside: Codex, Claude Code or pi run on the owner's Mac, call Macus `/mcp`, and Macus signs each request for ExOS. The owner also wants agents that live **inside** an instance, provisioned on request, working next to the code they change.
+
+Routing those agents through Macus would send every call from a container out of the appliance to the Mac and back, and would need the appliance to vouch for the instance to Macus. Model calls would make the same round trip. A local gateway avoids both: the appliance already knows which instance a connection comes from because it attached the channel.
+
+The coding programs also need model access. API keys must never enter an instance, where snapshots, copies and published images would carry them. ChatGPT and Claude subscriptions give no API key at all, so they need their own path.
+
+## What Changes
+
+- **`exos-agent-gateway`, a local gateway for the host's own instances.** A separate provider project and systemd unit with its own user and key. It listens only on per-instance Unix sockets, has no TCP listener and no hostname, and is not in the router's configuration. Each enabled container reaches it at `http://127.0.0.1:7300` through an Incus proxy device. The socket a request arrives on is the caller's identity: `instance:<project>/<name>`, bound to the instance UUID.
+- **It is a gateway, not a second core.** It serves MCP `search` and `execute` by forwarding to core's `POST /catalog/search` and `POST /executions`, signing assertions like Macus. Core accepts its assertions only for `instance:` principals and within the scopes the seed allows it. Policy, approvals and the journal are unchanged.
+- **A model relay on the same socket.** `/llm/<provider-id>/...` passes requests through in each provider's own API and adds the real key. Macus seals provider keys to the agent gateway's public key, so core never sees them. Core admits each model request against the agent's model grant and budget and records usage, never prompts or replies. Model servers the owner runs, on the Mac or elsewhere on their network (a Mac Studio, a DGX Spark), are reached through Macus over a guest-to-host vsock port, with a per-server concurrency limit.
+- **Subscription sign-in slots.** Codex on a ChatGPT plan and Claude Code on a Claude plan sign in with the official program's own login, done by the owner in the instance terminal. The credential lives on a slot: a storage volume that outlives containers and is lent to one agent container at a time, so the owner signs in once per slot rather than once per container. ExOS and Macus never read, store, copy or forward the credential, the sign-in link or its code, and subscription traffic never passes the relay. This follows the providers' published terms (see design decision 6).
+- **Agent provisioning.** `agents.provision` creates or reuses an instance from a Nix-built agent image (`exos-agent/pi`, `exos-agent/codex`, `exos-agent/claude-code`) with the official, unmodified program, enables agent access and attaches a model grant, as one approved plan. A pi plan can include a worktree mount and an initial task. ExOS attaches the mount before starting the task. External agents can independently operate plain containers through governed Incus operations while the instance gateway is disabled. Instance agents start with a narrow baseline: they cannot provision other agents, grant approvals or change policy.
+
+## Capabilities
+
+### New Capabilities
+
+- `agent-gateway`: the local agent gateway, its per-instance channels, identity, signing limits and MCP surface.
+- `model-relay`: model providers, sealed keys, model grants, budgets, usage, local Mac models and subscription sign-in slots.
+- `agent-provisioning`: agent images, the `agents.*` operations, the instance-agent baseline policy and revocation.
+
+### Modified Capabilities
+
+None in main specs. upmaru/exos#10 narrows its gateway-only requirement to ExOS core and names the local agent gateway as a configured gateway.
+
+## Impact
+
+- **Prerequisites:** upmaru/exos#10 (gateway-only core, as narrowed), upmaru/exos#11 (provider projects, provider protocol, router), upmaru/exos#12 (gateway assertions and seed), upmaru/exos#5 (governed Incus providers and policy) and upmaru/exos#9 (execution journal).
+- **Macus:** `add-model-providers` registers providers, seals keys and bridges Mac-hosted models; `add-agent-provisioning` surfaces `agents.*` to external agents and shows sign-in requests to the owner.
+- **Opsmaru:** provisions keys and grants the same way. Its hosts get local model calls without a round trip to central.
+- **Nix:** `services.exos.agentGateway`, the agent images, and a NixOS VM test with an enabled container.
+- **Security:** provider keys now rest on the appliance, encrypted and readable only by the agent gateway's user.
