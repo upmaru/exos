@@ -241,6 +241,7 @@ defmodule ExOS.DispatcherTest do
   end
 
   test "a timeout stops the worker without retrying" do
+    dispatch_limits(%{timeout_ms: 300})
     assert {:error, %{code: :limit_exceeded}} = dispatch(%{"name" => "hang"})
     assert_received {:called, _, "hang"}
     assert_received {:worker, pid}
@@ -248,7 +249,29 @@ defmodule ExOS.DispatcherTest do
     refute_received {:called, _, _}
   end
 
-  test "a stalled worker still expires if the caller dies before it can enforce the timeout" do
+  test "the output budget counts canonical bytes and allows exact fits" do
+    result = %{"ready" => true, "count" => 2}
+    size = byte_size(ExOS.CanonicalJSON.encode!(result))
+    dispatch_limits(%{max_output_bytes: size})
+    assert {:ok, %{result: ^result}} = dispatch(@input)
+    dispatch_limits(%{max_output_bytes: size - 1})
+    assert {:error, %{code: :limit_exceeded}} = dispatch(@input)
+  end
+
+  test "invalid budget configuration blocks new work" do
+    dispatch_limits(%{max_concurrent: 1, per_principal: 2})
+    assert {:error, %{code: :unavailable}} = dispatch(@input)
+    refute_received {:called, _, _}
+  end
+
+  test "a stalled worker retains the principal's slot after caller death until timeout" do
+    dispatch_limits(%{max_concurrent: 2, per_principal: 1, timeout_ms: 1_500})
+
+    Application.put_env(:exos, Dispatcher, %{
+      @key => @permissions,
+      put_elem(@key, 1, "bob") => @permissions
+    })
+
     {caller, caller_ref} = spawn_monitor(fn -> dispatch(%{"name" => "hang"}) end)
     assert_receive {:called, _, "hang"}, 1_000
     assert_receive {:worker, worker}, 1_000
@@ -256,13 +279,16 @@ defmodule ExOS.DispatcherTest do
 
     Process.exit(caller, :kill)
     assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 1_000
-    assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}, 7_000
+    assert {:error, %{code: :limit_exceeded}} = dispatch(@input)
     refute_received {:called, _, _}
+    assert {:ok, _} = Dispatcher.dispatch(%{@caller | principal: "bob"}, @operation, "1", @input)
+    assert_received {:called, %{principal: "bob"}, "example"}
+    assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}, 3_000
     assert {:ok, _} = dispatch(@input)
     refute worker in Task.Supervisor.children(ExOS.DispatchWorkers)
   end
 
-  test "a full pool rejects work before invoking the handler" do
+  test "a full pool rejects work without spawning a worker or recording an intent" do
     workers =
       for _ <- 1..8 do
         {:ok, pid} =
@@ -275,7 +301,19 @@ defmodule ExOS.DispatcherTest do
       Enum.each(workers, &Task.Supervisor.terminate_child(ExOS.DispatchWorkers, &1))
     end)
 
-    assert {:error, %{code: :limit_exceeded}} = dispatch(@input)
+    pool = Process.whereis(ExOS.DispatchWorkers)
+    :erlang.trace(pool, true, [:procs])
+
+    try do
+      assert {:error, %{code: :limit_exceeded}} = dispatch(@input)
+      ref = :erlang.trace_delivered(pool)
+      assert_receive {:trace_delivered, ^pool, ^ref}, 1_000
+      refute_received {:trace, ^pool, :spawn, _, _}
+    after
+      :erlang.trace(pool, false, [:procs])
+    end
+
+    assert [%Entry{kind: "capability_denied"}] = Repo.all(Entry)
     refute_received {:called, _, _}
   end
 

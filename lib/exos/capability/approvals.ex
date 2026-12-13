@@ -7,26 +7,32 @@ defmodule ExOS.Capability.Approvals do
   import Ecto.Query
 
   alias ExOS.{CanonicalJSON, Journal, Repo, UUIDv7}
-  alias ExOS.Capability.{Approval, Audit, Policy, Registry, Schema}
+  alias ExOS.Capability.{Approval, Audit, Budget, Policy, Registry, Schema}
 
   @max_ttl_ms 300_000
   @required {:error, :approval_required}
 
   @doc false
-  def request(context, descriptor, module, input) do
+  def request(context, descriptor, module, input, limits) do
     now = System.os_time(:millisecond)
     ttl = Application.get_env(:exos, :approval_ttl_ms, @max_ttl_ms)
 
     if is_integer(ttl) and ttl in 1..@max_ttl_ms do
       plan = preview(context, descriptor, input, context.correlation_id, now + ttl)
-      hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
-      metadata = metadata(plan, hash)
 
-      saved = Journal.Writer.run(fn -> store_request(context, metadata, now) end)
-      with {:ok, _} <- saved, do: {:ok, plan}
+      if Budget.fits?(plan, limits),
+        do: save_preview(context, plan, descriptor, module, now),
+        else: {:rejected, :limit_exceeded}
     else
       @required
     end
+  end
+
+  defp save_preview(context, plan, descriptor, module, now) do
+    hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
+    metadata = metadata(plan, hash)
+    saved = Journal.Writer.run(fn -> store_request(context, metadata, now) end)
+    with {:ok, _} <- saved, do: {:ok, plan}
   end
 
   defp store_request(context, metadata, issued_at) do

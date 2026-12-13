@@ -17,7 +17,7 @@ defmodule ExOS.Capability.Audit do
 
   @doc false
   def reject(caller, operation_id, id, code)
-      when code in [:unavailable, :invalid_input, :approval_required] do
+      when code in [:unavailable, :invalid_input, :approval_required, :limit_exceeded] do
     identity =
       case Policy.identity(caller) do
         {:ok, fields} -> fields
@@ -50,6 +50,12 @@ defmodule ExOS.Capability.Audit do
 
   @doc false
   def finish(%Entry{kind: "capability_intent"} = intent, outcome) do
+    with {:ok, _} <- Journal.append(outcome_attrs(intent, outcome)) do
+      if outcome == :revoked, do: {:error, :unavailable}, else: outcome
+    end
+  end
+
+  defp outcome_attrs(intent, outcome) do
     metadata =
       intent
       |> Journal.metadata()
@@ -57,8 +63,59 @@ defmodule ExOS.Capability.Audit do
       |> Map.put("intent_sequence", intent.sequence)
       |> Map.put("code", code(outcome))
 
-    with {:ok, _} <- append(intent, "capability_outcome", metadata) do
-      if outcome == :revoked, do: {:error, :unavailable}, else: outcome
+    attrs(intent, "capability_outcome", metadata)
+  end
+
+  # Startup only. No registered handler exists yet and a journal intent alone
+  # cannot prove whether its effect happened. Never replay the operation.
+  @doc false
+  def reconcile do
+    if Process.whereis(ExOS.DispatchWorkers) do
+      {:error, :dispatch_active}
+    else
+      reconcile_after(0)
+    end
+  end
+
+  defp reconcile_after(cursor) do
+    case Journal.Writer.run(fn -> recover_batch(cursor) end) do
+      {:ok, :done} -> :ok
+      {:ok, next} -> reconcile_after(next)
+      {:error, _} -> {:error, :journal_unavailable}
+    end
+  end
+
+  defp recover_batch(cursor) do
+    # Unary + removes the column's INTEGER affinity so SQLite can use the
+    # JSON expression index for one point lookup per intent.
+    missing =
+      from intent in Entry,
+        left_join: outcome in Entry,
+        on:
+          outcome.kind == "capability_outcome" and
+            fragment(
+              "json_extract(?, '$.intent_sequence') = +?",
+              outcome.metadata,
+              intent.sequence
+            ),
+        where:
+          intent.kind == "capability_intent" and intent.sequence > ^cursor and
+            is_nil(outcome.sequence),
+        order_by: intent.sequence,
+        limit: 64
+
+    missing
+    |> Repo.all()
+    |> Enum.reduce_while({:ok, :done}, &recover_intent/2)
+  end
+
+  defp recover_intent(intent, _) do
+    attrs = outcome_attrs(intent, {:error, :indeterminate})
+    recovered = put_in(attrs, [:metadata, "recovery"], "restart")
+
+    case Journal.append_in_transaction(recovered, System.os_time(:millisecond)) do
+      {:ok, _} -> {:cont, {:ok, intent.sequence}}
+      _ -> {:halt, {:error, :journal_unavailable}}
     end
   end
 
@@ -77,10 +134,13 @@ defmodule ExOS.Capability.Audit do
        do: Atom.to_string(reason)
 
   defp append(identity, kind, metadata) do
+    Journal.append(attrs(identity, kind, metadata))
+  end
+
+  defp attrs(identity, kind, metadata) do
     identity
     |> Map.take([:gateway, :principal, :target])
     |> Map.merge(%{kind: kind, metadata: metadata})
-    |> Journal.append()
   end
 
   @doc """
@@ -122,7 +182,7 @@ defmodule ExOS.Capability.Audit do
       entry
       |> Journal.metadata()
       |> Map.take(
-        ~w(correlation_id operation_id contract_version decision intent_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence)
+        ~w(correlation_id operation_id contract_version decision intent_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery)
       )
 
     entry

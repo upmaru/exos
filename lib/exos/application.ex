@@ -20,8 +20,7 @@ defmodule ExOS.Application do
       {Phoenix.PubSub, name: ExOS.PubSub},
       {ExOS.Gateway.Keys, seed_file: Application.get_env(:exos, :seed_file)},
       ExOS.Journal.Writer,
-      ExOS.Capability.Registry,
-      {Task.Supervisor, name: ExOS.DispatchWorkers, max_children: 8},
+      ExOS.Capability.Runtime,
       Endpoint
     ]
 

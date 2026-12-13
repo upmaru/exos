@@ -5,10 +5,8 @@ defmodule ExOS.Dispatcher do
   Discovery never grants permission to invoke a capability.
   """
 
-  alias ExOS.Capability.{Approvals, Audit, Policy, Registry, Schema}
+  alias ExOS.Capability.{Approvals, Audit, Budget, Policy, Registry, Schema}
   alias ExOS.UUIDv7
-
-  @timeout 5_000
 
   @type caller :: %{
           gateway: String.t(),
@@ -90,23 +88,28 @@ defmodule ExOS.Dispatcher do
   end
 
   defp perform(:preview, _, context, %{effects: :destructive} = descriptor, module, input) do
-    Approvals.request(context, descriptor, module, input)
+    with {:ok, limits} <- Budget.limits() do
+      Approvals.request(context, descriptor, module, input, limits)
+    end
   end
 
   defp perform(:preview, _, _, _, _, _), do: {:rejected, :unavailable}
 
   defp perform({:execute, approval_id}, caller, context, descriptor, module, input) do
-    case admit(approval_id, context, descriptor, module, input) do
-      {:ok, {intent, permit}} ->
-        result = run(fn -> invoke(caller, context, descriptor, module, input, permit) end)
-        finish(intent, permit, result)
+    job = fn permit -> invoke(caller, context, descriptor, module, input, permit) end
 
-      {:error, :approval_required} ->
-        {:rejected, :approval_required}
+    Budget.reserve(context, fn lease, limits ->
+      case admit(approval_id, context, descriptor, module, input) do
+        {:ok, {intent, permit}} ->
+          finish(intent, permit, run(lease, limits, job, permit))
 
-      error ->
-        error
-    end
+        {:error, :approval_required} ->
+          {:rejected, :approval_required}
+
+        error ->
+          error
+      end
+    end)
   end
 
   # Once a destructive intent commits, worker failure or loss of the outcome
@@ -136,10 +139,13 @@ defmodule ExOS.Dispatcher do
 
   defp admit(_, _, _, _, _), do: {:error, :approval_required}
 
-  defp run(fun) do
-    task = Task.Supervisor.async_nolink(ExOS.DispatchWorkers, fn -> bounded(fun) end)
+  defp run(lease, limits, job, permit) do
+    task =
+      Task.Supervisor.async_nolink(ExOS.DispatchWorkers, fn ->
+        bounded(lease, limits, job, permit)
+      end)
 
-    case Task.yield(task, @timeout) do
+    case Task.yield(task, limits.timeout_ms) do
       {:ok, outcome} ->
         outcome
 
@@ -161,15 +167,25 @@ defmodule ExOS.Dispatcher do
   end
 
   # The caller may disappear before it can shut down a stalled worker.
-  defp bounded(fun) do
-    {:ok, timer} = :timer.kill_after(@timeout)
+  defp bounded(lease, limits, job, permit) do
+    {:ok, timer} = :timer.kill_after(limits.timeout_ms)
 
     try do
-      fun.()
+      case Budget.activate(lease) do
+        :ok -> limit_output(job.(permit), limits)
+        _ -> :revoked
+      end
     after
       :timer.cancel(timer)
     end
   end
+
+  # Validate and measure before copying a handler result to its caller.
+  defp limit_output({:ok, result} = outcome, limits) do
+    if Budget.fits?(result, limits), do: outcome, else: {:error, :limit_exceeded}
+  end
+
+  defp limit_output(other, _), do: other
 
   # Policy and registration can change while the intent is waiting for SQLite.
   # Never run a replacement binding under an earlier binding's intent.

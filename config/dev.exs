@@ -1,5 +1,7 @@
 import Config
 
+config :exos, migrate_on_start: true
+
 config :exos, ExOS.Repo,
   database: Path.expand("../.integration/dev/exos.db", __DIR__),
   pool_size: 5
