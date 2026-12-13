@@ -74,6 +74,11 @@ defmodule ExOS.Executions do
     end
   end
 
+  @doc "Whether the signed caller can currently read its own execution history."
+  def readable?(assertion) do
+    protocol(assertion) == :ok and can_read(assertion, grants(assertion)) == :ok
+  end
+
   defp protocol(%{api_version: "1", generation: nil}), do: :ok
   defp protocol(_), do: {:error, :unsupported_execution_api}
 

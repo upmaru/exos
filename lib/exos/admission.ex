@@ -32,12 +32,13 @@ defmodule ExOS.Admission do
 
   defmodule Admitted do
     @moduledoc "A successful admission and the sequence of its journal entry."
-    defstruct [:assertion, :route, :journal_sequence]
+    defstruct [:assertion, :route, :journal_sequence, :join_key]
 
     @type t :: %__MODULE__{
             assertion: ExOS.Assertion.t(),
             route: ExOS.Admission.Routes.route(),
-            journal_sequence: pos_integer()
+            journal_sequence: pos_integer(),
+            join_key: binary() | nil
           }
   end
 
@@ -64,7 +65,26 @@ defmodule ExOS.Admission do
   def join(%Assertion{} = upgrade, topic, cursor, signed) do
     path = "/" <> topic <> if(is_nil(cursor), do: "", else: "?after=#{cursor}")
     request = %Request{assertion: signed, method: "JOIN", host: upgrade.host, uri: path}
-    verify(request, {:join, upgrade, topic}, [])
+
+    with {:ok, seed} <- seed([]),
+         {:ok, admitted} <- verify(request, {:join, upgrade, topic}, seed: seed) do
+      a = admitted.assertion
+      {:ok, key} = Seed.key(seed, a.gateway, a.key_id)
+      {:ok, %{admitted | join_key: key.public_key}}
+    end
+  end
+
+  @doc "Checks the admitted join against the current seed, including same-ID key replacement."
+  def current_join?(%Admitted{assertion: a, join_key: public_key}, topic) do
+    with {:ok, seed} <- Keys.current(),
+         {:ok, %{public_key: ^public_key} = key} <- Seed.key(seed, a.gateway, a.key_id),
+         :ok <- audience(a, seed),
+         :ok <- target(a, seed),
+         {:ok, _} <- Routes.join(topic, a, seed.domain) do
+      Seed.Key.valid_at?(key, a.issued_at)
+    else
+      _ -> false
+    end
   end
 
   defp verify(request, mode, opts) do
