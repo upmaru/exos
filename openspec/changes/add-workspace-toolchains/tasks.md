@@ -1,6 +1,6 @@
 # Tasks
 
-Prerequisites: `add-governed-incus-providers` and `add-execution-journal` qualified. Section 6 also needs `add-agent-gateway`, aligned to the agent delivery contract in design decision 11.
+Prerequisites: `add-governed-incus-providers` and `add-execution-journal` qualified. Build the catalogue, base and attachment primitives before integrating with `add-agent-gateway` in section 6.
 
 ## 1. Spikes (no product code)
 
@@ -10,6 +10,7 @@ Prerequisites: `add-governed-incus-providers` and `add-execution-journal` qualif
 - [ ] 1.4 Build a hard-linked view of the reference closure in `/var/lib/exos-toolchains/views`, mount it in a container, and confirm paths outside it are absent. Measure view build time by file count. Verification: transcript and timings.
 - [ ] 1.5 From an empty agent store on the real pinned nixpkgs, list every derivation a first assembly builds locally (expect the `buildEnv` builder and its `replaceVars` script). Verification: derivation list recorded as the seed set.
 - [ ] 1.6 Boot a minimal Nix-built rootfs with no `/nix/store`, mount a view containing pi and run it. Verification: transcript.
+- [ ] 1.7 Repeat the ARM64 smoke test in the actual read-only guest view on each supported architecture. Verify the upstream Claude Code executable hash, loader, version, sign-in methods and discovery under the recorded home. Confirm a patched payload or missing loader fails closed and review product conditions before enablement.
 
 ## 2. Realiser
 
@@ -17,6 +18,7 @@ Prerequisites: `add-governed-incus-providers` and `add-execution-journal` qualif
 - [ ] 2.2 Catalogue for the pinned nixpkgs and manifest validation. Verification: unit tests for unknown tools, unlisted version lines and attribute-path input refused.
 - [ ] 2.3 Resolution with evaluation limits, cache metadata queries and known, estimated and unknown sizes. Verification: equal manifests give equal store paths; evaluation timeout reported; a source build reports `unknown`.
 - [ ] 2.4 Realisation: substitution with trusted keys, environment assembly without the build grant, `build_required` for other derivations, sandboxed builds with limits, space reservation and `store_full`. Seed the assembly builder from the system closure at startup. Verification: from an empty agent store on the real pinned nixpkgs, a first attach with everything cached and no build grant succeeds; one uncached package gives `build_required`; an untrusted key is refused; two concurrent reservations over the limit admit one.
+- [ ] 2.5 Build the common store-independent base with gated hook and qualify versioned catalogue metadata for the pinned pi view first, then Codex and Claude Code. Check user, home, skill root, executable digest, conflicts, loader and version against the resolved view.
 
 ## 3. Attach
 
@@ -36,8 +38,8 @@ Prerequisites: `add-governed-incus-providers` and `add-execution-journal` qualif
 
 ## 6. Provisioning
 
-- [ ] 6.1 `toolchain` input on `agents.provision`, with toolchain grants checked for the requesting principal before instance creation, the resolution bound into the plan, and attach before the runner starts. Verification: a missing grant creates nothing; one approval covers instance, toolchain and task; a failed attach reports the task as `not_run`. 
-- [ ] 6.2 Catalogue entries for `pi`, `codex` and `claude-code`, the minimal agent base rootfs, and the runner starting the agent from the toolchain link. Verification: each agent boots and runs with no tools, then after a stopped replacement with the reference toolchain, then after detaching tools back to agent-only.
+- [ ] 6.1 `toolchain` input on `agents.provision`, with toolchain grants checked for the requesting principal before instance creation, the resolution bound into the plan, and attach before the runner starts. Verification: a missing grant creates nothing; one approval covers instance, toolchain and task; a failed attach reports the task as `not_run`.
+- [ ] 6.2 Verify #13’s ordered plan with and without #23 skills. Test implicit agent-only authority, missing build grants, stale metadata, attach before boot, slot isolation before install, runner held until all gates pass, and preserved agent identity on stopped tools changes. Verification: each agent boots and runs with no tools, then after a stopped replacement with the reference toolchain, then after detaching tools back to agent-only.
 
 ## 7. Acceptance (explicit opt-in, isolated project)
 

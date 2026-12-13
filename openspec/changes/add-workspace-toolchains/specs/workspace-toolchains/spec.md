@@ -22,7 +22,7 @@ A toolchain request SHALL be either a list of tools, each a name and a version l
 
 ### Requirement: Pinned resolution
 
-ExOS SHALL resolve a manifest against the nixpkgs revision pinned for the release, or the revision a profile pins, into one environment closure. `toolchains.resolve` SHALL return, without downloading or building, the profile name and digest when a profile was named, the nixpkgs revision, the target architecture, the attributes, the environment's store path, the derivations to build, the grants the plan requires, and sizes. Each size SHALL be marked `known` (from the store or cache metadata), `estimated` (environment assembly) or `unknown` (a source build). Querying configured caches for metadata SHALL be permitted during resolution. Equal manifests on the same revision and architecture SHALL resolve to the same store path. Evaluation SHALL have time and memory limits and SHALL fail with `evaluation_failed` when they are exceeded.
+ExOS SHALL resolve a manifest against the nixpkgs revision pinned for the release, or the revision a profile pins, into one environment closure. `toolchains.resolve` SHALL return, without downloading or building, the profile name and digest when a profile was named, the nixpkgs revision, the target architecture, the attributes, the environment's store path, the derivations to build, the grants the plan requires, and sizes. Each size SHALL be marked `known` (from the store or cache metadata), `estimated` (environment assembly) or `unknown` (a source build). Querying configured caches for metadata SHALL be permitted during resolution. Equal manifests with the same resolved agent, revision and architecture SHALL resolve to the same store path. Evaluation SHALL have time and memory limits and SHALL fail with `evaluation_failed` when they are exceeded.
 
 #### Scenario: Plan before attaching
 
@@ -99,7 +99,7 @@ For each attachment ExOS SHALL build a read-only view containing only the attach
 
 ### Requirement: Approval binds the resolution
 
-For `instance.toolchain.attach` and for a `toolchain` input to `agents.provision`, the canonical plan SHALL include the resolution: profile name and digest, nixpkgs revision, architecture, closure path, attach method, derivations to build and the grants they require. At dispatch ExOS SHALL resolve again and SHALL refuse with `resolution_changed`, running nothing, when the result differs from the approved one. The journal SHALL record the approved resolution.
+For attach, replace, detach and every `agents.provision`, the approval preview, plan digest and journal SHALL bind the target and applicable current and proposed resolutions including profile name and digest when present, nixpkgs revision, architecture, resolved attributes, closure path, attach method (`view_mount`), required builds and grants. Agent plans SHALL include `toolchain.agent` even when the caller omits `toolchain`. At dispatch ExOS SHALL resolve again and SHALL refuse with `resolution_changed`, running nothing, when the result differs from the approved one. The journal SHALL record the approved resolution.
 
 #### Scenario: Profile changed after approval
 
@@ -122,7 +122,7 @@ Replacing or detaching a toolchain SHALL require a stopped instance. On a runnin
 
 ### Requirement: Owner profiles
 
-Only the owner SHALL put or delete profiles. A profile SHALL hold a name, an optional nixpkgs revision and either catalogue tools or nixpkgs attributes, and SHALL have a content digest. A profile marked prebuild SHALL be realised when it is put, so that attaching it needs no download. Agents SHALL be able to name a profile in any toolchain request they are permitted to make.
+Only the owner SHALL list, put or delete profiles. A profile SHALL hold a name, an optional nixpkgs revision and either catalogue tools or nixpkgs attributes, and SHALL have a content digest. A profile marked prebuild SHALL be realised when it is put, so that attaching it needs no download. Agents SHALL be able to name a profile in any toolchain request they are permitted to make.
 
 #### Scenario: Agent writes a profile
 
@@ -136,12 +136,12 @@ Only the owner SHALL put or delete profiles. A profile SHALL hold a name, an opt
 
 ### Requirement: Roots and cleanup
 
-ExOS SHALL hold a GC root for each attachment, each profile and the seed set. It SHALL release an attachment's root and delete its view when the instance is deleted or the toolchain detached or replaced, and a profile's root when the profile is deleted or replaced by a new definition. A failed attach SHALL remove any view, device, file and root it created. Reservations SHALL be released when their realisation ends, fails or is abandoned. At startup the realiser SHALL release reservations with no running realisation and delete views and roots that belong to no recorded attachment, journaling what it removed. Collection SHALL remove only unrooted paths and views, when the store passes its threshold or on owner request.
+ExOS SHALL hold a GC root for each attachment, each profile and the seed set. It SHALL release an attachment's root and delete its view when the instance is deleted or the toolchain detached or replaced, and a profile's root when the profile is deleted or replaced by a new definition. A failed attach SHALL remove any view, device, file and root it created. Reservations SHALL be released when their realisation ends, fails or is abandoned. At startup the realiser SHALL release reservations with no running realisation and remove orphan views and release only unowned roots, preserving live attachments, profiles and the seed set, journaling what it removed. Collection SHALL remove only unrooted paths and views, when the store passes its threshold or on owner request.
 
 #### Scenario: Shared closure
 
 - **WHEN** two instances use the same closure and one is deleted
-- **THEN** the other's view and closure remain, and after the second is deleted, collection removes the closure and both views
+- **THEN** the other's view and closure remain, and after the second is deleted with no remaining roots, collection removes the closure and both views
 
 #### Scenario: Restart after a crash
 
@@ -150,7 +150,16 @@ ExOS SHALL hold a GC root for each attachment, each profile and the seed set. It
 
 ### Requirement: Agents delivered through the view
 
-The catalogue SHALL list the agent runtimes `pi`, `codex` and `claude-code`. `agents.provision` SHALL resolve the chosen agent and any requested tools into one environment and attach it as the instance's view, on a base image that has no `/nix/store`, and the runner SHALL start the agent from the toolchain link. An instance provisioned without tools SHALL get a view containing only the agent.
+For `pi`, `codex` and `claude-code`, the catalogue SHALL pin catalogue version, program and exact version, executable path and SHA-256, user, home and skill root. ExOS SHALL include these in `toolchain.agent`, bind them to the UUID and verify the unmodified executable in the attached closure. The skill root SHALL be below home. ExOS SHALL reject tool collisions and SHALL NOT substitute an in-guest installer. Claude Code SHALL require upstream byte equality, a qualified loader and preservation of built-in authentication methods.
+
+#### Scenario: Patched Claude Code
+
+- **WHEN** the available package would rewrite the executable or the guest lacks the required loader
+- **THEN** the combination is unavailable before creation, with no fallback to a mutable version.
+
+### Requirement: Agent lifecycle
+
+ExOS SHALL attach one read-only view with the agent and requested tools to a compatible base with a gated runner hook. The runner SHALL use the verified executable through the toolchain link. A stopped tools change SHALL preserve the pinned agent and update the recorded resolution with the view. Detaching tools SHALL restore the agent-only view. A request that cannot preserve the agent SHALL fail without changing the attachment.
 
 #### Scenario: Agent before and after tools
 
@@ -159,7 +168,12 @@ The catalogue SHALL list the agent runtimes `pi`, `codex` and `claude-code`. `ag
 
 ### Requirement: Toolchain on provisioning
 
-`agents.provision` SHALL accept an optional `toolchain` input. ExOS SHALL require `toolchains.attach`, and `toolchains.build` when the resolution needs it, of the requesting principal, and SHALL refuse before creating any instance when either is missing. One approval SHALL cover the whole plan. The toolchain SHALL be attached before the agent's runner starts; a failed attach SHALL report the created instance and the failed step, and any initial task SHALL be reported as `not_run`.
+`agents.provision` SHALL accept optional `toolchain` and require `toolchains.attach` for explicit inputs. Omission SHALL select only the fixed agent view under the provisioning grant. Any build beyond seeded assembly SHALL require `toolchains.build`. ExOS SHALL check the requesting principal’s grants before creation and bind all steps, including any #23 skill pins, to one approval. ExOS SHALL follow #13’s provisioning order. Create or adopt a stopped container, attach the resolved view, start the container with the runner held, attach any subscription slot and isolate its skill root, install the approved skills, enable access and attach the model grant, check sign-in, attach any approved worktree, then start the runner and wait for readiness before dispatching the initial task. Failure before task dispatch SHALL report completed effects, the failed step and any initial task as `not_run`, without replay.
+
+#### Scenario: Implicit agent view
+
+- **WHEN** a caller with provisioning authority and no toolchain grants requests pi alone and no build beyond seeded assembly is required
+- **THEN** the approved plan attaches the pinned pi view before boot without granting standalone attach authority.
 
 #### Scenario: Missing grant
 
