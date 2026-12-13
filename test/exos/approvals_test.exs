@@ -1,7 +1,7 @@
 defmodule ExOS.ApprovalsTest do
   use ExOS.DataCase, async: false
 
-  alias ExOS.Capability.{Approval, Approvals, Audit, Registry}
+  alias ExOS.Capability.{Approval, Approvals, Audit, Registry, Runtime}
   alias ExOS.{Dispatcher, Journal}
   alias ExOS.Journal.Entry
 
@@ -48,10 +48,18 @@ defmodule ExOS.ApprovalsTest do
         end)
 
       case document do
-        "exception" -> raise "sensitive detail"
-        "malformed" -> {:ok, %{"removed" => "unknown"}}
-        "timeout" -> Process.sleep(:infinity)
-        _ -> {:ok, %{"removed" => removed}}
+        "exception" ->
+          raise "sensitive detail"
+
+        "malformed" ->
+          {:ok, %{"removed" => "unknown"}}
+
+        "timeout" ->
+          send(ExOS.ApprovalsTest, :effect_done)
+          Process.sleep(:infinity)
+
+        _ ->
+          {:ok, %{"removed" => removed}}
       end
     end
   end
@@ -277,6 +285,8 @@ defmodule ExOS.ApprovalsTest do
   end
 
   test "exceptions, malformed results and timeout leave a recorded indeterminate outcome" do
+    dispatch_limits(%{timeout_ms: 300})
+
     for document <- ~w(exception malformed timeout) do
       input = %{@input | "document" => document}
       assert_indeterminate(input)
@@ -285,16 +295,91 @@ defmodule ExOS.ApprovalsTest do
     end
   end
 
-  test "a full worker pool cannot cause an admitted destructive attempt to replay" do
-    for _ <- 1..8 do
-      {:ok, worker} =
-        Task.Supervisor.start_child(ExOS.DispatchWorkers, fn -> Process.sleep(15_000) end)
+  test "a full worker pool rejects a mutation before spending its approval" do
+    id = approved()
 
-      on_exit(fn -> Task.Supervisor.terminate_child(ExOS.DispatchWorkers, worker) end)
+    workers =
+      for _ <- 1..8 do
+        {:ok, worker} =
+          Task.Supervisor.start_child(ExOS.DispatchWorkers, fn -> Process.sleep(15_000) end)
+
+        worker
+      end
+
+    try do
+      assert {:error, %{code: :limit_exceeded, correlation_id: correlation}} = execute(id)
+      assert is_nil(Repo.get!(Approval, id).intent_sequence)
+      operator = %{@owner | scopes: ["journal.read"]}
+      assert {:ok, [%{kind: "capability_denied"}]} = Audit.lookup(operator, correlation)
+      untouched()
+    after
+      Enum.each(workers, &Task.Supervisor.terminate_child(ExOS.DispatchWorkers, &1))
     end
 
-    assert_indeterminate(@input)
+    assert {:ok, _} = execute(id)
+    assert_received {:called, _, @input}
+    assert {:error, %{code: :approval_required}} = execute(id)
+    refute_received {:called, _, _}
+  end
+
+  test "oversized previews leave no request and oversized mutation results stay indeterminate" do
+    id = approved()
+    dispatch_limits(%{max_output_bytes: 1})
+
+    assert {:error, %{code: :limit_exceeded}} =
+             Dispatcher.dry_run(@caller, @operation, "1", @input)
+
+    assert Repo.aggregate(Approval, :count) == 1
+    assert {:error, %{code: :indeterminate}} = execute(id)
+    assert_received {:called, _, @input}
+    assert {:error, %{code: :approval_required}} = execute(id)
+    refute_received {:called, _, _}
+  end
+
+  test "startup without policy reports the fault and refuses mutations" do
+    id = approved()
+    Application.delete_env(:exos, Dispatcher)
+    assert ExUnit.CaptureLog.capture_log(fn -> restart_runtime() end) =~ "No capability policy"
+    assert [] == Dispatcher.discover(@caller, %{"profile" => "alpha"})
+    assert {:error, %{code: :unavailable}} = Dispatcher.dry_run(@caller, @operation, "1", @input)
+    assert {:error, %{code: :approval_required}} = execute(id)
+    assert is_nil(Repo.get!(Approval, id).intent_sequence)
     untouched()
+  end
+
+  test "restart records an interrupted mutation exactly once without invoking it again" do
+    input = %{@input | "document" => "timeout"}
+    Agent.update(Delete, fn _ -> ["timeout"] end)
+    id = approved(input)
+    {caller, ref} = spawn_monitor(fn -> execute(id, input) end)
+    assert_receive {:called, %{correlation_id: correlation}, ^input}, 1_000
+    assert_receive :effect_done, 1_000
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^caller, :killed}, 1_000
+
+    operator = %{@owner | scopes: ["journal.read"]}
+    assert {:ok, [intent]} = Audit.lookup(operator, correlation)
+    assert {:error, :dispatch_active} = Audit.reconcile()
+    restart_runtime()
+    assert {:ok, [^intent, outcome]} = Audit.lookup(operator, correlation)
+    assert outcome.kind == "capability_outcome"
+    assert outcome.principal == @caller.principal
+    assert outcome.metadata["code"] == "indeterminate"
+    assert outcome.metadata["recovery"] == "restart"
+    assert outcome.metadata["intent_sequence"] == intent.sequence
+    assert outcome.metadata["approval_id"] == id
+    restart_runtime()
+    assert {:ok, [^intent, ^outcome]} = Audit.lookup(operator, correlation)
+    assert {:ok, 4} = Journal.verify_chain()
+    assert {:error, %{code: :approval_required}} = execute(id, input)
+    assert Agent.get(Delete, & &1) == []
+    refute_received {:called, _, _}
+  end
+
+  defp restart_runtime do
+    :ok = Supervisor.terminate_child(ExOS.Supervisor, Runtime)
+    {:ok, _} = Supervisor.restart_child(ExOS.Supervisor, Runtime)
+    :ok = Registry.register(Delete)
   end
 
   test "revoking requester access while the writer is busy prevents consumption" do
@@ -325,6 +410,7 @@ defmodule ExOS.ApprovalsTest do
   end
 
   test "concurrent dispatches commit exactly one intent and invoke the handler once" do
+    dispatch_limits(%{max_concurrent: 16, per_principal: 16})
     id = approved()
 
     outcomes =
@@ -361,8 +447,23 @@ defmodule ExOS.ApprovalsTest do
     WHEN NEW.kind = 'capability_outcome' BEGIN SELECT RAISE(ABORT, 'failed outcome'); END
     """)
 
-    assert {:error, %{code: :indeterminate}} = execute(id)
+    assert {:error, %{code: :indeterminate, correlation_id: correlation}} = execute(id)
     assert_received {:called, _, @input}
+    :ok = Supervisor.terminate_child(ExOS.Supervisor, Runtime)
+
+    try do
+      assert {:error, _} = Supervisor.restart_child(ExOS.Supervisor, Runtime)
+      refute Process.whereis(ExOS.DispatchWorkers)
+      refute Process.whereis(Registry)
+    after
+      Repo.query!("DROP TRIGGER block_outcome")
+      {:ok, _} = Supervisor.restart_child(ExOS.Supervisor, Runtime)
+      :ok = Registry.register(Delete)
+    end
+
+    operator = %{@owner | scopes: ["journal.read"]}
+    assert {:ok, [_, outcome]} = Audit.lookup(operator, correlation)
+    assert outcome.metadata["recovery"] == "restart"
     assert {:error, %{code: :approval_required}} = execute(id)
     refute_received {:called, _, _}
   end

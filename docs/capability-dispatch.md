@@ -118,6 +118,25 @@ The host refuses new requests, decisions and execution while its clock trails th
 
 Consumption and the mutation intent commit in one SQLite transaction. Only the winning dispatch can proceed. The worker rechecks the binding, permissions and expiry before invoking the handler. Once committed, an approval stays spent even if the worker stops or the outcome cannot be recorded. Investigate an `:indeterminate` result before attempting any further operation.
 
+## Configure admission limits
+
+These host defaults apply to local capability dispatch. Supply the complete map to override them.
+
+```elixir
+config :exos, ExOS.Capability.Budget, %{
+  max_concurrent: 8,
+  per_principal: 2,
+  timeout_ms: 5_000,
+  max_output_bytes: 65_536
+}
+```
+
+All four values must be positive integers. The host permits up to 64 concurrent workers, a per-principal limit up to the host limit, a worker deadline up to 300,000 ms and an output limit up to 4,194,304 bytes. Invalid configuration makes dispatch and previews unavailable.
+
+Each execution reserves a slot before recording intent or consuming approval. A principal shares its allowance across targets and gateways. At capacity the caller receives `:limit_exceeded` and the journal records a denial. No worker starts. A still-valid approval remains available for an explicit later call. A worker retains its slot and deadline even if its caller exits. Journal writes have separate deadlines.
+
+The byte limit covers the canonical JSON encoding of the successful result or complete dry-run preview. An oversized preview creates no approval request. An oversized result or worker timeout returns `:limit_exceeded` for reads and `:indeterminate` after a destructive intent. Handlers must also bound their own resource use while producing results.
+
 ## Durable audit
 
 Use the existing [execution journal](../openspec/changes/add-execution-journal/design.md) for intents, audit events and approval decisions. ExOS stores it through Ecto in the service account's private SQLite database, with WAL and full synchronous commits. Keep the directory, database and WAL files outside agent workspaces and inaccessible to workload accounts. The journal writer serializes commits. SQLite triggers block updates and deletes, and the hash chain supports local integrity checks. Protecting against a privileged rewrite or rollback requires independently retained checkpoints.
@@ -131,11 +150,19 @@ Each dispatch has one correlation ID. Entries include sequence, time and known g
 | `approval_requested` | The dry run records its plan digest and expiry. |
 | `approval_decided` | An authorized approver approves or denies the matching preview. |
 | `approval_expired` | An attempt observes expiry and commits the terminal marker with the journal event. |
-| `capability_denied` | The operation is unavailable or the arguments fail validation. No handler runs. |
+| `capability_denied` | Authorization, validation or admission fails. No handler runs. |
 | `capability_intent` | The initial policy and input checks pass. The dispatcher waits for commit, then rechecks registration and authorization in the worker before calling the handler. |
 | `capability_outcome` | The attempt ends. The entry links to the intent sequence and records a stable code such as `ok`, `revoked`, `failed` or `limit_exceeded`. |
 
-Failure to commit an intent blocks the handler and returns `:journal_unavailable`. Failure to commit an outcome withholds the result and returns `:journal_unavailable` for a read or `:indeterminate` for a destructive operation. A caller exit or service interruption can also leave an intent without an outcome. Treat that history as incomplete and never infer that the handler ran or retry automatically. Restart reconciliation belongs to task 3.4.
+Failure to commit an intent blocks the handler and returns `:journal_unavailable`. Failure to commit an outcome withholds the result and returns `:journal_unavailable` for a read or `:indeterminate` for a destructive operation. A caller exit or service interruption can also leave an intent without an outcome.
+
+### Recover after interruption
+
+Before starting workers or accepting registrations, ExOS checks the journal for intents without outcomes. The current handlers provide no independent way to verify completion. For each incomplete intent, ExOS appends one `capability_outcome` with code `indeterminate`, recovery marker `restart`, the original correlation ID, intent sequence and any approval ID. A unique index prevents a second outcome. Recovery never invokes a handler or restores a spent approval.
+
+If recovery cannot read or commit the journal, the runtime fails to start. Check the service logs, database access and free space, then restart with the intact journal. Missing dispatch policy logs a warning and denies operations until the host installs grants. Restore the trusted configuration and registrations before resuming work.
+
+Use operator lookup to inspect the interrupted request. Compare the target's actual state with the intended change before deciding whether to request a fresh approval. An incomplete intent alone cannot prove whether the effect occurred.
 
 ### Operator lookup
 
@@ -165,4 +192,4 @@ Every dispatch generates a UUIDv7 correlation ID and returns one of these shapes
 - `{:ok, %{correlation_id: id, result: %{"ready" => true, "count" => 2}}}`
 - `{:error, %{correlation_id: id, code: :not_found}}`
 
-Eight supervised workers can run concurrently. A full pool or a five-second worker timeout returns `:limit_exceeded` for reads or `:indeterminate` after a destructive intent. Journal writes have separate deadlines. The dispatcher never retries a handler.
+The dispatcher never retries a handler. See [admission limits](#configure-admission-limits) for the distinction between capacity denial and a limit reached during execution.

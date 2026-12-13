@@ -7,6 +7,7 @@ defmodule ExOS.DataCase do
   use ExUnit.CaseTemplate
 
   alias Ecto.Adapters.SQL.Sandbox
+  alias ExOS.Capability.Budget
 
   using do
     quote do
@@ -21,6 +22,20 @@ defmodule ExOS.DataCase do
     pid = Sandbox.start_owner!(ExOS.Repo, shared: not tags[:async])
     on_exit(fn -> Sandbox.stop_owner(pid) end)
     :ok
+  end
+
+  def dispatch_limits(overrides) do
+    previous = Application.fetch_env(:exos, Budget)
+    {:ok, limits} = Budget.limits()
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:exos, Budget, value)
+        :error -> Application.delete_env(:exos, Budget)
+      end
+    end)
+
+    Application.put_env(:exos, Budget, Map.merge(limits, overrides))
   end
 
   @doc "Runs a change while the dispatch task is queued at the journal writer."
