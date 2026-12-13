@@ -5,7 +5,7 @@ defmodule ExOS.Dispatcher do
   Discovery never grants permission to invoke a capability.
   """
 
-  alias ExOS.Capability.{Policy, Registry, Schema}
+  alias ExOS.Capability.{Audit, Policy, Registry, Schema}
   alias ExOS.UUIDv7
 
   @timeout 5_000
@@ -46,15 +46,22 @@ defmodule ExOS.Dispatcher do
   def dispatch(caller, operation_id, version, input) do
     id = UUIDv7.generate()
 
-    outcome =
-      case run(fn -> invoke(caller, operation_id, version, input, id) end) do
-        :denied -> Policy.deny(caller, operation_id, id)
-        result -> result
-      end
-
-    case outcome do
+    case attempt(caller, operation_id, version, input, id) do
       {:ok, result} -> {:ok, %{correlation_id: id, result: result}}
       {:error, code} -> {:error, %{correlation_id: id, code: code}}
+    end
+  end
+
+  defp attempt(caller, operation_id, version, input, id) do
+    with {:ok, descriptor, module} <- authorize(caller, operation_id, version, input),
+         context =
+           caller |> Map.take([:gateway, :principal, :target]) |> Map.put(:correlation_id, id),
+         {:ok, intent} <- Audit.intent(context, descriptor) do
+      result = run(fn -> invoke(caller, context, descriptor, module, input) end)
+      Audit.finish(intent, result)
+    else
+      {:error, :journal_unavailable} = error -> error
+      {:error, code} -> Audit.reject(caller, operation_id, id, code)
     end
   end
 
@@ -93,21 +100,30 @@ defmodule ExOS.Dispatcher do
     end
   end
 
-  defp invoke(caller, operation_id, version, input, id) do
-    with {:ok, %{contract_version: ^version} = descriptor, module, bindings} <-
-           resolve(caller, operation_id),
-         :ok <- authorize_input(descriptor, input, bindings) do
-      context =
-        caller |> Map.take([:gateway, :principal, :target]) |> Map.put(:correlation_id, id)
-
-      validate_result(module.execute(context, input), descriptor)
-    else
-      {:error, :invalid_input} = error -> error
-      _ -> :denied
+  # Policy and registration can change while the intent is waiting for SQLite.
+  # Never run a replacement binding under an earlier binding's intent.
+  defp invoke(caller, context, descriptor, module, input) do
+    case authorize(caller, descriptor.operation_id, descriptor.contract_version, input) do
+      {:ok, ^descriptor, ^module} -> validate_result(module.execute(context, input), descriptor)
+      _ -> :revoked
     end
   catch
     # Keep adapter exceptions, exit reasons and private values out of task reports.
     _, _ -> {:error, :failed}
+  end
+
+  defp authorize(caller, operation_id, version, input) do
+    case resolve(caller, operation_id) do
+      {:ok, %{contract_version: ^version} = descriptor, module, bindings} ->
+        cond do
+          not Schema.accepts?(descriptor.input_schema, input) -> {:error, :invalid_input}
+          Map.take(input, descriptor.resource_fields) in bindings -> {:ok, descriptor, module}
+          true -> {:error, :unavailable}
+        end
+
+      _ ->
+        {:error, :unavailable}
+    end
   end
 
   defp resolve(caller, id) when is_binary(id) and byte_size(id) <= 128 do
@@ -122,14 +138,6 @@ defmodule ExOS.Dispatcher do
   end
 
   defp resolve(_, _), do: {:error, :unavailable}
-
-  defp authorize_input(descriptor, input, bindings) do
-    cond do
-      not Schema.accepts?(descriptor.input_schema, input) -> {:error, :invalid_input}
-      Map.take(input, descriptor.resource_fields) in bindings -> :ok
-      true -> :denied
-    end
-  end
 
   defp validate_result({:ok, result}, descriptor) do
     if Schema.accepts?(descriptor.result_schema, result),
