@@ -3,7 +3,7 @@ defmodule ExOS.Inspection.LinuxTest do
 
   alias ExOS.Capability.{Registry, Schema}
   alias ExOS.{Catalog, Dispatcher}
-  alias ExOS.Inspection.Linux
+  alias ExOS.Inspection.{Linux, Proc}
 
   @first %{
     cpu: {0, "cpu 100 10 20 500 10 1 2 0 60 2\ncpu0 33 3 4 250 8 1 1 0 20 0\n"},
@@ -59,6 +59,42 @@ defmodule ExOS.Inspection.LinuxTest do
              "uptime_available" => true,
              "uptime_ms" => 12_345_070
            }
+  end
+
+  @tag :tmp_dir
+  test "the reader accepts exactly 256 KiB and rejects a longer file with a valid prefix", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "diskstats")
+    rows = elem(@last.disk, 1)
+    complete = :binary.copy(" ", 256 * 1024 - byte_size(rows)) <> rows
+    File.write!(path, complete)
+    assert {time, ^complete} = Proc.read(:disk, dir)
+    assert is_integer(time)
+
+    assert %{"disk_peak_busy_basis_points" => 2500} =
+             Proc.measure(:disk, @first.disk, {500_010, complete})
+
+    File.write!(path, "\n", [:append])
+    rejected = Proc.read(:disk, dir)
+    assert rejected == :unavailable
+    sample = Linux.sample(@first, %{@last | disk: rejected})
+    refute sample["disk_available"]
+    refute Map.has_key?(sample, "disk_peak_busy_basis_points")
+    assert sample["network_rx_bytes_per_second"] == 200
+    assert sample["memory_used_bytes"] == 3_145_728
+  end
+
+  @tag :tmp_dir
+  test "a missing proc file fails independently of readable files", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, "uptime"), "12345.07 76543.21\n")
+    memory = Proc.read(:memory, dir)
+    assert memory == :unavailable
+    sample = Linux.sample(@first, %{@last | memory: memory, uptime: Proc.read(:uptime, dir)})
+    refute sample["memory_available"]
+    refute Map.has_key?(sample, "memory_used_bytes")
+    assert sample["uptime_ms"] == 12_345_070
+    assert sample["cpu_busy_basis_points"] == 3000
   end
 
   test "a missing source omits only that group's values" do

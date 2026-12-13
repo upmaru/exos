@@ -2,27 +2,30 @@ defmodule ExOS.Inspection.Proc do
   @moduledoc false
 
   @paths %{
-    cpu: "/proc/stat",
-    memory: "/proc/meminfo",
-    uptime: "/proc/uptime",
-    disk: "/proc/diskstats",
-    network: "/proc/net/dev"
+    cpu: "stat",
+    memory: "meminfo",
+    uptime: "uptime",
+    disk: "diskstats",
+    network: "net/dev"
   }
   @max_bytes 262_144
   @max_integer 9_007_199_254_740_991
 
   # Procfs files commonly report a size of zero. Limit the bytes actually
   # read and never parse a truncated prefix as a complete device list.
-  def read(source) do
+  def read(source, root \\ "/proc") do
     start = System.monotonic_time(:microsecond)
 
     bytes =
-      @paths
-      |> Map.fetch!(source)
+      root
+      |> Path.join(Map.fetch!(@paths, source))
       |> File.stream!(16_384, [:raw])
       |> Enum.reduce_while(<<>>, &append/2)
 
-    {div(start + System.monotonic_time(:microsecond), 2), bytes}
+    case bytes do
+      :unavailable -> :unavailable
+      data -> {div(start + System.monotonic_time(:microsecond), 2), data}
+    end
   rescue
     _ in [File.Error, IO.StreamError] -> :unavailable
   end
