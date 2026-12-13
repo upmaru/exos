@@ -21,7 +21,7 @@ defmodule ExOS.Web.Endpoint do
     parsers: [:json],
     body_reader: {Receiver, :read_body, []},
     pass: ["application/json"],
-    json_decoder: Phoenix.json_library(),
+    json_decoder: ExOS.Web.RequestJSON,
     length: 4_194_304
   )
 

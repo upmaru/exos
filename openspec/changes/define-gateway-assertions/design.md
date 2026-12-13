@@ -137,7 +137,7 @@ Canonical form:
 
 - **Lifetime.** `deadline - issued_at` must be greater than 0 and at most 300,000 ms. A request is admitted at its start, so a long `docker build` needs only a short assertion. An upgraded stream's lifetime is bounded by revocation, not by the deadline.
 - **Skew.** 30,000 ms. ExOS refuses `issued_at > now + skew` as not yet valid and `now > deadline + skew` as expired. The VZ guest takes its clock from the Mac; a Pi without a real-time clock may be far off until NTP syncs, which this refuses rather than trusts.
-- **Replay window.** ExOS stores `(gateway, id)` with `deadline + skew` in the replay table, in the same transaction as the `routed_request` journal entry. The unique key makes a second use fail, and a row is pruned only after its expiry has passed, when the expiry check alone refuses the assertion. The table is in the SQLite database, so a restart does not reopen the window.
+- **Replay window.** ExOS stores `(gateway, id)` with `deadline + skew` in the replay table, in the same transaction as the `routed_request` journal entry. The unique key makes a second use fail, and a row is pruned only when its expiry is strictly earlier than `now - skew`. This retains the claim through any backward adjustment the high-water check can accept. The table is in the SQLite database, so a restart does not reopen the window.
 - **Clock regression.** If the clock moves backwards, pruned IDs could become fresh again. The journal's latest `recorded_at` is a persisted high-water mark: while `now` is more than the skew behind it, admission answers `503 clock_unreliable` and admits nothing.
 
 ### 6. Bodies: inline digest or streamed trailer

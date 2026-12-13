@@ -83,10 +83,9 @@ defmodule ExOS.Web.ReceiverTest do
     private: key
   } do
     conn = admitted(key)
-    # Execution dispatch is a separate slice. The verified request falls through
-    # to the existing unknown route until a controller owns it.
-    assert %{"error" => %{"code" => "unknown_route"}} =
-             conn |> post("/executions", @bytes) |> json_response(404)
+
+    assert %{"error" => %{"code" => "invalid_submission"}} =
+             conn |> post("/executions", @bytes) |> json_response(400)
 
     assert %{"error" => %{"code" => "assertion_replayed"}} =
              conn |> post("/executions", @bytes) |> json_response(401)

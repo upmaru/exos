@@ -30,6 +30,15 @@ defmodule ExOS.Journal do
   @genesis String.duplicate("0", 64)
   @domain "exos-journal/1" <> <<0>>
 
+  @doc "Appends as part of a larger write owned by the journal writer."
+  def append_in_transaction(attrs, now) do
+    if self() == Process.whereis(Writer) and Repo.in_transaction?() do
+      insert_entry(attrs, now)
+    else
+      {:error, :journal_unavailable}
+    end
+  end
+
   @type attrs :: %{
           required(:kind) => String.t(),
           optional(:target) => String.t() | nil,

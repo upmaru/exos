@@ -25,6 +25,15 @@ defmodule ExOS.Web.Receiver do
     end
   end
 
+  def call(%{method: "GET", path_info: ["executions", _id]} = conn, _opts) do
+    with {:ok, admitted} <- delivery(conn),
+         :ok <- empty_body(conn, admitted) do
+      assign(conn, :admitted, admitted)
+    else
+      {:error, error} -> conn |> AdmissionController.refused(error) |> halt()
+    end
+  end
+
   def call(conn, _opts), do: conn
 
   # Plug.Parsers must decode the exact verified bytes. A second adapter
@@ -50,14 +59,19 @@ defmodule ExOS.Web.Receiver do
   end
 
   def upgrade(conn) do
-    with {:ok, %{assertion: assertion} = admitted} <- delivery(conn) do
-      if assertion.body == %{length: 0, sha256: Assertion.empty_sha256()} and
-           get_req_header(conn, "content-length") in [[], ["0"]] and
-           get_req_header(conn, "transfer-encoding") == [] do
-        {:ok, assertion}
-      else
-        {:error, Admission.body_failure(admitted)}
-      end
+    with {:ok, admitted} <- delivery(conn),
+         :ok <- empty_body(conn, admitted) do
+      {:ok, admitted.assertion}
+    end
+  end
+
+  defp empty_body(conn, admitted) do
+    if admitted.assertion.body == %{length: 0, sha256: Assertion.empty_sha256()} and
+         get_req_header(conn, "content-length") in [[], ["0"]] and
+         get_req_header(conn, "transfer-encoding") == [] do
+      :ok
+    else
+      {:error, Admission.body_failure(admitted)}
     end
   end
 
