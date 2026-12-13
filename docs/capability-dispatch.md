@@ -1,6 +1,6 @@
 # Capability dispatch
 
-Trusted Elixir adapters can describe and invoke registered reads and approved destructive operations through `ExOS.Dispatcher`. The release starts with an empty registry and no grants. The examples use [read](../test/exos/dispatcher_test.exs) and [deletion](../test/exos/approvals_test.exs) fixtures. No production operation is enabled.
+Trusted Elixir adapters can describe and invoke registered reads and approved destructive operations through `ExOS.Dispatcher`. The release starts with an empty registry and no grants. See [Linux host inspection](system-inspection.md) for an opt-in host read. The examples below use [read](../test/exos/dispatcher_test.exs) and [deletion](../test/exos/approvals_test.exs) fixtures.
 
 [HTTP execution intake](execution-intake.md) dispatches reads after committing a unique receipt. It checks both intake and capability grants. Destructive operations still require the trusted local approval flow. The gateway cannot supply an approval in the submission.
 

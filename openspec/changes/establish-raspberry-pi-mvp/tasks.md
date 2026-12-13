@@ -30,7 +30,7 @@ Groups identify prerequisites. Tasks within a group are ordered. Use portable fi
 
 ## 5. Native system inspection (requires 2 and 3)
 
-- [ ] 5.1 Collect CPU, memory, disk, network and uptime from Linux data sources. Test units, interval interpretation and partial results with a missing source. Cross-check a sample on a booted Linux host.
+- [x] 5.1 Collect CPU, memory, disk, network and uptime from Linux data sources. Test units, interval interpretation and partial results with a missing source. Cross-check a sample on a booted Linux host.
 - [ ] 5.2 Add service health and BEAM measurements. Publish the supported fields and demonstrate both an authorized sample and denial for a workspace-only agent.
 
 ## 6. Workspace filesystem (requires 2 and 3)
