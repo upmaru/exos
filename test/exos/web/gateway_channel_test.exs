@@ -4,7 +4,7 @@ defmodule ExOS.Web.GatewayChannelTest do
   import Ecto.Query, only: [from: 2]
   import Phoenix.ChannelTest
 
-  alias ExOS.{Admission, Assertion, Journal, UUIDv7}
+  alias ExOS.{Admission, Assertion, Executions, GatewayReadFixture, Journal, UUIDv7}
   alias ExOS.Assertion.Headers
   alias ExOS.Gateway.Keys
   alias ExOS.Journal.Entry
@@ -16,6 +16,7 @@ defmodule ExOS.Web.GatewayChannelTest do
   @uri "/socket/websocket?vsn=2.0.0"
 
   setup do
+    GatewayReadFixture.install()
     {public, private} = keypair()
     :ok = Keys.put(seed(public))
     on_exit(fn -> Keys.put({:error, :no_seed}) end)
@@ -32,15 +33,66 @@ defmodule ExOS.Web.GatewayChannelTest do
   end
 
   defp payload(private, overrides \\ %{}) do
-    defaults = %{"method" => "JOIN", "host" => @host, "path" => "/" <> @topic}
+    defaults = %{
+      "method" => "JOIN",
+      "host" => @host,
+      "path" => "/" <> @topic,
+      "api_version" => "1",
+      "scopes" => ["executions.read"]
+    }
+
     %{"assertion" => Assertion.sign(claims(Map.merge(defaults, overrides)), private)}
   end
 
-  test "an admitted upgrade works once over the Unix socket", %{request: request, sequence: seq} do
+  defp resume(key, topic, cursor, extra \\ %{}) do
+    key
+    |> payload(Map.put(extra, "path", "/#{topic}?after=#{cursor}"))
+    |> Map.put("after", cursor)
+  end
+
+  defp submit(key, principal \\ "owner") do
+    step = %{
+      "step_id" => "read",
+      "operation_id" => "fixture.read",
+      "contract_version" => "1",
+      "input" => GatewayReadFixture.input()
+    }
+
+    body = %{"dispatch_id" => assertion_id(), "steps" => [step]}
+    bytes = Jason.encode!(body)
+    headers = [{"content-type", "application/json"}]
+
+    signed =
+      claims(%{
+        "method" => "POST",
+        "host" => @host,
+        "path" => "/executions",
+        "principal" => principal,
+        "api_version" => "1",
+        "scopes" => GatewayReadFixture.scopes(),
+        "headers_sha256" => Headers.sha256(headers),
+        "body" => %{
+          "length" => byte_size(bytes),
+          "sha256" => Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+        }
+      })
+
+    request = signed_request(signed, key, headers)
+    {:ok, admission} = Admission.admit(request)
+    {:ok, delivery} = Admission.deliver(request, admission.journal_sequence)
+    {:ok, receipt} = Executions.submit(delivery, body)
+    receipt
+  end
+
+  defp start_gateway do
     path = Path.join(System.tmp_dir!(), "gateway-#{System.unique_integer([:positive])}.sock")
     on_exit(fn -> File.rm(path) end)
     start_supervised!({Bandit, plug: @endpoint, ip: {:local, path}, port: 0, startup_log: false})
+    path
+  end
 
+  test "an admitted upgrade works once over the Unix socket", %{request: request, sequence: seq} do
+    path = start_gateway()
     assert upgrade(path, request.assertion, seq + 1) =~ "HTTP/1.1 401"
     assert upgrade(path, request.assertion, seq) =~ "HTTP/1.1 101"
     assert upgrade(path, request.assertion, seq) =~ "HTTP/1.1 401"
@@ -48,7 +100,13 @@ defmodule ExOS.Web.GatewayChannelTest do
   end
 
   defp upgrade(path, signed, seq) do
-    {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false])
+    {socket, response} = connect_gateway(path, signed, seq)
+    :gen_tcp.close(socket)
+    response
+  end
+
+  defp connect_gateway(path, signed, seq) do
+    {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false, packet: :line])
 
     request = [
       "GET #{@uri} HTTP/1.1",
@@ -65,8 +123,69 @@ defmodule ExOS.Web.GatewayChannelTest do
 
     :ok = :gen_tcp.send(socket, Enum.join(request, "\r\n"))
     {:ok, response} = :gen_tcp.recv(socket, 0, 2_000)
-    :gen_tcp.close(socket)
-    response
+    {socket, response}
+  end
+
+  test "the signed Unix WebSocket replays and continues after a renewal", %{
+    request: request,
+    sequence: seq,
+    private: key
+  } do
+    receipt = submit(key)
+    cursor = receipt.journal_sequence - 1
+    {ws, "HTTP/1.1 101" <> _} = connect_gateway(start_gateway(), request.assertion, seq)
+    skip_headers(ws)
+    :ok = :inet.setopts(ws, packet: :raw)
+    send_frame(ws, "1", "phx_join", resume(key, @topic, cursor))
+    assert [_, "1", @topic, "phx_reply", %{"status" => "ok"}] = frame(ws)
+    assert_frame(ws, receipt, receipt.journal_sequence, "succeeded")
+
+    send_frame(ws, "2", "renew", resume(key, @topic, cursor))
+    assert [_, "2", @topic, "phx_reply", %{"status" => "ok"}] = frame(ws)
+    next = submit(key)
+    assert_frame(ws, next, next.journal_sequence - 2, "recorded")
+    assert_frame(ws, next, next.journal_sequence - 1, "running")
+    assert_frame(ws, next, next.journal_sequence, "succeeded")
+    Application.delete_env(:exos, Executions)
+    assert [_, _, @topic, "phx_close", _] = frame(ws)
+    :gen_tcp.close(ws)
+  end
+
+  defp skip_headers(ws) do
+    case :gen_tcp.recv(ws, 0, 2_000) do
+      {:ok, "\r\n"} -> :ok
+      {:ok, _} -> skip_headers(ws)
+    end
+  end
+
+  # Phoenix V2 text frames. The ML-DSA-65 assertion always requires a
+  # masked client frame with a 16-bit extended length.
+  defp send_frame(ws, ref, event, payload) do
+    data = Jason.encode!(["1", ref, @topic, event, payload])
+    mask = :crypto.strong_rand_bytes(4)
+    stream = :binary.copy(mask, div(byte_size(data) + 3, 4))
+    masked = :crypto.exor(data, binary_part(stream, 0, byte_size(data)))
+    :ok = :gen_tcp.send(ws, [<<0x81, 0xFE, byte_size(data)::16>>, mask, masked])
+  end
+
+  defp frame(ws) do
+    {:ok, <<0x81, length>>} = :gen_tcp.recv(ws, 2, 2_000)
+
+    size =
+      if length == 126 do
+        {:ok, <<extended::16>>} = :gen_tcp.recv(ws, 2, 2_000)
+        extended
+      else
+        length
+      end
+
+    {:ok, bytes} = :gen_tcp.recv(ws, size, 2_000)
+    Jason.decode!(bytes)
+  end
+
+  defp assert_frame(ws, receipt, sequence, stage) do
+    assert [_, nil, @topic, "execution", event] = frame(ws)
+    assert event == %{"execution_id" => receipt.id, "sequence" => sequence, "stage" => stage}
   end
 
   test "an unadmitted request or a signed substitution cannot consume an upgrade", %{
@@ -148,12 +267,127 @@ defmodule ExOS.Web.GatewayChannelTest do
     socket: socket,
     private: key
   } do
-    for topic <- ["executions:#{UUIDv7.generate()}", "workloads:#{host_id()}"] do
+    receipt = submit(key)
+
+    for topic <- ["executions:#{receipt.id}", "workloads:#{host_id()}"] do
       assert {:ok, _, _} = join(socket, topic, payload(key, %{"path" => "/" <> topic}))
     end
 
+    for topic <- ["executions:1", "executions:#{UUIDv7.generate()}"] do
+      assert {:error, %{"error" => %{"code" => "unknown_route"}}} =
+               join(socket, topic, payload(key, %{"path" => "/" <> topic}))
+    end
+  end
+
+  test "activity filters foreign executions and crosses invisible pages without leaking payloads",
+       %{socket: socket, private: key} do
+    grants = Application.fetch_env!(:exos, Executions)
+    owner = Map.fetch!(grants, {"macus", "owner", host_id()})
+    Application.put_env(:exos, Executions, Map.put(grants, {"macus", "other", host_id()}, owner))
+    foreign = submit(key, "other")
+    topic = "executions:" <> foreign.id
+
     assert {:error, %{"error" => %{"code" => "unknown_route"}}} =
-             join(socket, "executions:1", payload(key, %{"path" => "/executions:1"}))
+             join(socket, topic, resume(key, topic, 0))
+
+    for _ <- 1..65, do: assert({:ok, _} = Journal.append(%{kind: "unrelated"}))
+    receipt = submit(key)
+    assert {:ok, _, _} = join(socket, @topic, resume(key, @topic, 0))
+    assert_progress(receipt)
+    submit(key, "other")
+    assert_progress(submit(key))
+    refute_push "execution", _
+  end
+
+  test "the execution cursor is exclusive and restricted to the named receipt", %{
+    socket: socket,
+    private: key
+  } do
+    %{id: id, journal_sequence: last} = submit(key)
+    topic = "executions:" <> id
+    submit(key)
+    cursor = last - 1
+    assert {:ok, _, joined} = join(socket, topic, resume(key, topic, cursor))
+    assert_push "execution", %{execution_id: ^id, stage: "succeeded", sequence: ^last}, 1_000
+    ref = push(joined, "renew", resume(key, topic, cursor + 1))
+    assert_reply ref, :error, %{"error" => %{"code" => "request_mismatch", "field" => "path"}}
+    refute_push "execution", _, 300
+  end
+
+  test "a fresh renewal keeps the delivered position and cannot be replayed", %{
+    socket: socket,
+    private: key
+  } do
+    first = submit(key)
+    params = resume(key, @topic, 0, %{"deadline" => now() + 1_000})
+    assert {:ok, _, joined} = join(socket, @topic, params)
+    assert_progress(first)
+    renewal = resume(key, @topic, 0)
+    ref = push(joined, "renew", renewal)
+    assert_reply ref, :ok, %{}, 1_000
+    ref = push(joined, "renew", renewal)
+    assert_reply ref, :error, %{"error" => %{"code" => "assertion_replayed"}}, 1_000
+    refute_push "execution", _, 1_100
+    assert_progress(submit(key))
+  end
+
+  test "a stream needs the current API, signed read scope and own-history grant", %{
+    socket: socket,
+    private: key
+  } do
+    for overrides <- [%{"api_version" => "2"}, %{"scopes" => ["executions.submit"]}] do
+      assert {:error, %{"error" => %{"code" => "unknown_route"}}} =
+               join(socket, @topic, payload(key, overrides))
+    end
+
+    Application.delete_env(:exos, Executions)
+
+    assert {:error, %{"error" => %{"code" => "unknown_route"}}} =
+             join(socket, @topic, payload(key))
+  end
+
+  test "revocation suppresses already committed events awaiting delivery", %{
+    socket: socket,
+    private: key
+  } do
+    submit(key)
+    assert {:ok, _, joined} = join(socket, @topic, payload(key))
+    monitor = Process.monitor(joined.channel_pid)
+    :ok = :sys.suspend(joined.channel_pid)
+
+    try do
+      submit(key)
+      Application.delete_env(:exos, Executions)
+    after
+      :ok = :sys.resume(joined.channel_pid)
+    end
+
+    assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_500
+    refute_push "execution", _
+  end
+
+  test "idle streams close on grant withdrawal or replacement of the signing key", %{
+    socket: socket,
+    private: key
+  } do
+    assert {:ok, _, joined} = join(socket, @topic, payload(key))
+    monitor = Process.monitor(joined.channel_pid)
+    Application.delete_env(:exos, Executions)
+    assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_500
+
+    GatewayReadFixture.grant([])
+    assert {:ok, _, joined} = join(socket, @topic, payload(key))
+    monitor = Process.monitor(joined.channel_pid)
+    {replacement, _} = keypair()
+    :ok = Keys.put(seed(replacement))
+    assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_500
+  end
+
+  defp assert_progress(%{id: id, journal_sequence: last}) do
+    for {stage, sequence} <- Enum.zip(~w(recorded running succeeded), (last - 2)..last) do
+      assert_push "execution", event, 1_500
+      assert event == %{execution_id: id, sequence: sequence, stage: stage}
+    end
   end
 
   test "a join cannot start inside the post-deadline skew window", %{socket: socket, private: key} do

@@ -44,6 +44,28 @@ The receipt transition commits with its corresponding journal event. A failed in
 
 For a dispatched request, POST returns a structured `error.code` with the correlation ID on failure. Invalid arguments give 400, approval requirements 403, hidden or absent operations 404, limits 429 and failed or indeterminate reads 500. Authorized status lookups return HTTP 200 with the recorded stage. Unsupported API versions fail before receipt creation.
 
+## Follow execution progress
+
+After the [signed WebSocket upgrade](linux-bootstrap.md#forwarding-to-core), join `activity:{target}` for your executions on that target or `executions:{id}` for one of your receipts. Both require API version `"1"`, the signed scope `executions.read` and a current `read_own` grant for the socket's gateway, principal and target. A missing receipt and a receipt outside that history both yield `unknown_route`. Workload topics remain admission-only pending provider support.
+
+Send a fresh signed `JOIN` with empty headers and body in each join payload. Omit `after` for live updates starting immediately after admission. To resume, send the last processed journal sequence as an integer. For example, this payload on `activity:exos-vz-1` requires the signed path `/activity:exos-vz-1?after=17`.
+
+```json
+{"assertion":"<signed JOIN>","after":17}
+```
+
+The channel pushes an `execution` event for each visible transition after the cursor, in ascending sequence order. A typical payload is
+
+```json
+{"sequence":20,"execution_id":"019b7f41-e442-7072-b0d1-7ef86f2c4314","stage":"running"}
+```
+
+Save the sequence after processing each event. Gaps are normal because the journal also contains unrelated entries. Use `after: 0` for all visible history, or start a single-execution stream at the `journal_sequence` from a status response. Events omit arguments, results and raw audit metadata.
+
+Before the deadline, send `renew` with a fresh assertion for the **original join path**, including its original cursor if present. Renewal preserves the live position. A rejected renewal cannot extend the deadline. After disconnection, rejoin with a fresh assertion bound to your last processed cursor.
+
+Replay and live delivery read the same committed journal in windows of 64 entries. The channel checks access before each push and polls every 250 ms when caught up, so revocation closes even an idle stream. Expiry also has an independent timer. Removing or replacing the signing key invalidates the active join.
+
 ## Host authorization
 
 No grants or handlers ship enabled. The example assumes the test read is registered on an isolated host. Configure the exact intake allowlist and the independent resource grant using the gateway, principal and target from the seed and signed claims.

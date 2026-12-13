@@ -64,11 +64,12 @@ defmodule ExOS.Executions.Execution do
   defp transition(query, "capability_outcome", %{"intent_sequence" => seq, "code" => code}) do
     claim = where(query, [e], e.stage == "running" and e.journal_sequence == ^seq)
 
-    case code do
-      "ok" -> {claim, "succeeded", code}
-      "revoked" -> {claim, "denied", "unavailable"}
-      "indeterminate" -> {claim, "indeterminate", code}
-      _ -> {claim, "failed", code}
-    end
+    {claim, outcome_stage(code), if(code == "revoked", do: "unavailable", else: code)}
   end
+
+  @doc false
+  def outcome_stage("ok"), do: "succeeded"
+  def outcome_stage("revoked"), do: "denied"
+  def outcome_stage("indeterminate"), do: "indeterminate"
+  def outcome_stage(_), do: "failed"
 end
