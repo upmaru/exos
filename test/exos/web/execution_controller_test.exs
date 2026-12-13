@@ -148,6 +148,60 @@ defmodule ExOS.Web.ExecutionControllerTest do
       for event <- Repo.all(Entry), do: refute(event.metadata =~ "sampled_at_ms")
     end
 
+    test "only the original authorized v2 submission releases service and BEAM readings", %{
+      key: key
+    } do
+      :ok = Registry.register(ExOS.Inspection.Host)
+      on_exit(fn -> Registry.withdraw("system.sample") end)
+      step = %{"operation_id" => "system.sample", "contract_version" => "2", "input" => %{}}
+      scopes = %{"scopes" => @scopes ++ ["host.inspect"]}
+
+      Application.put_env(:exos, Dispatcher, %{
+        {"macus", "owner", host_id(), "system.sample", "2"} => ["host.inspect"]
+      })
+
+      GatewayReadFixture.grant([{"system.sample", "1", %{}}])
+
+      assert %{"error" => %{"code" => "execution_forbidden"}} =
+               json_response(read(key, step, scopes), 403)
+
+      grant = %{read_own: true, submit: [{"system.sample", "2", %{}}]}
+
+      Application.put_env(:exos, Executions, %{
+        {"macus", "owner", host_id()} => grant,
+        {"macus", "workspace", host_id()} => grant
+      })
+
+      workspace = %{"principal" => "workspace", "scopes" => @scopes ++ ["workspace.read"]}
+      denied = json_response(read(key, step, workspace, "denied"), 404)
+      assert denied["error"]["code"] == "unavailable"
+      refute Map.has_key?(denied, "result")
+
+      response = read(key, step, scopes)
+
+      if :os.type() == {:unix, :linux} do
+        assert %{
+                 "result" => %{
+                   "service_state" => "running",
+                   "beam_process_count" => count,
+                   "uptime_available" => true
+                 }
+               } = json_response(response, 202)
+
+        assert is_integer(count) and count > 0
+        [path] = get_resp_header(response, "location")
+        refute Map.has_key?(json_response(status(key, path), 200), "result")
+        refute Map.has_key?(json_response(read(key, step, scopes), 202), "result")
+      else
+        assert %{"error" => %{"code" => "unavailable"}} = json_response(response, 404)
+      end
+
+      for event <- Repo.all(Entry) do
+        refute event.metadata =~ "service_state"
+        refute event.metadata =~ "beam_process_count"
+      end
+    end
+
     test "one delivery returns the read result and read-only retries recover metadata", %{
       key: key
     } do
