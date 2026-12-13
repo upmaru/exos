@@ -1,5 +1,5 @@
 defmodule ExOS.DispatcherTest do
-  use ExUnit.Case, async: false
+  use ExOS.DataCase, async: false
 
   alias ExOS.Capability.Registry
   alias ExOS.{Dispatcher, UUIDv7}
@@ -17,6 +17,7 @@ defmodule ExOS.DispatcherTest do
         result_schema:
           object(%{"count" => %{"type" => "integer"}, "ready" => %{"type" => "boolean"}}),
         permissions: ["fixture.read", "host.inspect"],
+        resource_fields: [],
         effects: :read_only,
         idempotent: true,
         failure_codes: [:not_found],
@@ -133,6 +134,9 @@ defmodule ExOS.DispatcherTest do
           description: "  ",
           permissions: [],
           permissions: ["*"],
+          resource_fields: ["missing"],
+          resource_fields: ["name", "name"],
+          resource_fields: :all,
           effects: :write,
           idempotent: false,
           failure_codes: [:private_reason],
@@ -146,11 +150,17 @@ defmodule ExOS.DispatcherTest do
     end
 
     reject(put_in(descriptor, [:input_schema, "required"], ["other"]))
+    scoped = %{descriptor | resource_fields: ["name"]}
+    reject(put_in(scoped, [:input_schema, "required"], []))
+    reject(put_in(scoped, [:input_schema, "properties", "name"], %{"type" => "integer"}))
     reject(put_in(descriptor, [:input_schema, "properties", "name", "pattern"], "^a"))
     reject(put_in(descriptor, [:input_schema, "properties", "name", "maxLength"], 0))
   end
 
   test "successful reads return only validated output and correlate with the handler" do
+    assert [Fixture.descriptor()] == Dispatcher.discover(@caller, %{})
+    assert [] == Dispatcher.discover(@caller, %{"profile" => "alpha"})
+
     assert {:ok, %{result: %{"ready" => true, "count" => 2}, correlation_id: id}} =
              dispatch(@input)
 

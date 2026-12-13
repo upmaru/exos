@@ -13,7 +13,7 @@ defmodule ExOS.Journal do
   The first entry's `previous_hash` is 64 zeros. Database triggers refuse updates and
   deletes. Appends fail closed: any failure is `:journal_unavailable`.
 
-  This slice records `routed_request` and `refusal` entries. Sealed content,
+  Entries include routed requests, refusals, execution receipts and capability denials. Sealed content,
   checkpoints, read routes and retention follow #9 tasks 2.2, 3.1, 5.1 and 5.2.
 
   Appends go through `ExOS.Journal.Writer`, which checks caller liveness and

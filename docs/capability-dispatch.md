@@ -2,7 +2,7 @@
 
 Trusted Elixir adapters can describe and invoke registered reads through `ExOS.Dispatcher`. The release starts with an empty registry and no grants. The example uses the [test fixture](../test/exos/dispatcher_test.exs). No production operation is enabled.
 
-[HTTP execution intake](execution-intake.md) still records receipts only. Keep agent calls on that path until resource policy, approvals, journaling and result retention are wired into dispatch. An intake grant cannot authorize a handler.
+[HTTP execution intake](execution-intake.md) still records receipts only. Keep agent calls on that path until approvals, durable audit and result retention are wired into dispatch. An intake grant cannot authorize a handler.
 
 ## Register a read
 
@@ -15,6 +15,7 @@ Implement `ExOS.Capability` and call `ExOS.Capability.Registry.register(MyRead)`
 | `description` | Nonblank public UTF-8 text, at most 1024 bytes. |
 | `input_schema`, `result_schema` | Closed JSON objects as defined below. |
 | `permissions` | One or more distinct scope names. All are required. |
+| `resource_fields` | Distinct names of required string inputs that select resources. Use `[]` explicitly for a resource-independent read. |
 | `effects`, `idempotent`, `approval`, `rollback` | Only `:read_only`, `true`, `:none` and `:not_applicable`, respectively. |
 | `failure_codes` | A nonempty list of distinct handler failures drawn from `:not_found`, `:unavailable`, `:limit_exceeded` and `:failed`. |
 
@@ -33,7 +34,9 @@ Registration returns `:ok`, `{:error, :invalid_capability}` or `{:error, :duplic
 
 ## Call from an adapter
 
-The adapter authenticates the caller and derives identity and scopes independently of JSON input. The host provisionally grants an exact gateway, principal, target, operation and version the listed permissions. This is suitable only for resource-independent fixture reads. Configure the host separately from any client request.
+The trusted adapter derives the caller from an authenticated local identity or a verified credential. Never build this map from client input. The host grants permissions for an exact gateway, principal, target, operation and contract version. The caller's scopes and a single grant must each contain all required permissions. Missing policy denies access.
+
+For a resource-independent operation, declare `resource_fields: []` and configure a permission list. Existing descriptors must add the field before registration.
 
 ```elixir
 config :exos, ExOS.Dispatcher, %{
@@ -47,7 +50,37 @@ caller = %{gateway: "local", principal: "alice", target: "pi", scopes: ["fixture
 ExOS.Dispatcher.dispatch(caller, descriptor.operation_id, descriptor.contract_version, %{"name" => "example"})
 ```
 
-Discovery returns only the public descriptor or `{:error, :unavailable}`. Dispatch resolves the live binding and rechecks both the host grant and caller scopes on every call. Missing, hidden, withdrawn and version-mismatched operations return `:unavailable`. Only authorized callers receive `:invalid_input` for an invalid argument object.
+`describe/2` returns only the public descriptor if at least one complete grant exists. It never returns granted resource names. Use `discover(caller, %{})` to list authorized resource-independent operations.
+
+## Scope a read to resources
+
+The [profile fixture](../test/exos/capability_policy_test.exs) declares `resource_fields: ["profile", "workspace"]`. Name every input that selects a protected resource. Changing the binding or meaning of these fields requires a new contract version. Each grant must supply exactly those fields together. Up to 64 grants may be supplied per key.
+
+```elixir
+config :exos, ExOS.Dispatcher, %{
+  {"local", "alice", "pi", "fixture.profile", "1"} => [
+    %{permissions: ["profile.read", "workspace.read"],
+      resources: %{"profile" => "alpha", "workspace" => "one"}},
+    %{permissions: ["profile.read", "workspace.read"],
+      resources: %{"profile" => "beta", "workspace" => "two"}}
+  ]
+}
+```
+
+```elixir
+caller = %{gateway: "local", principal: "alice", target: "pi", scopes: ["profile.read", "workspace.read"]}
+resources = %{"profile" => "alpha", "workspace" => "one"}
+[descriptor] = ExOS.Dispatcher.discover(caller, resources)
+ExOS.Dispatcher.dispatch(caller, descriptor.operation_id, descriptor.contract_version, resources)
+```
+
+Discovery matches the complete resource map. The example denies `alpha` in workspace `two`. Resource IDs start with an ASCII letter, digit or underscore and may also contain dots, colons and hyphens. They must fit the schema and the 128-byte limit. Matching is literal and case-sensitive. Privileged helpers must independently constrain the actual objects they use.
+
+Dispatch resolves the live binding and rechecks current grants and caller scopes on every call. It extracts resources from validated arguments. A grant revoked after discovery can no longer authorize a new call. Missing, hidden, withdrawn, mismatched and out-of-scope operations return `:unavailable`. A caller with access to the contract receives `:invalid_input` for a malformed argument object.
+
+Denied dispatches append a `capability_denied` event with the correlation ID, valid operation ID and known caller identity. Arguments and grant values stay out of journal metadata. A failed append returns `:journal_unavailable` and the handler remains blocked. Full outcome recording belongs to the durable audit work.
+
+## Handle the outcome
 
 The handler receives `execute(%{gateway: ..., principal: ..., target: ..., correlation_id: ...}, input)`. Return `{:ok, result}` with a schema-valid object or `{:error, declared_code}`. Malformed output, undeclared errors and exceptions become `:failed`. Keep secrets out of declared fields and logs.
 

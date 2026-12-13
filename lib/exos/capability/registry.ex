@@ -21,6 +21,9 @@ defmodule ExOS.Capability.Registry do
   @doc false
   def resolve(operation_id), do: GenServer.call(__MODULE__, {:resolve, operation_id})
 
+  @doc false
+  def descriptors, do: GenServer.call(__MODULE__, :descriptors)
+
   # Run adapter code outside the registry process. A bad callback cannot take
   # down the live set or block lookups during registration.
   defp describe(module) do
@@ -51,4 +54,8 @@ defmodule ExOS.Capability.Registry do
   def handle_call({:withdraw, id}, _from, state), do: {:reply, :ok, Map.delete(state, id)}
 
   def handle_call({:resolve, id}, _from, state), do: {:reply, Map.fetch(state, id), state}
+
+  def handle_call(:descriptors, _from, state) do
+    {:reply, Enum.map(state, fn {_, {descriptor, _}} -> descriptor end), state}
+  end
 end

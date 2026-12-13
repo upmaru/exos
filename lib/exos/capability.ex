@@ -19,6 +19,7 @@ defmodule ExOS.Capability do
           description: String.t(),
           input_schema: map(),
           result_schema: map(),
+          resource_fields: [String.t()],
           permissions: [String.t()],
           effects: :read_only,
           idempotent: true,
@@ -37,6 +38,7 @@ defmodule ExOS.Capability do
           description: description,
           input_schema: input,
           result_schema: result,
+          resource_fields: fields,
           permissions: permissions,
           effects: :read_only,
           idempotent: true,
@@ -45,19 +47,38 @@ defmodule ExOS.Capability do
           rollback: :not_applicable
         } = descriptor
       )
-      when map_size(descriptor) == 11 do
+      when map_size(descriptor) == 12 do
     metadata?(id, version, description) and
       Schema.valid?(input) and Schema.valid?(result) and
-      unique_list?(permissions, &permission?/1) and
+      resource_fields?(input, fields) and permissions?(permissions) and
       unique_list?(codes, &(&1 in [:not_found, :unavailable, :limit_exceeded, :failed]))
   end
 
   def valid?(_), do: false
 
+  defp resource_fields?(%{"required" => required, "properties" => properties}, fields)
+       when length(fields) <= 32 do
+    Enum.uniq(fields) == fields and
+      Enum.all?(fields, fn field ->
+        field in required and properties[field]["type"] == "string"
+      end)
+  end
+
+  defp resource_fields?(_, _), do: false
+
+  @doc false
+  def permissions?(values), do: unique_list?(values, &permission?/1)
+
+  @doc false
+  def operation_id?(id) do
+    is_binary(id) and byte_size(id) <= 128 and
+      Regex.match?(~r/\A[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+\z/, id)
+  end
+
   defp metadata?(id, version, description)
-       when byte_size(id) <= 128 and byte_size(version) <= 128 and
+       when byte_size(version) <= 128 and
               byte_size(description) in 1..1024 do
-    Regex.match?(~r/\A[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+\z/, id) and
+    operation_id?(id) and
       Regex.match?(~r/\A[A-Za-z0-9._:-]+\z/, version) and
       String.valid?(description) and String.trim(description) != ""
   end

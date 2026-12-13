@@ -5,7 +5,7 @@ defmodule ExOS.Dispatcher do
   Discovery never grants permission to invoke a capability.
   """
 
-  alias ExOS.Capability.{Registry, Schema}
+  alias ExOS.Capability.{Policy, Registry, Schema}
   alias ExOS.UUIDv7
 
   @timeout 5_000
@@ -19,19 +19,40 @@ defmodule ExOS.Dispatcher do
   @type outcome ::
           {:ok, %{correlation_id: UUIDv7.t(), result: map()}}
           | {:error,
-             %{correlation_id: UUIDv7.t(), code: ExOS.Capability.failure() | :invalid_input}}
+             %{
+               correlation_id: UUIDv7.t(),
+               code: ExOS.Capability.failure() | :invalid_input | :journal_unavailable
+             }}
 
+  @doc "Lists permitted public contracts for one exact resource binding."
+  @spec discover(caller(), map()) :: [ExOS.Capability.descriptor()]
+  def discover(caller, resources) do
+    Registry.descriptors()
+    |> Enum.filter(&(resources in Policy.bindings(caller, &1)))
+    |> Enum.sort_by(& &1.operation_id)
+  catch
+    :exit, _ -> []
+  end
+
+  @doc "Looks up a contract if the caller has at least one complete grant."
   @spec describe(caller(), String.t()) ::
           {:ok, ExOS.Capability.descriptor()} | {:error, :unavailable}
   def describe(caller, operation_id) do
-    with {:ok, descriptor, _module} <- resolve(caller, operation_id), do: {:ok, descriptor}
+    with {:ok, descriptor, _module, _bindings} <- resolve(caller, operation_id),
+         do: {:ok, descriptor}
   end
 
   @spec dispatch(caller(), String.t(), String.t(), map()) :: outcome()
   def dispatch(caller, operation_id, version, input) do
     id = UUIDv7.generate()
 
-    case run(fn -> invoke(caller, operation_id, version, input, id) end) do
+    outcome =
+      case run(fn -> invoke(caller, operation_id, version, input, id) end) do
+        :denied -> Policy.deny(caller, operation_id, id)
+        result -> result
+      end
+
+    case outcome do
       {:ok, result} -> {:ok, %{correlation_id: id, result: result}}
       {:error, code} -> {:error, %{correlation_id: id, code: code}}
     end
@@ -73,16 +94,16 @@ defmodule ExOS.Dispatcher do
   end
 
   defp invoke(caller, operation_id, version, input, id) do
-    with {:ok, %{contract_version: ^version} = descriptor, module} <-
+    with {:ok, %{contract_version: ^version} = descriptor, module, bindings} <-
            resolve(caller, operation_id),
-         true <- Schema.accepts?(descriptor.input_schema, input) do
+         :ok <- authorize_input(descriptor, input, bindings) do
       context =
         caller |> Map.take([:gateway, :principal, :target]) |> Map.put(:correlation_id, id)
 
       validate_result(module.execute(context, input), descriptor)
     else
-      false -> {:error, :invalid_input}
-      _ -> {:error, :unavailable}
+      {:error, :invalid_input} = error -> error
+      _ -> :denied
     end
   catch
     # Keep adapter exceptions, exit reasons and private values out of task reports.
@@ -91,8 +112,8 @@ defmodule ExOS.Dispatcher do
 
   defp resolve(caller, id) when is_binary(id) and byte_size(id) <= 128 do
     with {:ok, {descriptor, module}} <- Registry.resolve(id),
-         true <- authorized?(caller, descriptor) do
-      {:ok, descriptor, module}
+         [_ | _] = bindings <- Policy.bindings(caller, descriptor) do
+      {:ok, descriptor, module, bindings}
     else
       _ -> {:error, :unavailable}
     end
@@ -102,26 +123,13 @@ defmodule ExOS.Dispatcher do
 
   defp resolve(_, _), do: {:error, :unavailable}
 
-  defp authorized?(
-         %{gateway: gateway, principal: principal, target: target, scopes: scopes},
-         descriptor
-       )
-       when length(scopes) in 1..64 do
-    key = {gateway, principal, target, descriptor.operation_id, descriptor.contract_version}
-    grants = Application.get_env(:exos, __MODULE__, %{})
-
-    with true <- Enum.all?([gateway, principal, target], &identity?/1),
-         %{^key => allowed} when length(allowed) in 1..64 <- grants do
-      Enum.all?(descriptor.permissions, &(&1 in allowed and &1 in scopes))
-    else
-      _ -> false
+  defp authorize_input(descriptor, input, bindings) do
+    cond do
+      not Schema.accepts?(descriptor.input_schema, input) -> {:error, :invalid_input}
+      Map.take(input, descriptor.resource_fields) in bindings -> :ok
+      true -> :denied
     end
   end
-
-  defp authorized?(_, _), do: false
-
-  defp identity?(id),
-    do: is_binary(id) and byte_size(id) in 1..256 and String.valid?(id) and String.trim(id) != ""
 
   defp validate_result({:ok, result}, descriptor) do
     if Schema.accepts?(descriptor.result_schema, result),
