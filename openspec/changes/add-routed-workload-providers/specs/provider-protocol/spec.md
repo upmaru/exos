@@ -1,0 +1,84 @@
+# provider protocol
+
+## Purpose
+
+Defines how ExOS providers are built and packaged and how ExOS core talks to them.
+
+## ADDED Requirements
+
+### Requirement: Provider projects and packaging
+
+Each provider SHALL be a separate Mix project with its own `mix.lock` under `providers/` in the ExOS repository, sharing the `exos_provider` SDK as a path dependency. ExOS core SHALL build and run without `:opsmaru_incus` or `:opsmaru_containers` in its dependency tree. Each provider SHALL be packaged as its own Nix output with its own version and SHALL NOT be published to Hex. A provider that serves a native protocol to clients through the router SHALL be named with a `-gateway` suffix (`exos-incus-gateway`, `exos-containers-gateway`), and a provider that ExOS core calls with its own operations SHALL be named without it (`exos-incus`, `exos-caddy`). `exos-incus` and `exos-incus-gateway` SHALL be separate releases run as separate systemd units under separate users.
+
+#### Scenario: Core builds without workload libraries
+
+- **WHEN** ExOS core is built from a clean checkout
+- **THEN** its resolved dependencies contain neither `opsmaru_incus` nor `opsmaru_containers`
+- **AND** the build succeeds.
+
+#### Scenario: Provider installed on its own
+
+- **WHEN** an operator enables `services.exos.providers.exos-containers-gateway` at a provider version newer than the one released with ExOS core
+- **THEN** the new generation runs that provider version beside the unchanged core.
+
+#### Scenario: Credentials never share a process
+
+- **WHEN** both `exos-incus` and `exos-incus-gateway` are enabled
+- **THEN** each runs in its own unit under its own user
+- **AND** neither process can read the other's credential or state directory.
+
+### Requirement: HTTP provider protocol
+
+ExOS core SHALL talk to each provider using HTTP/1.1 and JSON over the provider's private Unix socket `/run/exos-providers/<id>/http.sock`, under routes beginning `/provider/`. Every request SHALL carry the protocol version `exos-provider/1`, a request ID and an `exos-deadline` header. A provider SHALL refuse an unknown protocol version, a missing or expired deadline, or a request from a peer other than ExOS core with a typed error, and SHALL cancel work whose deadline passes. Operation inputs and results SHALL be validated against the provider's cassette JSON Schemas. Observation SHALL use a WebSocket at `/provider/observe`.
+
+#### Scenario: Version negotiation
+
+- **WHEN** core requests `GET /provider/manifest`
+- **THEN** the provider returns its supported protocol versions, operations and cassette digest
+- **AND** core uses `exos-provider/1` or marks the provider unavailable if no version is shared.
+
+#### Scenario: Unknown protocol version
+
+- **WHEN** a request names `exos-provider/2` to a provider that supports only version 1
+- **THEN** the provider returns a typed `unsupported_protocol` error and performs no work.
+
+#### Scenario: Deadline passes
+
+- **WHEN** a submission's deadline passes while the provider is waiting on Incus
+- **THEN** the provider cancels what it can, reports the step as indeterminate if it may already have been accepted
+- **AND** never retries it.
+
+#### Scenario: Wrong local peer
+
+- **WHEN** a process that is neither ExOS core nor the router connects to a provider socket
+- **THEN** the connection is refused by the socket's ownership and the provider records the refusal without contents.
+
+### Requirement: Plans and receipts over the protocol
+
+`POST /provider/plans` SHALL return an exact plan and its digest. `POST /provider/submissions` SHALL accept only a plan digest that core has admitted and SHALL record a receipt before submitting to Incus. A submission whose outcome is unknown SHALL be reported as indeterminate and SHALL NOT be resubmitted. `GET /provider/receipts/{id}` SHALL report a receipt's state after a restart of either side.
+
+#### Scenario: Provider restarts after submission
+
+- **WHEN** a provider restarts after recording a receipt and submitting to Incus but before reporting the outcome
+- **THEN** after the restart the receipt reports the Incus operation's outcome or indeterminate
+- **AND** core never submits the plan again.
+
+#### Scenario: Unadmitted plan
+
+- **WHEN** a submission names a plan digest that core did not admit
+- **THEN** the provider refuses it and performs no Incus request.
+
+### Requirement: Outcome reporting
+
+Providers SHALL report the outcome of every routed request and stream to ExOS core over `/provider/observe`, naming the admission's journal sequence. Core SHALL append each outcome to the journal. An outcome without a matching admission SHALL be recorded as a gap.
+
+#### Scenario: Routed request completes
+
+- **WHEN** `exos-containers-gateway` finishes a `POST /containers/create` that was admitted as journal sequence 4211
+- **THEN** core appends a `routed_outcome` entry that names sequence 4211, the status and the container ID.
+
+#### Scenario: Core unreachable when reporting
+
+- **WHEN** a provider cannot reach core to report an outcome
+- **THEN** it keeps the outcome in its bounded state directory and reports it when core returns
+- **AND** if the bound is exceeded, core records a gap entry when the provider reconnects.

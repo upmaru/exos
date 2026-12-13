@@ -1,0 +1,164 @@
+# Design
+
+## Context
+
+ExOS is reached only through a gateway, Macus on a Mac or Opsmaru on a cloud host (upmaru/exos#10). `add-governed-incus-providers` (upmaru/exos#5) adds governed Incus operations through the `exos-incus` provider, but left native `/1.0` and Docker inside the Macus gateway. This change moves both into ExOS providers behind a router, so every workload protocol passes ExOS admission and the journal (`add-execution-journal`, upmaru/exos#9).
+
+```text
+gateway (Macus or Opsmaru): TLS, identity, MCP, signed assertions
+   │  Macus: exos.sock → daemon relay → vsock 8446 (host CID only)
+   │  Opsmaru: HTTPS or its connector
+   ▼
+exos-router (Caddy, store-built config, admin off)
+   │  forward_auth ──▶ ExOS core /admission: verify assertion, journal the request
+   ├─ incus.<domain>  ──▶ /run/exos-providers/exos-incus-gateway/http.sock
+   ├─ docker.<domain> ──▶ /run/exos-providers/exos-containers-gateway/http.sock
+   └─ any other host  ──▶ ExOS Phoenix: /catalog, /executions, /activity, /policy, /journal, Channels
+ExOS core ──HTTP+JSON──▶ /run/exos-providers/<id>/http.sock (plans, submissions, observation)
+```
+
+## Goals
+
+- Every workload request from any gateway is admitted and journaled by ExOS.
+- ExOS core's Phoenix application knows no workload protocol paths.
+- Providers register through Nix. Nothing at runtime can add, change or remove a route.
+- Native Incus and Docker wire behaviour is preserved, including upgrades and streaming.
+- No path reaches a workload while bypassing ExOS.
+
+## Non-Goals
+
+- Changing `opsmaru_incus` or `opsmaru_containers` beyond what hosting them needs.
+- Third-party or non-Elixir providers. The protocol allows them, but none are planned.
+- Governing the owner's native requests with agent policy. Native access is the owner's, recorded but not narrowed.
+- Public exposure of previews and installing trust on clients. Both remain separate owner decisions.
+
+## Decisions
+
+### 1. Providers live in this repository as separate Mix projects
+
+```text
+exos/
+  mix.exs                  ExOS core: Phoenix, Ecto, no Opsmaru dependencies
+  providers/
+    sdk/                   exos_provider: protocol, manifest, cassette build, outcome reporting
+    exos-incus/            one project, two releases: exos_incus and exos_incus_gateway
+    exos-containers-gateway/  release exos_containers_gateway
+    exos-caddy/            ingress adapter (add-governed-incus-providers follow-on)
+  nix/modules/             exos.nix, router.nix, ingress.nix, providers/<id>.nix
+  nix/tests/               core + router + providers + Incus in one VM
+```
+
+- **Naming.** A `-gateway` suffix means the provider serves a native protocol to clients through the router: `exos-incus-gateway` (Incus `/1.0`) and `exos-containers-gateway` (Docker Engine API). No suffix means a provider that ExOS core calls with its own operations: `exos-incus` (governed Incus) and `exos-caddy` (preview routes on the ingress Caddy). Units, users, sockets, state directories, Nix options and releases all use the provider's name.
+- **Why not the Opsmaru repositories:** those are pure libraries with no listeners, credentials or state. A provider is a service with all three.
+- **Why not separate repositories:** each provider implements ExOS's side of the protocol, manifest, journal reporting and Nix options. A protocol change and its provider updates land in one PR, and one NixOS VM test boots everything together.
+- **Why not an umbrella:** an umbrella shares one `mix.lock`, which would put the Opsmaru libraries in core's lock. ExOS core must build without them.
+- `exos-incus` and `exos-incus-gateway` share one project because they share `opsmaru_incus` and its version. They are two releases run as two systemd units under two users, so the restricted and native credentials never share a process.
+- Each provider keeps its own version, Nix output and tag (for example `exos-incus-v0.3.0`) and can be installed apart from the ExOS release. None are published to Hex.
+
+### 2. HTTP and JSON replace gRPC for the provider protocol
+
+ExOS core and every provider are Elixir, and the routed providers already serve HTTP. Operation inputs and results are typed by the cassettes' JSON Schemas (`tama-operations/1`), which gRPC could carry only as opaque structs.
+
+- **Transport:** HTTP/1.1 on Cowboy (`plug_cowboy`) over `/run/exos-providers/<id>/http.sock`. The same socket serves the routed protocol (Incus or Docker) under the provider's hostname and the provider protocol under `/provider/...`. The router forwards only the routed hostname. Core reaches `/provider/...` directly on the socket, which only core's group can open.
+- **Why Cowboy, not Bandit:** the routed protocols need HTTP/1.1 upgrades that are not WebSockets: Incus SFTP and NBD, and Docker attach and exec hijacks. Bandit hands a connection over only for `:websocket` on HTTP/1.1, and for nothing on HTTP/2, so it cannot serve them. The shared libraries already relay these as Cowboy handlers (`Opsmaru.Incus.Gateway.CowboyHandler` and `:opsmaru_containers`' raw streams), and Macus moved from Bandit to Cowboy for the same reason (`add-elixir-server`, decision 1). Providers pin the Cowboy and Plug.Cowboy versions Macus pins and keep `invalid_response_headers: :error_terminate`. The provider protocol runs as Plug routes behind the library's dispatch on the same listener. ExOS core's own socket serves only REST and Channels, which Bandit supports, so this choice does not bind core.
+- **Envelope:** every provider-protocol request carries `protocol` (`exos-provider/1`), a request ID, the plan digest when one exists, and `deadline` in the `exos-deadline` header. A provider refuses an unknown protocol version, an expired deadline or a missing plan digest with a typed error, and cancels its work when the deadline passes.
+- **Routes:** `GET /provider/manifest`, `POST /provider/plans`, `POST /provider/submissions`, `GET /provider/receipts/{id}`, and a WebSocket at `/provider/observe` for receipts and outcomes. Health is `GET /provider/health`.
+- **Debuggable:** `curl --unix-socket` works on every route.
+- gRPC would be worth reconsidering only if non-Elixir providers became common or a provider needed heavy two-way streaming.
+
+### 3. A separate, Nix-built router
+
+The router is Caddy because it already handles HTTP/1.1, HTTP/2, WebSocket and hijacked upgrades, streaming with immediate flushing, and `forward_auth`.
+
+- **Config built into the store.** `services.exos.router` generates the Caddy JSON from enabled providers. Each provider module declares one hostname label and its socket. A duplicate label fails the NixOS build. Enabling `exos-containers-gateway` adds `docker.<domain>` in the next generation. Disabling it removes the route.
+- **Admin off.** No admin listener, `persist` off. A running system cannot change routes. A change needs a new generation.
+- **Separate from the ingress Caddy.** The ingress instance holds owner and agent preview routes and its adapter writes them at runtime. The router carries only control traffic and never changes at runtime. A broken preview route cannot affect access to Incus, Docker or ExOS.
+- **Listener.** A Unix socket `/run/exos-router/router.sock` (group `exos-router-clients`). On Macus the host-only bridge connects vsock 8446 to it. Vsock 8445 stays the guest loopback relay for published ports, and 8444 stays health. On Opsmaru hosts the Opsmaru transport terminates TLS and connects to the same socket.
+- **Default host.** Any host that is not a provider label goes to ExOS Phoenix on `/run/exos/http.sock`. Phoenix serves only ExOS contexts.
+
+### 4. Admission through `forward_auth`
+
+Before forwarding a request, the router sends its method, host, URI and headers to `GET /admission` on ExOS core.
+
+- **Admission** follows [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) for request verification, replay protection, scope checks and typed refusals. Agent principals hold neither native Incus nor Docker authority.
+- **Core records** a `routed_request` journal entry before answering 2xx. If the journal cannot append, core refuses (fail closed, as `add-execution-journal` requires).
+- **On success** core returns the verified principal and journal sequence in response headers, which the router copies onto the forwarded request. The provider trusts those headers only on its private socket, which only the router and core can open.
+- **On failure** the router returns the core's typed error and the provider never sees the request.
+- **Native Incus identity.** For `incus.<domain>` the assertion also carries the TLS client-certificate fingerprint the gateway saw. `exos-incus-gateway` decides trust and enrollment from that fingerprint (decision 6).
+
+### 5. Streamed bodies and the integrity trailer
+
+- The gateway streams request bodies without buffering, hashes them in flight and sends the signed trailers defined by `gateway-assertions`.
+- The router forwards chunked bodies and trailers unchanged and flushes immediately (`flush_interval -1`).
+- Providers stage uploads (build contexts, image tarballs, `file push`, image imports) in their state directory, hash them as they arrive and commit only after the trailer matches the received bytes. A mismatch, a truncated body or a missing trailer discards the staged bytes and the request fails with no effect.
+- Responses stream back without buffering. Docker progress streams and Incus operation output pass through as they are produced.
+
+### 6. `exos-incus-gateway`: native `/1.0`
+
+- Uses the `:opsmaru_incus` native gateway, preserving routes, queries, ETags, errors, operation identity and WebSocket upgrades.
+- Runs as `exos-incus-gateway` with access to `incus.sock` through the `incus-admin` group. It holds no TLS client credential. Its state directory is `/var/lib/exos-incus-gateway/`.
+- **Trust moves to ExOS.** The trust store, enrollment tokens and certificate list live in core's Ecto repository. `POST /1.0/certificates` with a valid token adds the fingerprint from the assertion. A request whose fingerprint is not trusted gets Incus's own untrusted response.
+- Native requests are journaled (decision 8) and not narrowed by agent policy. An owner revoking a fingerprint closes its open upgraded connections.
+
+### 7. `exos-containers-gateway`: the Docker Engine API
+
+- Uses `:opsmaru_containers` with `:opsmaru_incus` and an Incus client certificate restricted to the Docker projects, delivered through `LoadCredential=`.
+- Preserves the engine's routes, version negotiation, errors and hijack semantics.
+- **Who is calling.** Requests from the Mac's Unix socket arrive with the owner principal asserted by the gateway. Requests to `docker.<domain>` over TLS carry the client-certificate fingerprint, which `exos-containers-gateway` checks against the same ExOS trust store as native Incus before invoking the Engine. Admission authenticates the assertion and forwards the verified fingerprint.
+- **Bind mounts.** The gateway provisions a path table (Mac path to guest path for shared folders). The provider maps bind mount sources through it and refuses any source outside it.
+- **Published ports.** The provider reports port changes as activity events. Macus forwards them on the Mac. ExOS forwards nothing to the host.
+
+### 8. Journaling routed traffic
+
+| Kind | Recorded | Content |
+| --- | --- | --- |
+| `routed_request` | Admission: principal, gateway, host, method, path, declared length | Request body sealed, or digest and size above the content limit |
+| `routed_outcome` | Provider-reported status, duration, Incus operation ID or container ID | Response body sealed, or digest and size above the content limit |
+| `routed_stream` | Opening and closing of an upgraded or streamed connection, byte counts | Interactive terminal streams sealed. Binary transfers as digest and size |
+
+- Providers report outcomes on `/provider/observe`. An outcome without a matching admission entry is recorded as a gap.
+- Sealed content follows `add-execution-journal`: sealed to the gateway-held reader key and never placed in events, the feed, logs or telemetry.
+
+### 9. Live workload Channels
+
+- `workloads:{target}` publishes instance and container summaries and changes. `workload:{target}:{project}/{name}` publishes one instance's state, devices and metrics.
+- Snapshots come from Incus state. Changes come from the Incus event follower that `add-execution-journal` already runs.
+- Joins carry a signed assertion with a `workloads.read` scope and close on expiry or revocation. The topics are read-only.
+
+### 10. The ingress certificate authority
+
+- The ingress Caddy generates its intermediate key in the appliance and exposes a certificate signing request through `GET /ingress/ca/csr`.
+- The gateway signs it with its root and X.509 name constraints. For Macus they permit `macus.internal` and exclude `incus.macus.internal` and `docker.macus.internal`. The signed intermediate comes back through `PUT /ingress/ca`.
+- The apex `macus.internal` cannot be excluded: under RFC 5280 excluding a name excludes every name beneath it. The apex is protected another way. ExOS refuses preview leases for the apex and for the control names, and the gateway's SNI split never passes those names to the ingress, so a certificate for them from the intermediate is never presented to a client.
+- ExOS refuses an intermediate without name constraints, or one whose constraints fail to exclude a control subdomain.
+- The key never leaves the appliance, and the appliance can never issue a certificate the Mac would accept for a control subdomain.
+
+### 11. When ExOS core is down
+
+- `forward_auth` failing to reach core counts as a refusal. The router answers every host with `503` and a typed `exos_unavailable` body. Docker and Incus clients show it as an error.
+- No route forwards without admission. There is no `incus.sock` relay, no direct port and no fallback.
+- Workloads keep running because Incus is independent of ExOS. Recovery is an appliance operation: a restart, a NixOS generation rollback, or the gateway's own root upgrade and rollback.
+- **Upgrade inventory.** Macus's runtime upgrade compares Incus names before and after replacing the root, today through the 8443 Incus relay that this change retires. The Macus guest helper (`nix/modules/vz-guest.nix`) gains a read-only endpoint on its host-only port that returns project, instance, volume, network and profile names only and accepts no other request. It reads no workload contents and changes nothing, so the check still works when ExOS is the broken part.
+
+## Risks
+
+- **Caddy behaviour** with Docker hijack, trailers and long-lived Incus WebSockets must be qualified on the appliance before relying on it (task 1.1).
+- **Admission latency** adds one local round trip per request. Measure it (task 1.2). Most Docker and Incus calls are short, so it matters for chatty clients.
+- **ExOS on the critical path** for the owner's daily `docker` and `incus` use. Stages switch over one at a time, and gateways keep their current path until each stage passes hardware acceptance.
+- **Trust migration** from Macus's store to ExOS must not lock the owner out. Import existing fingerprints before switching `/1.0`.
+
+## Migration
+
+Stages match the Macus change `route-workloads-through-exos`:
+
+1. Agent operations and live workload Channels through ExOS.
+2. Docker through `exos-containers-gateway`.
+3. Native `/1.0` through `exos-incus-gateway`, then removal of the gateway's direct Incus path.
+
+Each stage is enabled by its NixOS option, qualified on isolated state, and only then used by the gateway. Rolling back a stage disables its option. The gateway's old path remains until stage 3 is accepted.
+
+## Open Questions
+
+- Whether `exos-router` uses systemd socket activation, so its socket exists before Caddy is ready.
+- Opsmaru's transport to the router: terminating TLS on the host or tunnelling over its connector.
+- The content limit above which routed bodies are recorded as digest and size. 1 MiB is the starting value.
