@@ -56,8 +56,32 @@ defmodule ExOS.Dispatcher do
     attempt(caller, operation_id, version, input, {:execute, approval_id})
   end
 
-  defp attempt(caller, operation_id, version, input, action) do
-    id = UUIDv7.generate()
+  @doc false
+  # Only the creator of a durable receipt enters here. No caller-supplied
+  # approval is accepted on this path.
+  def dispatch_recorded(caller, step, execution_id, still_allowed?) do
+    receipt = %{id: execution_id, check: still_allowed?}
+
+    attempt(
+      caller,
+      step.operation_id,
+      step.contract_version,
+      step.input,
+      {:execute, nil},
+      receipt
+    )
+  end
+
+  @doc false
+  def readable?(caller, step) do
+    match?(
+      {:ok, %{effects: :read_only}, _},
+      authorize(caller, step.operation_id, step.contract_version, step.input)
+    )
+  end
+
+  defp attempt(caller, operation_id, version, input, action, receipt \\ nil) do
+    id = if receipt, do: receipt.id, else: UUIDv7.generate()
 
     result =
       case authorize(caller, operation_id, version, input) do
@@ -65,7 +89,7 @@ defmodule ExOS.Dispatcher do
           context =
             caller |> Map.take([:gateway, :principal, :target]) |> Map.put(:correlation_id, id)
 
-          perform(action, caller, context, descriptor, module, input)
+          perform(action, caller, context, descriptor, module, input, receipt)
 
         {:error, _} when action not in [:preview, {:execute, nil}] ->
           {:rejected, :approval_required}
@@ -76,7 +100,7 @@ defmodule ExOS.Dispatcher do
 
     case result do
       {:rejected, reason} ->
-        {:error, code} = Audit.reject(caller, operation_id, id, reason)
+        {:error, code} = Audit.reject(caller, operation_id, id, reason, receipt[:id])
         {:error, %{correlation_id: id, code: code}}
 
       {:ok, result} ->
@@ -87,19 +111,20 @@ defmodule ExOS.Dispatcher do
     end
   end
 
-  defp perform(:preview, _, context, %{effects: :destructive} = descriptor, module, input) do
+  defp perform(:preview, _, context, %{effects: :destructive} = descriptor, module, input, _) do
     with {:ok, limits} <- Budget.limits() do
       Approvals.request(context, descriptor, module, input, limits)
     end
   end
 
-  defp perform(:preview, _, _, _, _, _), do: {:rejected, :unavailable}
+  defp perform(:preview, _, _, _, _, _, _), do: {:rejected, :unavailable}
 
-  defp perform({:execute, approval_id}, caller, context, descriptor, module, input) do
-    job = fn permit -> invoke(caller, context, descriptor, module, input, permit) end
+  defp perform({:execute, approval_id}, caller, context, descriptor, module, input, receipt) do
+    job = fn permit -> invoke(caller, context, descriptor, module, input, permit, receipt) end
+    admission = if receipt, do: Map.put(context, :execution_id, receipt.id), else: context
 
     Budget.reserve(context, fn lease, limits ->
-      case admit(approval_id, context, descriptor, module, input) do
+      case admit(approval_id, admission, descriptor, module, input) do
         {:ok, {intent, permit}} ->
           finish(intent, permit, run(lease, limits, job, permit))
 
@@ -189,10 +214,11 @@ defmodule ExOS.Dispatcher do
 
   # Policy and registration can change while the intent is waiting for SQLite.
   # Never run a replacement binding under an earlier binding's intent.
-  defp invoke(caller, context, descriptor, module, input, permit) do
+  defp invoke(caller, context, descriptor, module, input, permit, receipt) do
     with {:ok, ^descriptor, ^module} <-
            authorize(caller, descriptor.operation_id, descriptor.contract_version, input),
-         true <- is_nil(permit) or Approvals.valid_permit?(permit, context, descriptor, input) do
+         true <- is_nil(permit) or Approvals.valid_permit?(permit, context, descriptor, input),
+         :ok <- check_receipt(receipt) do
       validate_result(module.execute(context, input), descriptor)
     else
       false -> {:error, :approval_required}
@@ -202,6 +228,9 @@ defmodule ExOS.Dispatcher do
     # Keep adapter exceptions, exit reasons and private values out of task reports.
     _, _ -> {:error, :failed}
   end
+
+  defp check_receipt(nil), do: :ok
+  defp check_receipt(receipt), do: if(receipt.check.(), do: :ok, else: :revoked)
 
   defp authorize(caller, operation_id, version, input) do
     case resolve(caller, operation_id) do

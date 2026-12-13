@@ -1,19 +1,48 @@
 defmodule ExOS.Executions do
   @moduledoc """
-  Durable single-step intake. Only a host-configured exact operation, version
-  and input may be recorded. No grants are installed by default. The receipt
-  does not authorize a provider call or store raw arguments in the journal.
+  Durable single-step intake. A newly recorded capability read also passes
+  through the shared dispatcher. Retries can recover only receipt metadata.
   """
 
   alias ExOS.Admission.Admitted
+  alias ExOS.{Capability, Dispatcher, Journal, Repo, UUIDv7}
   alias ExOS.Executions.{Execution, Submission}
-  alias ExOS.{Journal, Repo, UUIDv7}
 
   def submit(%Admitted{assertion: assertion} = admission, body) do
     with {:ok, step} <- Submission.parse(body),
-         :ok <- protocol(assertion) do
-      Journal.Writer.run(fn -> record(admission, step) end)
+         :ok <- protocol(assertion),
+         {:ok, {:dispatch, execution}} <- Journal.Writer.run(fn -> record(admission, step) end) do
+      dispatch(admission, execution, step)
     end
+  end
+
+  # The writer has committed the unique dispatch ID and released its
+  # transaction. Only this request has the input and may start a worker.
+  defp dispatch(%Admitted{assertion: a} = admission, execution, step) do
+    caller = Map.take(a, [:gateway, :principal, :target, :scopes])
+    live? = fn -> authorized?(a, step) and a.deadline > System.os_time(:millisecond) end
+
+    case Dispatcher.dispatch_recorded(caller, step, execution.id, live?) do
+      {:error, %{code: :journal_unavailable}} ->
+        {:error, :journal_unavailable}
+
+      {:error, _} ->
+        fetch(admission, execution.id)
+
+      {:ok, %{result: result}} ->
+        with {:ok, receipt} <- fetch(admission, execution.id),
+             true <- Dispatcher.readable?(caller, step) and live?.() do
+          {:ok, %{receipt | result: result}}
+        else
+          false -> {:error, :execution_forbidden}
+          error -> error
+        end
+    end
+  end
+
+  defp authorized?(a, step) do
+    grants = grants(a)
+    can_read(a, grants) == :ok and can_submit?(a, step, grants)
   end
 
   def fetch(%Admitted{assertion: assertion}, id) do
@@ -49,9 +78,12 @@ defmodule ExOS.Executions do
   defp protocol(_), do: {:error, :unsupported_execution_api}
 
   defp grants(a) do
-    :exos
-    |> Application.get_env(__MODULE__, %{})
-    |> Map.get({a.gateway, a.principal, a.target}, %{})
+    key = {a.gateway, a.principal, a.target}
+
+    case Application.get_env(:exos, __MODULE__) do
+      %{^key => grants} when is_map(grants) -> grants
+      _ -> %{}
+    end
   end
 
   defp can_read(a, grants) do
@@ -117,14 +149,17 @@ defmodule ExOS.Executions do
 
   defp current(execution, _now), do: {:ok, execution}
 
-  defp create(a, sequence, step, grants, now) do
+  defp can_submit?(a, step, grants) do
     allowed = {step.operation_id, step.contract_version, step.input}
+    "executions.submit" in a.scopes and is_list(grants[:submit]) and allowed in grants.submit
+  end
 
+  defp create(a, sequence, step, grants, now) do
     cond do
       a.deadline <= now ->
         {:error, :assertion_expired}
 
-      "executions.submit" not in a.scopes or allowed not in Map.get(grants, :submit, []) ->
+      not can_submit?(a, step, grants) ->
         {:error, :execution_forbidden}
 
       true ->
@@ -167,7 +202,11 @@ defmodule ExOS.Executions do
           journal_sequence: entry.sequence
         }
 
-        {:ok, Repo.insert!(execution)}
+        receipt = Repo.insert!(execution)
+
+        if Capability.operation_id?(step.operation_id),
+          do: {:ok, {:dispatch, receipt}},
+          else: {:ok, receipt}
 
       _ ->
         {:error, :journal_unavailable}

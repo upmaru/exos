@@ -19,7 +19,8 @@ defmodule ExOS.Web.ExecutionController do
       {:ok, execution} ->
         conn
         |> put_resp_header("location", "/executions/" <> execution.id)
-        |> put_status(202)
+        |> put_resp_header("cache-control", "no-store")
+        |> put_status(submission_status(execution.outcome_code))
         |> json(receipt(execution))
 
       {:error, code} ->
@@ -31,12 +32,22 @@ defmodule ExOS.Web.ExecutionController do
 
   def show(%{assigns: %{admitted: admission}} = conn, _) do
     case Executions.fetch(admission, conn.path_params["id"]) do
-      {:ok, execution} -> json(conn, receipt(execution))
-      {:error, code} -> refuse(conn, code)
+      {:ok, execution} ->
+        conn |> put_resp_header("cache-control", "no-store") |> json(receipt(execution))
+
+      {:error, code} ->
+        refuse(conn, code)
     end
   end
 
   def show(conn, _), do: refuse(conn, :forwarded_request_invalid)
+
+  defp submission_status(code) when code in [nil, "ok"], do: 202
+  defp submission_status("invalid_input"), do: 400
+  defp submission_status("approval_required"), do: 403
+  defp submission_status(code) when code in ["unavailable", "not_found"], do: 404
+  defp submission_status("limit_exceeded"), do: 429
+  defp submission_status(_), do: 500
 
   defp receipt(e) do
     %{
@@ -46,6 +57,19 @@ defmodule ExOS.Web.ExecutionController do
       journal_sequence: e.journal_sequence,
       steps: [%{step_id: e.step_id, stage: e.stage}]
     }
+    |> outcome(e)
+  end
+
+  defp outcome(receipt, %{stage: stage}) when stage in ["recorded", "not_submitted"], do: receipt
+
+  defp outcome(receipt, e) do
+    receipt = Map.put(receipt, :correlation_id, e.id)
+
+    cond do
+      is_map(e.result) -> Map.put(receipt, :result, e.result)
+      e.outcome_code in [nil, "ok"] -> receipt
+      true -> Map.put(receipt, :error, %{code: e.outcome_code, retryable: false})
+    end
   end
 
   defp refuse(conn, code) when is_map_key(@errors, code) do
