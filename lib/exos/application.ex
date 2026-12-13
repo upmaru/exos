@@ -21,6 +21,7 @@ defmodule ExOS.Application do
       {ExOS.Gateway.Keys, seed_file: Application.get_env(:exos, :seed_file)},
       ExOS.Journal.Writer,
       ExOS.Capability.Runtime,
+      ExOS.Catalog,
       Endpoint
     ]
 

@@ -135,8 +135,8 @@ defmodule ExOS.Web.AdmissionControllerTest do
              json_response(conn, 503)
   end
 
-  test "paths outside the admission route are unknown routes", %{conn: conn} do
-    for path <- ["/1.0/instances", "/mcp", "/catalog"] do
+  test "provider, MCP and version-prefixed paths are unknown routes", %{conn: conn} do
+    for path <- ["/1.0/instances", "/mcp", "/v1/catalog"] do
       assert %{"error" => %{"code" => "unknown_route"}} = conn |> get(path) |> json_response(404)
     end
   end

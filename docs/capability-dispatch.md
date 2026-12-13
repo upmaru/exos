@@ -6,13 +6,14 @@ Trusted Elixir adapters can describe and invoke registered reads and approved de
 
 ## Register a capability
 
-Implement `ExOS.Capability` and call `ExOS.Capability.Registry.register(MyRead)` from trusted host code. The registry binds the module privately to its validated `descriptor/0`. Return exactly these public fields.
+Implement `ExOS.Capability` and call `ExOS.Capability.Registry.register(MyRead)` from trusted host code. The registry binds the module privately to its validated `descriptor/0`. Return the public fields below. Only `usage` is optional.
 
 | Field | Contract |
 | --- | --- |
 | `operation_id` | Stable, dotted lowercase name such as `fixture.read`. Each segment starts with a letter. Digits, underscores and hyphens may follow. |
 | `contract_version` | An explicit version string such as `"1"`. Change it whenever callers or grants need to distinguish a new contract. |
 | `description` | Nonblank public UTF-8 text, at most 1024 bytes. |
+| `usage` | Optional public instructions for [gateway search](catalog.md), up to 2048 bytes of nonblank UTF-8. Leave out private resource names, grants and credentials. ExOS supplies basic calling instructions if omitted. |
 | `input_schema`, `result_schema` | Closed JSON objects as defined below. |
 | `permissions` | One or more distinct scope names. All are required. |
 | `resource_fields` | Distinct names of required string inputs that select resources. Use `[]` explicitly for a resource-independent read. |
