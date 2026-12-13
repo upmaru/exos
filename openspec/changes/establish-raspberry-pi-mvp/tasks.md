@@ -35,7 +35,7 @@ Groups identify prerequisites. Tasks within a group are ordered. Use portable fi
 
 ## 6. Workspace filesystem (requires 2 and 3)
 
-- [ ] 6.1 Implement root-scoped resolution for actual source and destination objects using native file APIs and a small isolated helper if necessary. Test concurrent replacement, symlinks and protected paths against an outside sentinel file on Linux.
+- [x] 6.1 Implement root-scoped resolution for actual source and destination objects using native file APIs and a small isolated helper if necessary. Test concurrent replacement, symlinks and protected paths against an outside sentinel file on Linux.
 - [ ] 6.2 Add list, read, write, mkdir, metadata and permitted mode changes. Verify round trips and read-only denial. Document supported types, limits and error outcomes.
 - [ ] 6.3 Add copy, move, search and approved delete. Verify both move endpoints, bounded search results, dry-run and approved deletion through the dispatcher.
 - [ ] 6.4 Add bounded streaming. Verify a multi-chunk binary round trip by digest, limit reporting and interruption during replacement while an earlier complete file exists.

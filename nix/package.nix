@@ -19,7 +19,7 @@ beamPackages.mixRelease rec {
   elixir = beamPackages.elixir_1_19;
   src = lib.fileset.toSource {
     root = ../.;
-    fileset = lib.fileset.unions [ ../mix.exs ../mix.lock ../config ../lib ../priv ];
+    fileset = lib.fileset.unions [ ../mix.exs ../mix.lock ../config ../lib ../priv/repo ../c_src ];
   };
   # Locked Hex sources for the prod dependency set. Update the hash when mix.lock changes:
   # build once with lib.fakeHash and copy the hash Nix reports.
@@ -35,7 +35,7 @@ beamPackages.mixRelease rec {
     mkdir -p "$RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH"
     cp ${tealsNif} "$RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH/${archive}"
   '';
-  nativeBuildInputs = [ autoPatchelfHook ];
+  nativeBuildInputs = [ stdenv.cc autoPatchelfHook ];
   buildInputs = [ stdenv.cc.cc.lib ];
   # Only the external NIF needs a library search path. ERTS is already
   # linked against the libraries selected by nixpkgs.
