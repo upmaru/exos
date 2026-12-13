@@ -16,7 +16,7 @@ defmodule ExOS.Web.Receiver do
   def init(opts), do: opts
 
   @impl true
-  def call(%{method: "POST", path_info: ["executions"]} = conn, _opts) do
+  def call(%{method: "POST"} = conn, _opts) do
     with {:ok, admitted} <- delivery(conn),
          {:ok, verified} <- inline(conn, admitted) do
       assign(verified, :admitted, admitted)
@@ -25,7 +25,7 @@ defmodule ExOS.Web.Receiver do
     end
   end
 
-  def call(%{method: "GET", path_info: ["executions", _id]} = conn, _opts) do
+  def call(%{method: "GET"} = conn, _opts) do
     with {:ok, admitted} <- delivery(conn),
          :ok <- empty_body(conn, admitted) do
       assign(conn, :admitted, admitted)
@@ -34,7 +34,9 @@ defmodule ExOS.Web.Receiver do
     end
   end
 
-  def call(conn, _opts), do: conn
+  def call(conn, _opts) do
+    conn |> AdmissionController.refused(Error.new(:forwarded_request_invalid)) |> halt()
+  end
 
   # Plug.Parsers must decode the exact verified bytes. A second adapter
   # read would return an empty body.
@@ -42,7 +44,7 @@ defmodule ExOS.Web.Receiver do
     {:ok, bytes, %{conn | private: Map.delete(conn.private, :verified_body)}}
   end
 
-  def read_body(conn, opts), do: Plug.Conn.read_body(conn, opts)
+  def read_body(_conn, _opts), do: {:error, :unverified_body}
 
   defp inline(conn, admitted) do
     with %{length: length, sha256: digest} <- admitted.assertion.body,

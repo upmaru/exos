@@ -9,7 +9,7 @@ config :exos, ExOS.Repo,
 config :exos, ExOS.Web.Endpoint,
   http: [ip: {:local, Path.expand("../.integration/dev/http.sock", __DIR__)}, port: 0],
   secret_key_base: String.duplicate("exos-dev-only-", 5),
-  debug_errors: true
+  debug_errors: false
 
 config :exos, :seed_file, Path.expand("../.integration/dev/seed.json", __DIR__)
 

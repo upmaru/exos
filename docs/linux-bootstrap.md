@@ -11,7 +11,7 @@ Runtime configuration comes from the environment:
 | `EXOS_DATABASE_PATH` | `$EXOS_STATE_DIRECTORY/exos.db` | Overrides the database path |
 | `EXOS_SEED_FILE` | `$CREDENTIALS_DIRECTORY/seed.json`, else `/etc/exos/seed.json` | Appliance seed with the host identity and gateway public keys |
 
-Without a seed, ExOS still starts and `GET /admission` answers `503 keys_unavailable`. The seed format and the assertion contract are defined in [`define-gateway-assertions`](../openspec/changes/define-gateway-assertions/design.md).
+Without a seed, ExOS still starts and `GET /admission` answers `503 keys_unavailable`. See [Gateway access](gateway-access.md) to provision and rotate signing keys, protect the socket and test the private endpoint.
 
 ## Forwarding to core
 
@@ -19,7 +19,7 @@ After a successful `GET /admission`, preserve the original `exos-assertion`, hos
 
 For a Phoenix WebSocket, admit `GET /socket/websocket?vsn=2.0.0` including its upgrade headers. Then send a fresh signed `JOIN` in the `assertion` field of each join payload. An optional nonnegative integer `after` adds `?after=<number>` to the signed topic path. For example, joining `activity:exos-vz-1` at cursor 17 binds `/activity:exos-vz-1?after=17`. Every join binds the socket's gateway, principal, target, generation and host. Send the `renew` event with a fresh assertion for the same path before the current deadline. A failed renewal leaves the original timer in place. Topics support admission and expiry only until the contexts implement authorized event delivery.
 
-For `POST /executions`, send one `Content-Length` and an inline body of at most 4 MiB. A framing or digest mismatch returns `403 body_integrity` before JSON decoding. The execution controller is still pending, so a verified request currently returns `404 unknown_route`.
+For `POST /executions`, send one `Content-Length` and an inline body of at most 4 MiB. A framing or digest mismatch returns `403 body_integrity` before JSON decoding. [Execution intake](execution-intake.md) returns a durable receipt for an authorized submission.
 
 ## Local development
 
