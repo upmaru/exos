@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Provides the tools a task needs to any Linux workspace from one pinned Nix closure, realised once on the host and attached read-only, without installing anything in the guest.
+Provides the tools a task needs to any Linux workspace from one pinned Nix closure, realised once on the host and exposed read-only through a per-workspace view, without installing anything in the guest.
 
 ## ADDED Requirements
 
@@ -22,58 +22,100 @@ A toolchain request SHALL be either a list of tools, each a name and a version l
 
 ### Requirement: Pinned resolution
 
-ExOS SHALL resolve a manifest against the nixpkgs revision pinned for the release, or the revision a profile pins, into one environment closure whose store path identifies it. `toolchains.resolve` SHALL return the revision, attributes, store path, download size, unpacked size and the derivations that would need building, without fetching or building. Equal manifests on the same revision SHALL resolve to the same store path. Evaluation SHALL have time and memory limits and SHALL fail with `evaluation_failed` when they are exceeded.
+ExOS SHALL resolve a manifest against the nixpkgs revision pinned for the release, or the revision a profile pins, into one environment closure. `toolchains.resolve` SHALL return, without downloading or building, the profile name and digest when a profile was named, the nixpkgs revision, the target architecture, the attributes, the environment's store path, the derivations to build, the grants the plan requires, and sizes. Each size SHALL be marked `known` (from the store or cache metadata), `estimated` (environment assembly) or `unknown` (a source build). Querying configured caches for metadata SHALL be permitted during resolution. Equal manifests on the same revision and architecture SHALL resolve to the same store path. Evaluation SHALL have time and memory limits and SHALL fail with `evaluation_failed` when they are exceeded.
 
 #### Scenario: Plan before attaching
 
-- **WHEN** a caller runs `toolchains.resolve` for a manifest whose closure is not in the store
-- **THEN** the result lists the store path and download size and the store is unchanged
+- **WHEN** a caller runs `toolchains.resolve` for a manifest whose packages are cached upstream but not in the store
+- **THEN** the result lists the store path, known package sizes from cache metadata and an estimated assembly size, and the store is unchanged
+
+#### Scenario: Source build size
+
+- **WHEN** a resolution needs a derivation no configured cache has
+- **THEN** its size is reported as `unknown` and the derivation is listed
 
 ### Requirement: Bounded realisation
 
-ExOS SHALL realise closures by substitution from owner-configured caches whose public keys it trusts, with `cache.nixos.org` as the default. A substitute not signed by a trusted key SHALL be refused. Building a derivation from source SHALL require the `toolchains.build` grant and SHALL run sandboxed with CPU time, wall time and output size limits; without the grant, a plan needing a build SHALL be refused with `build_required` listing the derivations. A realisation that would exceed the agent store's size limit SHALL fail with `store_full` before downloading. Each closure SHALL be realised at most once and shared by every workspace that uses it.
+ExOS SHALL realise packages by substitution from owner-configured caches whose public keys it trusts, with `cache.nixos.org` as the default, and SHALL refuse a substitute not signed by a trusted key. Assembling the environment with the fixed ExOS `buildEnv` builder from already-realised inputs SHALL be permitted without `toolchains.build`, with no network and a wall-time limit. Building any other derivation SHALL require `toolchains.build` and SHALL run sandboxed with CPU time, wall time and output size limits; without the grant, a resolution needing one SHALL be refused with `build_required` listing the derivations. Before realising, ExOS SHALL reserve the known and estimated sizes against the store limit and refuse with `store_full` if they do not fit, and concurrent reservations SHALL NOT together exceed the limit. A realisation that crosses the limit while building SHALL stop with `store_full`. Each closure SHALL be realised at most once and shared.
 
-#### Scenario: Build without grant
+#### Scenario: Cold store, everything cached upstream
 
-- **WHEN** a manifest needs a derivation that no configured cache has and the caller lacks `toolchains.build`
-- **THEN** the plan is refused with `build_required` naming that derivation
+- **WHEN** the store is empty, every package is a signed substitute and the caller lacks `toolchains.build`
+- **THEN** the packages are substituted, the environment is assembled locally, and the attach succeeds
 
-#### Scenario: Second workspace
+#### Scenario: One package needs compiling
 
-- **WHEN** a second workspace attaches a toolchain already realised
-- **THEN** nothing is downloaded or built
+- **WHEN** one package has no substitute and the caller lacks `toolchains.build`
+- **THEN** the plan is refused with `build_required` naming that derivation and nothing is downloaded
+
+#### Scenario: Concurrent requests near the limit
+
+- **WHEN** two realisations whose reservations each fit but together exceed the store limit start at once
+- **THEN** one proceeds and the other is refused with `store_full`
 
 ### Requirement: Separate agent store
 
-Toolchains SHALL live in an agent store separate from the host's system store and daemon, written only by the toolchain realiser service under its own user. ExOS core SHALL NOT run Nix. The agent store SHALL hold only software substituted from configured caches or built from public sources; profiles SHALL NOT reference local paths or fetchers that use credentials.
+Toolchains SHALL live in an agent store in its own state directory, `/var/lib/exos-toolchains`, separate from the host's system store and daemon and from `/var/lib/exos`, written only by the toolchain realiser service under its own user. `/var/lib/exos` SHALL remain private to ExOS. ExOS core SHALL NOT run Nix. The agent store SHALL hold only software substituted from configured caches or built from public sources; profiles SHALL NOT reference local paths or fetchers that use credentials.
+
+#### Scenario: Directories stay private
+
+- **WHEN** the realiser writes to its store
+- **THEN** it succeeds while `/var/lib/exos` and the ExOS database directory keep no group or world access
 
 #### Scenario: Profile with a local path
 
 - **WHEN** the owner puts a profile whose attributes reference a local path
 - **THEN** the profile is refused and nothing is realised
 
+### Requirement: Per-workspace view
+
+For each attachment ExOS SHALL build a read-only view containing only the attached closure, with files hard-linked from the agent store, and SHALL mount that view, not the store. A workspace SHALL NOT be able to list or execute any store path outside its attached closure.
+
+#### Scenario: Another workspace's tool
+
+- **WHEN** workspace A has a toolchain with `python` and workspace B's toolchain has none, and B executes A's `python` by its absolute store path
+- **THEN** the path does not exist in B and execution fails
+
 ### Requirement: Read-only attachment
 
-`instance.toolchain.attach` SHALL attach the agent store to the instance read-only at `/nix/store`, by idmapped mount for unprivileged containers and virtiofs for VMs, and SHALL write `/etc/exos/toolchain.env`, `/etc/profile.d/exos-toolchain.sh` and the link `/nix/var/exos/toolchain` to the closure. For a guest whose own `/nix/store` is not empty, the attach plan SHALL use the copy method into the guest's store instead and SHALL say so. ExOS SHALL NOT expose a Nix daemon socket or a writable store to the guest. Governed commands and agent runners SHALL receive the toolchain environment directly. Attaching SHALL be an admitted, journaled plan that records the manifest, revision, closure path and method. Where the host cannot provide the mount, attach SHALL fail with `mount_unsupported` and change nothing.
+`instance.toolchain.attach` SHALL attach the instance's view read-only at `/nix/store`, by idmapped mount for unprivileged containers and virtiofs for VMs, and SHALL write `/etc/exos/toolchain.env`, `/etc/profile.d/exos-toolchain.sh` and the link `/nix/var/exos/toolchain` to the closure. An instance whose `/nix/store` exists and is not empty SHALL be refused with `store_present` and left unchanged. ExOS SHALL NOT expose a Nix daemon socket or a writable store to the guest. Governed commands and agent runners SHALL receive the toolchain environment directly. Where the host cannot provide the mount, attach SHALL fail with `mount_unsupported` and change nothing.
 
 #### Scenario: Stock Alpine container
 
 - **WHEN** the reference toolchain is attached to a stock Alpine container
 - **THEN** `node --version` and `mix --version` run in it through a governed command without anything installed by its package manager
 
+#### Scenario: Guest with its own store
+
+- **WHEN** attach targets an instance whose `/nix/store` holds paths
+- **THEN** it is refused with `store_present` and no device or file is added
+
 #### Scenario: Guest writes to the store
 
 - **WHEN** a process in the workspace tries to create a file under `/nix/store`
 - **THEN** the write fails and the store is unchanged
 
-#### Scenario: Replace a toolchain
+### Requirement: Approval binds the resolution
 
-- **WHEN** a different toolchain is attached to an instance that has one
-- **THEN** the link and environment file point to the new closure, the old closure's root for that instance is released, and a failed replacement leaves the previous toolchain in place
+For `instance.toolchain.attach` and for a `toolchain` input to `agents.provision`, the canonical plan SHALL include the resolution: profile name and digest, nixpkgs revision, architecture, closure path, attach method, derivations to build and the grants they require. At dispatch ExOS SHALL resolve again and SHALL refuse with `resolution_changed`, running nothing, when the result differs from the approved one. The journal SHALL record the approved resolution.
+
+#### Scenario: Profile changed after approval
+
+- **WHEN** the owner approves an attach naming `elixir-dev` and then updates `elixir-dev` before dispatch
+- **THEN** dispatch is refused with `resolution_changed` and the instance is unchanged until a fresh plan is approved
+
+### Requirement: Replacement keeps running tasks safe
+
+Replacing or detaching a toolchain on a running instance SHALL switch the mount, link and environment file in one plan and SHALL retain the previous closure's GC root until the instance next stops. A failed replacement SHALL leave the previous toolchain in place.
+
+#### Scenario: Late dependency load
+
+- **WHEN** a toolchain is replaced on a running instance, collection runs, and a process started from the old toolchain then loads a library from it
+- **THEN** the library is still present
 
 ### Requirement: Owner profiles
 
-Only the owner SHALL put or delete profiles. A profile SHALL hold a name, an optional nixpkgs revision and either catalogue tools or nixpkgs attributes. A profile marked prebuild SHALL be realised when it is put, so that attaching it needs no download. Agents SHALL be able to name a profile in any toolchain request they are permitted to make.
+Only the owner SHALL put or delete profiles. A profile SHALL hold a name, an optional nixpkgs revision and either catalogue tools or nixpkgs attributes, and SHALL have a content digest. A profile marked prebuild SHALL be realised when it is put, so that attaching it needs no download. Agents SHALL be able to name a profile in any toolchain request they are permitted to make.
 
 #### Scenario: Agent writes a profile
 
@@ -87,18 +129,23 @@ Only the owner SHALL put or delete profiles. A profile SHALL hold a name, an opt
 
 ### Requirement: Garbage collection
 
-ExOS SHALL hold a GC root for each attached instance and each profile, release it when the instance or profile is deleted or the toolchain detached, and collect unrooted paths when the store passes its threshold or on owner request. Collection SHALL NOT remove a path any running instance uses.
+ExOS SHALL hold a GC root for each attachment, each retained previous attachment and each profile, and collect unrooted paths and views when the store passes its threshold or on owner request. Collection SHALL NOT remove a rooted path.
 
 #### Scenario: Collection while running
 
 - **WHEN** collection runs while an instance uses a toolchain
-- **THEN** that toolchain's closure remains
+- **THEN** that toolchain's closure and view remain
 
 ### Requirement: Toolchain on provisioning
 
-`agents.provision` SHALL accept an optional `toolchain` input, bind it into the plan digest, and attach it before the agent's runner starts. A failed attach SHALL report the created instance and the failed step, and any initial task SHALL be reported as `not_run`.
+`agents.provision` SHALL accept an optional `toolchain` input. ExOS SHALL require `toolchains.attach`, and `toolchains.build` when the resolution needs it, of the requesting principal, and SHALL refuse before creating any instance when either is missing. One approval SHALL cover the whole plan. The toolchain SHALL be attached before the agent's runner starts; a failed attach SHALL report the created instance and the failed step, and any initial task SHALL be reported as `not_run`.
+
+#### Scenario: Missing grant
+
+- **WHEN** an agent without `toolchains.attach` provisions pi with a toolchain
+- **THEN** the plan is refused before any instance is created
 
 #### Scenario: One approval
 
-- **WHEN** an external agent provisions pi with a toolchain and an initial task and the owner approves
-- **THEN** the instance, toolchain and task run under that single approval and the journal records the closure path
+- **WHEN** an external agent with the grants provisions pi with a toolchain and an initial task and the owner approves
+- **THEN** the instance, toolchain and task run under that single approval and the journal records the resolution
