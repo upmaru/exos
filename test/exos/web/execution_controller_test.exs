@@ -116,6 +116,38 @@ defmodule ExOS.Web.ExecutionControllerTest do
       :ok
     end
 
+    test "a host sample requires the inspection scope and stays out of receipt history", %{
+      key: key
+    } do
+      :ok = Registry.register(ExOS.Inspection.Linux)
+      on_exit(fn -> Registry.withdraw("system.sample") end)
+      GatewayReadFixture.grant([{"system.sample", "1", %{}}])
+
+      Application.put_env(:exos, Dispatcher, %{
+        {"macus", "owner", host_id(), "system.sample", "1"} => ["host.inspect"]
+      })
+
+      step = %{"operation_id" => "system.sample", "input" => %{}}
+      denied = read(key, step, %{"scopes" => @scopes ++ ["workspace.read"]}, "denied")
+      assert %{"error" => %{"code" => "unavailable"}} = json_response(denied, 404)
+      refute denied.resp_body =~ "sampled_at_ms"
+
+      response = read(key, step, %{"scopes" => @scopes ++ ["host.inspect"]}, "authorized")
+
+      if :os.type() == {:unix, :linux} do
+        assert %{"result" => %{"sampled_at_ms" => _, "uptime_available" => true}} =
+                 json_response(response, 202)
+
+        [path] = get_resp_header(response, "location")
+        refute Map.has_key?(json_response(status(key, path), 200), "result")
+      else
+        assert %{"stage" => "failed", "error" => %{"code" => "unavailable"}} =
+                 json_response(response, 404)
+      end
+
+      for event <- Repo.all(Entry), do: refute(event.metadata =~ "sampled_at_ms")
+    end
+
     test "one delivery returns the read result and read-only retries recover metadata", %{
       key: key
     } do
