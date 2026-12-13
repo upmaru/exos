@@ -3,7 +3,7 @@ defmodule ExOS.DispatcherTest do
 
   alias ExOS.Capability.{Audit, Registry}
   alias ExOS.{Dispatcher, Journal, UUIDv7}
-  alias ExOS.Journal.{Entry, Writer}
+  alias ExOS.Journal.Entry
 
   defmodule Fixture do
     @behaviour ExOS.Capability
@@ -343,18 +343,10 @@ defmodule ExOS.DispatcherTest do
     end
 
     test "the grant is rechecked after the intent commit" do
-      writer = Process.whereis(Writer)
-      :ok = :sys.suspend(writer)
-
       task =
-        try do
-          task = Task.async(fn -> dispatch(@input) end)
-          wait_for_intent(writer, task.pid, 200)
+        queue_dispatch(fn -> dispatch(@input) end, fn ->
           Application.delete_env(:exos, Dispatcher)
-          task
-        after
-          :sys.resume(writer)
-        end
+        end)
 
       assert {:error, %{code: :unavailable, correlation_id: id}} = Task.await(task)
       refute_received {:called, _, _}
@@ -410,17 +402,6 @@ defmodule ExOS.DispatcherTest do
     CREATE TRIGGER reject_event BEFORE INSERT ON journal_entries
     WHEN NEW.kind = '#{kind}' BEGIN SELECT RAISE(ABORT, 'unavailable'); END
     """)
-  end
-
-  defp wait_for_intent(_, _, 0), do: flunk("dispatch did not reach the journal writer")
-
-  defp wait_for_intent(writer, pid, attempts) do
-    {:messages, messages} = Process.info(writer, :messages)
-
-    unless Enum.any?(messages, &match?({:"$gen_call", {^pid, _}, _}, &1)) do
-      Process.sleep(5)
-      wait_for_intent(writer, pid, attempts - 1)
-    end
   end
 
   defp reject(descriptor) do

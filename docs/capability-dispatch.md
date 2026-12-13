@@ -1,10 +1,10 @@
-# Read-only capability dispatch
+# Capability dispatch
 
-Trusted Elixir adapters can describe and invoke registered reads through `ExOS.Dispatcher`. The release starts with an empty registry and no grants. The example uses the [test fixture](../test/exos/dispatcher_test.exs). No production operation is enabled.
+Trusted Elixir adapters can describe and invoke registered reads and approved destructive operations through `ExOS.Dispatcher`. The release starts with an empty registry and no grants. The examples use [read](../test/exos/dispatcher_test.exs) and [deletion](../test/exos/approvals_test.exs) fixtures. No production operation is enabled.
 
-[HTTP execution intake](execution-intake.md) still records receipts only. Keep agent calls on that path until approvals, sealed content and result retention are wired into dispatch. An intake grant cannot authorize a handler.
+[HTTP execution intake](execution-intake.md) still records receipts only. Keep agent calls on that path until signed approval delivery, sealed content and result retention are wired into dispatch. An intake grant cannot authorize a handler.
 
-## Register a read
+## Register a capability
 
 Implement `ExOS.Capability` and call `ExOS.Capability.Registry.register(MyRead)` from trusted host code. The registry binds the module privately to its validated `descriptor/0`. Return exactly these public fields.
 
@@ -16,7 +16,7 @@ Implement `ExOS.Capability` and call `ExOS.Capability.Registry.register(MyRead)`
 | `input_schema`, `result_schema` | Closed JSON objects as defined below. |
 | `permissions` | One or more distinct scope names. All are required. |
 | `resource_fields` | Distinct names of required string inputs that select resources. Use `[]` explicitly for a resource-independent read. |
-| `effects`, `idempotent`, `approval`, `rollback` | Only `:read_only`, `true`, `:none` and `:not_applicable`, respectively. |
+| `effects`, `idempotent`, `approval`, `rollback` | Reads require `:read_only`, `true`, `:none` and `:not_applicable`. Destructive operations require `:destructive`, `false`, `:required` and `:unsupported`. |
 | `failure_codes` | A nonempty list of distinct handler failures drawn from `:not_found`, `:unavailable`, `:limit_exceeded` and `:failed`. |
 
 Both schemas use string keys, with exactly `type: "object"`, `properties`, `required` and `additionalProperties: false`. List up to 32 properties. Each property declares a boolean, integer or string type. Strings also require `maxLength` from 1 through 4096 Unicode code points. Integers must fit the ExOS canonical JSON range of ±(2⁵³ − 1). Unsupported keywords, nested values and undeclared fields are rejected. For example, the fixture accepts this input schema.
@@ -78,21 +78,64 @@ Discovery matches the complete resource map. The example denies `alpha` in works
 
 Dispatch resolves the live binding and rechecks current grants and caller scopes on every call. It extracts resources from validated arguments. A grant revoked after discovery can no longer authorize a new call. Missing, hidden, withdrawn, mismatched and out-of-scope operations return `:unavailable`. A caller with access to the contract receives `:invalid_input` for a malformed argument object.
 
+## Preview and approve a destructive operation
+
+A destructive descriptor must name at least one resource field. Its description and complete input must specify the intended effect. Include immutable resource identities or revisions when a name alone can refer to a different object at execution. Bind the handler to those identities and check them against the actual resources. Reserve `approved`, `approval` and `approval_id` for the dispatcher.
+
+Configure separate grants for the requester and approver. Each grant covers one operation, contract version and resource combination on the target.
+
+```elixir
+config :exos, ExOS.Dispatcher, %{
+  {"local", "alice", "pi", "fixture.delete", "1"} => [
+    %{permissions: ["document.delete"], resources: %{"profile" => "alpha"}}
+  ]
+}
+
+config :exos, ExOS.Capability.Approvals, %{
+  {"local", "owner", "pi", "fixture.delete", "1"} => [
+    %{permissions: ["approvals.decide"], resources: %{"profile" => "alpha"}}
+  ]
+}
+```
+
+The trusted adapter derives `requester` and `approver` from independent authenticated sessions. Their scopes must include `document.delete` and `approvals.decide`, respectively. The same principal cannot decide their own request, even if granted both permissions.
+
+```elixir
+input = %{"profile" => "alpha", "document" => "notes"}
+{:ok, %{result: plan}} = ExOS.Dispatcher.dry_run(requester, "fixture.delete", "1", input)
+
+# Display the complete plan privately. Only call this after the approver's explicit decision.
+{:ok, :approve} = ExOS.Capability.Approvals.decide(approver, plan, :approve)
+
+ExOS.Dispatcher.dispatch(requester, "fixture.delete", "1", input, plan.approval_id)
+```
+
+The dry run records the request without invoking the handler or changing the managed resource. Its correlation ID is the approval ID. A domain-separated SHA-256 digest binds the request ID, requester, gateway, target, operation, version, description, exact canonical input, effect, registered module, descriptor and expiry. Preserve the returned preview for review in the trusted adapter. ExOS stores the digest and lifecycle metadata only. Request a fresh preview if the original is lost.
+
+Plans expire five minutes after creation. A host may shorten that interval with `config :exos, :approval_ttl_ms, 60_000`. Expiry also applies to approved plans. The first decision is final. Use `:deny` to refuse a plan. A missing, denied, mismatched, expired or spent approval returns `:approval_required` without invoking the handler.
+
+The host refuses new requests, decisions and execution while its clock trails the latest recorded journal time. On a decision or consumption attempt, reaching the expiry with either clock time or the journal's highest timestamp permanently closes the plan. Moving the clock backward cannot reopen a recorded expiry.
+
+Consumption and the mutation intent commit in one SQLite transaction. Only the winning dispatch can proceed. The worker rechecks the binding, permissions and expiry before invoking the handler. Once committed, an approval stays spent even if the worker stops or the outcome cannot be recorded. Investigate an `:indeterminate` result before attempting any further operation.
+
 ## Durable audit
 
-Use the existing [execution journal](../openspec/changes/add-execution-journal/design.md) for intents, audit events and future approval decisions. ExOS stores it through Ecto in the service account's private SQLite database, with WAL and full synchronous commits. Keep the directory, database and WAL files outside agent workspaces and inaccessible to workload accounts. The journal writer serializes commits. SQLite triggers block updates and deletes, and the hash chain supports local integrity checks. Protecting against a privileged rewrite or rollback requires independently retained checkpoints.
+Use the existing [execution journal](../openspec/changes/add-execution-journal/design.md) for intents, audit events and approval decisions. ExOS stores it through Ecto in the service account's private SQLite database, with WAL and full synchronous commits. Keep the directory, database and WAL files outside agent workspaces and inaccessible to workload accounts. The journal writer serializes commits. SQLite triggers block updates and deletes, and the hash chain supports local integrity checks. Protecting against a privileged rewrite or rollback requires independently retained checkpoints.
 
-The journal is the source of truth for approval state. When task 3.3 enables approvals, record the actor, target, plan digest, expiry and decision there. Update the approval projection in the same transaction as the corresponding event. Consume a grant atomically with its protected mutation intent. The current dispatcher accepts only reads that require no approval.
+The journal is the source of truth for approval state. The `capability_approvals` projection links the request, decision and any consuming intent to their journal sequences. Each update commits with its event.
 
 Each dispatch has one correlation ID. Entries include sequence, time and known gateway, principal and target. The dispatcher records only identifiers and decisions, excluding argument values, grants, results and exception messages.
 
 | Event | When it is written |
 | --- | --- |
+| `approval_requested` | The dry run records its plan digest and expiry. |
+| `approval_decided` | An authorized approver approves or denies the matching preview. |
+| `approval_expired` | An attempt observes expiry and commits the terminal marker with the journal event. |
 | `capability_denied` | The operation is unavailable or the arguments fail validation. No handler runs. |
 | `capability_intent` | The initial policy and input checks pass. The dispatcher waits for commit, then rechecks registration and authorization in the worker before calling the handler. |
 | `capability_outcome` | The attempt ends. The entry links to the intent sequence and records a stable code such as `ok`, `revoked`, `failed` or `limit_exceeded`. |
 
-A failed append returns `:journal_unavailable`. Failure to commit the intent blocks the handler. Failure to commit the outcome withholds the result. A caller exit or service interruption can also leave an intent without an outcome. Treat that history as incomplete and never infer that the handler ran or retry automatically. Restart reconciliation belongs to task 3.4.
+Failure to commit an intent blocks the handler and returns `:journal_unavailable`. Failure to commit an outcome withholds the result and returns `:journal_unavailable` for a read or `:indeterminate` for a destructive operation. A caller exit or service interruption can also leave an intent without an outcome. Treat that history as incomplete and never infer that the handler ran or retry automatically. Restart reconciliation belongs to task 3.4.
 
 ### Operator lookup
 
@@ -111,15 +154,15 @@ operator = %{gateway: "local", principal: "owner", target: "pi", scopes: ["journ
 {:ok, events} = ExOS.Capability.Audit.lookup(operator, correlation_id)
 ```
 
-Lookup returns the denial or the intent and any recorded outcome in sequence order. Invalid IDs, missing records and unauthorized lookups return `{:error, :unavailable}`. This local API exposes only dispatch metadata. Agent access and content retrieval remain outside this interface.
+Lookup by approval ID returns the request, any decision and any recorded expiry. Lookup by dispatch correlation ID returns the denial or the intent and any recorded outcome in sequence order. The intent links back to the approval ID. Invalid IDs, missing records and unauthorized lookups return `{:error, :unavailable}`. This local API exposes only metadata. Agent access and content retrieval remain outside this interface.
 
 ## Handle the outcome
 
-The handler receives `execute(%{gateway: ..., principal: ..., target: ..., correlation_id: ...}, input)`. Return `{:ok, result}` with a schema-valid object or `{:error, declared_code}`. Malformed output, undeclared errors and exceptions become `:failed`. Keep secrets out of declared fields and logs.
+The handler receives `execute(%{gateway: ..., principal: ..., target: ..., correlation_id: ...}, input)`. Return `{:ok, result}` with a schema-valid object or `{:error, declared_code}`. Malformed output, undeclared errors and exceptions become `:failed` for reads or `:indeterminate` after a destructive intent. Keep secrets out of declared fields and logs.
 
 Every dispatch generates a UUIDv7 correlation ID and returns one of these shapes.
 
 - `{:ok, %{correlation_id: id, result: %{"ready" => true, "count" => 2}}}`
 - `{:error, %{correlation_id: id, code: :not_found}}`
 
-Eight supervised workers can run concurrently. A full pool or a five-second worker timeout returns `:limit_exceeded`. Journal writes have separate deadlines. The dispatcher never retries a handler. Correlation identifies one attempt and provides no replay guarantee.
+Eight supervised workers can run concurrently. A full pool or a five-second worker timeout returns `:limit_exceeded` for reads or `:indeterminate` after a destructive intent. Journal writes have separate deadlines. The dispatcher never retries a handler.

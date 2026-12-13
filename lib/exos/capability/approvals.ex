@@ -1,0 +1,295 @@
+defmodule ExOS.Capability.Approvals do
+  @moduledoc """
+  One-use decisions for trusted local adapters. The approver reviews the entire
+  preview. Only its digest and lifecycle metadata are persisted.
+  """
+
+  import Ecto.Query
+
+  alias ExOS.{CanonicalJSON, Journal, Repo, UUIDv7}
+  alias ExOS.Capability.{Approval, Audit, Policy, Registry, Schema}
+
+  @max_ttl_ms 300_000
+  @required {:error, :approval_required}
+
+  @doc false
+  def request(context, descriptor, module, input) do
+    now = System.os_time(:millisecond)
+    ttl = Application.get_env(:exos, :approval_ttl_ms, @max_ttl_ms)
+
+    if is_integer(ttl) and ttl in 1..@max_ttl_ms do
+      plan = preview(context, descriptor, input, context.correlation_id, now + ttl)
+      hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
+      metadata = metadata(plan, hash)
+
+      saved = Journal.Writer.run(fn -> store_request(context, metadata, now) end)
+      with {:ok, _} <- saved, do: {:ok, plan}
+    else
+      @required
+    end
+  end
+
+  defp store_request(context, metadata, issued_at) do
+    expiry = metadata["expires_at"]
+
+    with {:ok, now} <- reliable_time(),
+         true <- issued_at <= now and now < expiry,
+         {:ok, entry} <- append(context, "approval_requested", metadata, now) do
+      approval =
+        Repo.insert!(%Approval{
+          id: context.correlation_id,
+          plan_sha256: metadata["plan_sha256"],
+          issued_at: issued_at,
+          expires_at: expiry,
+          request_sequence: entry.sequence
+        })
+
+      {:ok, approval.id}
+    else
+      false -> @required
+      error -> error
+    end
+  end
+
+  @doc "Decide the exact preview as a separately authenticated, authorized principal."
+  def decide(approver, %{approval_id: id, operation_id: op, input: input} = plan, decision)
+      when decision in [:approve, :deny] and byte_size(id) == 36 and byte_size(op) <= 128 do
+    with {:ok, ^id} <- UUIDv7.cast(id),
+         {:ok, {%{effects: :destructive} = descriptor, module}} <- Registry.resolve(op),
+         true <- reviewable?(approver, plan, descriptor) do
+      hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
+      resources = Map.take(input, descriptor.resource_fields)
+
+      transaction(fn ->
+        record_decision(approver, descriptor, resources, id, hash, decision)
+      end)
+    else
+      _ -> @required
+    end
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
+
+  def decide(_, _, _), do: @required
+
+  defp reviewable?(approver, %{expires_at: expiry} = plan, descriptor)
+       when is_integer(expiry) and expiry in 1..9_007_199_254_740_991 do
+    with {:ok, requester} <- Policy.identity(plan),
+         true <- Schema.accepts?(descriptor.input_schema, plan.input),
+         true <- Policy.can_decide?(approver, descriptor, plan.input) do
+      requester.target == approver.target and requester.principal != approver.principal and
+        plan == preview(requester, descriptor, plan.input, plan.approval_id, expiry)
+    else
+      _ -> false
+    end
+  end
+
+  defp reviewable?(_, _, _), do: false
+
+  defp record_decision(approver, descriptor, input, id, hash, decision) do
+    with %Approval{decision: nil, plan_sha256: ^hash} = approval <- Repo.get(Approval, id),
+         true <- Policy.can_decide?(approver, descriptor, input),
+         {:active, now} <- check_expiry(approval, approver, descriptor) do
+      metadata = %{
+        "correlation_id" => id,
+        "approval_id" => id,
+        "operation_id" => descriptor.operation_id,
+        "contract_version" => descriptor.contract_version,
+        "decision" => Atom.to_string(decision),
+        "request_sequence" => approval.request_sequence,
+        "plan_sha256" => hash
+      }
+
+      with {:ok, entry} <- append(approver, "approval_decided", metadata, now) do
+        approval
+        |> Ecto.Changeset.change(
+          decision: Atom.to_string(decision),
+          decision_sequence: entry.sequence,
+          approver_gateway: approver.gateway,
+          approver_principal: approver.principal
+        )
+        |> Repo.update!()
+
+        {:ok, decision}
+      end
+    else
+      {:ok, :expired} = result -> result
+      {:error, _} = error -> error
+      _ -> @required
+    end
+  end
+
+  @doc false
+  def consume(context, descriptor, module, input, id) when byte_size(id) == 36 do
+    case UUIDv7.cast(id) do
+      {:ok, ^id} ->
+        hash = preview(context, descriptor, input, id, nil) |> digest(descriptor, module)
+        resources = Map.take(input, descriptor.resource_fields)
+        transaction(fn -> admit(context, descriptor, resources, id, hash) end)
+
+      _ ->
+        @required
+    end
+  end
+
+  def consume(_, _, _, _, _), do: @required
+
+  defp admit(context, descriptor, resources, id, hash) do
+    with %Approval{intent_sequence: nil} = approval <- Repo.get(Approval, id),
+         true <- bind_expiry(hash, approval.expires_at) == approval.plan_sha256,
+         true <- Policy.requester_granted?(context, descriptor, resources),
+         {:active, now} <- check_expiry(approval, context, descriptor),
+         true <-
+           approval.decision == "approve" and
+             approver_current?(approval, context, descriptor, resources) do
+      claim(approval, context, descriptor, now)
+    else
+      {:ok, :expired} = result -> result
+      {:error, _} = error -> error
+      _ -> @required
+    end
+  end
+
+  @doc false
+  def valid_permit?(approval, context, descriptor, input) do
+    case reliable_time() do
+      {:ok, now} ->
+        now >= approval.issued_at and now < approval.expires_at and
+          approver_current?(approval, context, descriptor, input)
+
+      _ ->
+        false
+    end
+  end
+
+  defp approver_current?(approval, context, descriptor, input) do
+    approver = %{
+      gateway: approval.approver_gateway,
+      principal: approval.approver_principal,
+      target: context.target
+    }
+
+    approver.principal != context.principal and
+      Policy.approver_granted?(approver, descriptor, input)
+  end
+
+  # A rejection normally rolls back the writer transaction. Expiry must commit
+  # its evidence before returning the same non-disclosing error to the caller.
+  defp transaction(fun) do
+    case Journal.Writer.run(fun) do
+      {:ok, :expired} -> @required
+      result -> result
+    end
+  end
+
+  defp reliable_time do
+    with {:ok, latest} <- Journal.latest_recorded_at() do
+      now = System.os_time(:millisecond)
+      if is_nil(latest) or latest <= now, do: {:ok, now}, else: @required
+    end
+  end
+
+  defp check_expiry(
+         %Approval{expiry_sequence: nil, decision: decision} = approval,
+         actor,
+         descriptor
+       )
+       when decision != "deny" do
+    with {:ok, latest} <- Journal.latest_recorded_at() do
+      now = System.os_time(:millisecond)
+      high_water = latest || 0
+
+      cond do
+        max(high_water, now) >= approval.expires_at -> expire(approval, actor, descriptor, now)
+        now < high_water or now < approval.issued_at -> @required
+        true -> {:active, now}
+      end
+    end
+  end
+
+  defp check_expiry(_, _, _), do: @required
+
+  defp expire(approval, actor, descriptor, now) do
+    metadata = %{
+      "approval_id" => approval.id,
+      "correlation_id" => approval.id,
+      "operation_id" => descriptor.operation_id,
+      "expires_at" => approval.expires_at,
+      "request_sequence" => approval.request_sequence
+    }
+
+    with {:ok, entry} <- append(actor, "approval_expired", metadata, now) do
+      approval |> Ecto.Changeset.change(expiry_sequence: entry.sequence) |> Repo.update!()
+      {:ok, :expired}
+    end
+  end
+
+  # The journal writer rolls back both the intent and projection on any error.
+  defp claim(approval, context, descriptor, now) do
+    metadata =
+      Map.merge(Audit.intent_metadata(context, descriptor), %{
+        "approval_id" => approval.id,
+        "plan_sha256" => approval.plan_sha256,
+        "decision_sequence" => approval.decision_sequence
+      })
+
+    available =
+      from a in Approval,
+        where:
+          a.id == ^approval.id and is_nil(a.intent_sequence) and is_nil(a.expiry_sequence) and
+            a.expires_at > ^now
+
+    with {:ok, entry} <- append(context, "capability_intent", metadata, now),
+         {1, _} <- Repo.update_all(available, set: [intent_sequence: entry.sequence]) do
+      {:ok, {entry, approval}}
+    else
+      {0, _} -> @required
+      error -> error
+    end
+  end
+
+  defp preview(context, descriptor, input, id, expiry) do
+    %{
+      gateway: context.gateway,
+      principal: context.principal,
+      target: context.target,
+      operation_id: descriptor.operation_id,
+      contract_version: descriptor.contract_version,
+      description: descriptor.description,
+      effects: "destructive",
+      input: input,
+      approval_id: id,
+      expires_at: expiry
+    }
+  end
+
+  defp digest(plan, descriptor, module) do
+    binding = :erlang.term_to_binary({module, descriptor}, [:deterministic])
+    body = CanonicalJSON.encode!(Map.delete(plan, :expires_at))
+    :crypto.hash(:sha256, ["exos-capability-plan/1", 0, body, 0, binding])
+  end
+
+  # The writer can bind the stored expiry without receiving the full input.
+  defp bind_expiry(hash, expires_at) do
+    :crypto.hash(:sha256, [hash, <<expires_at::64>>])
+    |> Base.encode16(case: :lower)
+  end
+
+  defp metadata(plan, hash) do
+    %{
+      "approval_id" => plan.approval_id,
+      "correlation_id" => plan.approval_id,
+      "operation_id" => plan.operation_id,
+      "contract_version" => plan.contract_version,
+      "expires_at" => plan.expires_at,
+      "plan_sha256" => hash
+    }
+  end
+
+  defp append(identity, kind, metadata, now) do
+    identity
+    |> Map.take([:gateway, :principal, :target])
+    |> Map.merge(%{kind: kind, metadata: metadata})
+    |> Journal.append_in_transaction(now)
+  end
+end

@@ -1,8 +1,8 @@
 defmodule ExOS.Capability.Audit do
   @moduledoc """
-  Durable metadata for local capability dispatch. Only operation identifiers,
-  decisions and stable outcome codes belong here. Arguments, results and
-  diagnostics never enter the journal writer.
+  Durable metadata for local capability dispatch. Entries include operation
+  identifiers, plan digests, decisions and stable outcome codes. Arguments,
+  results and diagnostics stay out of journal metadata.
   """
 
   import Ecto.Query
@@ -13,10 +13,11 @@ defmodule ExOS.Capability.Audit do
   alias ExOS.Journal.Entry
   alias ExOS.{Repo, UUIDv7}
 
-  @kinds ~w(capability_denied capability_intent capability_outcome)
+  @kinds ~w(capability_denied capability_intent capability_outcome approval_requested approval_decided approval_expired)
 
   @doc false
-  def reject(caller, operation_id, id, code) when code in [:unavailable, :invalid_input] do
+  def reject(caller, operation_id, id, code)
+      when code in [:unavailable, :invalid_input, :approval_required] do
     identity =
       case Policy.identity(caller) do
         {:ok, fields} -> fields
@@ -33,15 +34,18 @@ defmodule ExOS.Capability.Audit do
   end
 
   @doc false
-  def intent(context, descriptor) do
-    metadata = %{
+  def intent(context, %{effects: :read_only} = descriptor) do
+    append(context, "capability_intent", intent_metadata(context, descriptor))
+  end
+
+  @doc false
+  def intent_metadata(context, descriptor) do
+    %{
       "operation_id" => descriptor.operation_id,
       "contract_version" => descriptor.contract_version,
       "correlation_id" => context.correlation_id,
       "decision" => "allow"
     }
-
-    append(context, "capability_intent", metadata)
   end
 
   @doc false
@@ -49,7 +53,7 @@ defmodule ExOS.Capability.Audit do
     metadata =
       intent
       |> Journal.metadata()
-      |> Map.take(["operation_id", "contract_version", "correlation_id"])
+      |> Map.take(["operation_id", "contract_version", "correlation_id", "approval_id"])
       |> Map.put("intent_sequence", intent.sequence)
       |> Map.put("code", code(outcome))
 
@@ -61,8 +65,16 @@ defmodule ExOS.Capability.Audit do
   defp code(:revoked), do: "revoked"
   defp code({:ok, _}), do: "ok"
 
-  defp code({:error, reason}) when reason in [:not_found, :unavailable, :limit_exceeded, :failed],
-    do: Atom.to_string(reason)
+  defp code({:error, reason})
+       when reason in [
+              :not_found,
+              :unavailable,
+              :limit_exceeded,
+              :failed,
+              :indeterminate,
+              :approval_required
+            ],
+       do: Atom.to_string(reason)
 
   defp append(identity, kind, metadata) do
     identity
@@ -93,7 +105,7 @@ defmodule ExOS.Capability.Audit do
           e.target == ^target and e.kind in @kinds and
             fragment("json_extract(?, '$.correlation_id')", e.metadata) == ^id,
         order_by: e.sequence,
-        limit: 2
+        limit: 3
 
     case Repo.all(query) do
       [] -> {:error, :unavailable}
@@ -109,7 +121,9 @@ defmodule ExOS.Capability.Audit do
     metadata =
       entry
       |> Journal.metadata()
-      |> Map.take(~w(correlation_id operation_id contract_version decision intent_sequence code))
+      |> Map.take(
+        ~w(correlation_id operation_id contract_version decision intent_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence)
+      )
 
     entry
     |> Map.take([:sequence, :recorded_at, :kind, :target, :principal, :gateway])

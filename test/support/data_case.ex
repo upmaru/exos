@@ -22,4 +22,30 @@ defmodule ExOS.DataCase do
     on_exit(fn -> Sandbox.stop_owner(pid) end)
     :ok
   end
+
+  @doc "Runs a change while the dispatch task is queued at the journal writer."
+  def queue_dispatch(dispatch, change) do
+    writer = Process.whereis(ExOS.Journal.Writer)
+    :ok = :sys.suspend(writer)
+
+    try do
+      task = Task.async(dispatch)
+      wait_for_intent(writer, task.pid, 200)
+      change.()
+      task
+    after
+      :sys.resume(writer)
+    end
+  end
+
+  defp wait_for_intent(_, _, 0), do: flunk("dispatch did not reach the journal writer")
+
+  defp wait_for_intent(writer, pid, attempts) do
+    {:messages, messages} = Process.info(writer, :messages)
+
+    unless Enum.any?(messages, &match?({:"$gen_call", {^pid, _}, _}, &1)) do
+      Process.sleep(5)
+      wait_for_intent(writer, pid, attempts - 1)
+    end
+  end
 end
