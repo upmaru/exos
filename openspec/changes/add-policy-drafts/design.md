@@ -11,7 +11,7 @@ Claude Code on the Mac ── Macus /mcp ──▶ exOS core
 Macus.app Policy page ◀── /live ◀────────── activity channel
   owner: Apply  ── Macus (owner) ──▶ POST /policy/drafts/{id}/apply
                                              base still active? activate atomically
-  owner: Reject ─────────────────▶ POST /policy/drafts/{id}/reject {note}
+  owner: Reject ─────────────────▶ POST /policy/drafts/{id}/reject {revision, digest, note?}
 Claude Code: policy.drafts.get  ◀──────────  applied | rejected + note
 ```
 
@@ -50,7 +50,7 @@ upmaru/exos#5 defines owner grants in `baseline` mode: an allowlist of principal
 ### 4. Only a designated owner applies
 
 - `POST /policy/drafts/{id}/apply` requires a gateway assertion whose principal the baseline designates as owner, binding the draft ID, draft revision and document digest. ExOS checks that the draft is `proposed`, that its base revision is still the active owner-grant revision (`draft_stale` otherwise), re-validates against the current baseline, and activates the document exactly as `PUT /policy/owner-grants` would, recording the draft ID in the new revision.
-- `POST /policy/drafts/{id}/reject {note?}` records the decision; the note (at most 1,000 characters) is returned to the proposer by `policy.drafts.get`.
+- `POST /policy/drafts/{id}/reject {revision, digest, note?}` requires the same designated owner and a proposed draft. Both routes compare the reviewed revision and digest atomically with the transition. A mismatch returns `draft_changed` without modifying the current draft. On rejection the note (at most 1,000 characters) is returned to the proposer by `policy.drafts.get`.
 - No grant, approval or owner-grant entry can give an agent the apply route. Its credentials never carry a designated owner principal.
 
 ### 5. Operations and grants

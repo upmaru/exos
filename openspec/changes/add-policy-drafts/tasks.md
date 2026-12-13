@@ -6,7 +6,7 @@ Start after upmaru/exos#5 provides owner grants and `GET /policy` in `baseline` 
 
 - [ ] 1.1 Add `policy.get`, `policy.drafts.propose|get|withdraw` to core's catalogue with the `policy.read` and `policy.propose` grants. Verification: tests for discovery by grant, the size bounds and one open draft per principal.
 - [ ] 1.2 Validate drafts with the owner-grant validator and compute the diff and widening marks. Verification: table tests for every widening kind, a refused entry and an explanation that contradicts its entry.
-- [ ] 1.3 Add the apply and reject routes for designated owners, `draft_stale`, expiry and pruning. Verification: tests for apply, an agent's apply refused, a stale base, a rejection note read by the proposer, expiry and the applied revision recording its draft.
+- [ ] 1.3 Add the apply and reject routes for designated owners, `draft_stale`, expiry and pruning. Verification: tests for apply, an agent's apply refused, a stale base, concurrent revision during apply and reject including an identical digest, a rejection note read by the proposer, expiry and the applied revision recording its draft.
 - [ ] 1.4 Emit draft events on the activity channel and journal metadata. Verification: channel tests for each state change.
 
 ## 2. Acceptance

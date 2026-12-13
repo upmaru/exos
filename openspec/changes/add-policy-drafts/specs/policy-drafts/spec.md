@@ -45,7 +45,12 @@ ExOS SHALL compute each draft's added, removed and changed entries against its b
 
 ### Requirement: Owner applies or rejects
 
-ExOS SHALL apply a draft only through `POST /policy/drafts/{id}/apply` from a designated owner, binding the draft ID, revision and digest, only while the draft is `proposed` and its base revision is the active owner-grant revision, and SHALL activate it exactly as `PUT /policy/owner-grants` does, recording the draft in the new revision. A base that is no longer active SHALL be refused with `draft_stale`. `POST /policy/drafts/{id}/reject` SHALL record the decision and an optional note that `policy.drafts.get` returns to the proposer. No grant SHALL let an agent use either route.
+ExOS SHALL apply a draft only through `POST /policy/drafts/{id}/apply` from a designated owner, binding the draft ID, revision and digest, only while the draft is `proposed` and its base revision is the active owner-grant revision, and SHALL activate it exactly as `PUT /policy/owner-grants` does, recording the draft in the new revision. A base that is no longer active SHALL be refused with `draft_stale`. `POST /policy/drafts/{id}/reject` SHALL require the designated owner and a proposed draft and SHALL record the decision and an optional note that `policy.drafts.get` returns to the proposer. Both decisions SHALL atomically match the reviewed draft ID, revision and digest before transition. No grant SHALL let an agent use either route.
+
+#### Scenario: Draft changed during review
+
+- **WHEN** the owner applies or rejects an earlier revision, even with an identical document digest
+- **THEN** ExOS returns `draft_changed` and leaves the current draft and active policy unchanged.
 
 #### Scenario: Owner applies
 
