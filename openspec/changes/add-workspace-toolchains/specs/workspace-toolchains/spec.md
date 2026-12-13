@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Provides the tools a task needs to any Linux workspace from one pinned Nix closure, realised once on the host and exposed read-only through a per-workspace view, without installing anything in the guest.
+Provides the tools a task needs, including the agent itself, to any Linux workspace from one pinned Nix closure, realised once on the host and exposed read-only through a per-workspace view, without installing anything in the guest.
 
 ## ADDED Requirements
 
@@ -38,10 +38,12 @@ ExOS SHALL resolve a manifest against the nixpkgs revision pinned for the releas
 
 ExOS SHALL realise packages by substitution from owner-configured caches whose public keys it trusts, with `cache.nixos.org` as the default, and SHALL refuse a substitute not signed by a trusted key. Assembling the environment with the fixed ExOS `buildEnv` builder from already-realised inputs SHALL be permitted without `toolchains.build`, with no network and a wall-time limit. Building any other derivation SHALL require `toolchains.build` and SHALL run sandboxed with CPU time, wall time and output size limits; without the grant, a resolution needing one SHALL be refused with `build_required` listing the derivations. Before realising, ExOS SHALL reserve the known and estimated sizes against the store limit and refuse with `store_full` if they do not fit, and concurrent reservations SHALL NOT together exceed the limit. A realisation that crosses the limit while building SHALL stop with `store_full`. Each closure SHALL be realised at most once and shared.
 
+The appliance release SHALL carry the assembly builder and all its dependencies for the pinned nixpkgs and architecture, and the realiser SHALL seed them into the agent store at startup, verifying their hashes, so that an empty agent store can assemble without `toolchains.build`. For a profile pinning another revision with no seed set, assembly SHALL count as a build.
+
 #### Scenario: Cold store, everything cached upstream
 
-- **WHEN** the store is empty, every package is a signed substitute and the caller lacks `toolchains.build`
-- **THEN** the packages are substituted, the environment is assembled locally, and the attach succeeds
+- **WHEN** the agent store starts empty on the real pinned nixpkgs, every requested package is a signed substitute and the caller lacks `toolchains.build`
+- **THEN** the seeded builder assembles the environment, nothing else is built locally, and the first attach succeeds
 
 #### Scenario: One package needs compiling
 
@@ -78,7 +80,7 @@ For each attachment ExOS SHALL build a read-only view containing only the attach
 
 ### Requirement: Read-only attachment
 
-`instance.toolchain.attach` SHALL attach the instance's view read-only at `/nix/store`, by idmapped mount for unprivileged containers and virtiofs for VMs, and SHALL write `/etc/exos/toolchain.env`, `/etc/profile.d/exos-toolchain.sh` and the link `/nix/var/exos/toolchain` to the closure. An instance whose `/nix/store` exists and is not empty SHALL be refused with `store_present` and left unchanged. ExOS SHALL NOT expose a Nix daemon socket or a writable store to the guest. Governed commands and agent runners SHALL receive the toolchain environment directly. Where the host cannot provide the mount, attach SHALL fail with `mount_unsupported` and change nothing.
+`instance.toolchain.attach` SHALL attach the instance's view read-only at `/nix/store`, by idmapped mount for unprivileged containers and virtiofs for VMs, and SHALL write `/etc/exos/toolchain.env`, `/etc/profile.d/exos-toolchain.sh` and the link `/nix/var/exos/toolchain` to the closure. An instance that has no ExOS-managed attachment and whose own `/nix/store` exists and is not empty SHALL be refused with `store_present` and left unchanged. ExOS SHALL NOT expose a Nix daemon socket or a writable store to the guest. Governed commands and agent runners SHALL receive the toolchain environment directly. Where the host cannot provide the mount, attach SHALL fail with `mount_unsupported` and change nothing.
 
 #### Scenario: Stock Alpine container
 
@@ -104,14 +106,19 @@ For `instance.toolchain.attach` and for a `toolchain` input to `agents.provision
 - **WHEN** the owner approves an attach naming `elixir-dev` and then updates `elixir-dev` before dispatch
 - **THEN** dispatch is refused with `resolution_changed` and the instance is unchanged until a fresh plan is approved
 
-### Requirement: Replacement keeps running tasks safe
+### Requirement: Replace and detach only when stopped
 
-Replacing or detaching a toolchain on a running instance SHALL switch the mount, link and environment file in one plan and SHALL retain the previous closure's GC root until the instance next stops. A failed replacement SHALL leave the previous toolchain in place.
+Replacing or detaching a toolchain SHALL require a stopped instance. On a running instance ExOS SHALL refuse with `instance_running` and change no device, file or root. On a stopped instance, replacement SHALL swap the device source, link, environment file and the instance's root in one plan, taking effect at the next start, and a failed replacement SHALL leave the previous attachment in place.
 
-#### Scenario: Late dependency load
+#### Scenario: Live replacement refused
 
-- **WHEN** a toolchain is replaced on a running instance, collection runs, and a process started from the old toolchain then loads a library from it
-- **THEN** the library is still present
+- **WHEN** a process started under toolchain A is running and a replacement with B is requested
+- **THEN** it is refused with `instance_running`, and the process can still load a library unique to A afterwards
+
+#### Scenario: Replace after stopping
+
+- **WHEN** the instance is stopped, A is replaced with B and the instance is started
+- **THEN** B's tools are on `PATH` and A's paths are absent from `/nix/store`
 
 ### Requirement: Owner profiles
 
@@ -127,14 +134,28 @@ Only the owner SHALL put or delete profiles. A profile SHALL hold a name, an opt
 - **WHEN** a workspace attaches the prebuilt profile `elixir-dev` while the appliance has no network
 - **THEN** the attach succeeds
 
-### Requirement: Garbage collection
+### Requirement: Roots and cleanup
 
-ExOS SHALL hold a GC root for each attachment, each retained previous attachment and each profile, and collect unrooted paths and views when the store passes its threshold or on owner request. Collection SHALL NOT remove a rooted path.
+ExOS SHALL hold a GC root for each attachment, each profile and the seed set. It SHALL release an attachment's root and delete its view when the instance is deleted or the toolchain detached or replaced, and a profile's root when the profile is deleted or replaced by a new definition. A failed attach SHALL remove any view, device, file and root it created. Reservations SHALL be released when their realisation ends, fails or is abandoned. At startup the realiser SHALL release reservations with no running realisation and delete views and roots that belong to no recorded attachment, journaling what it removed. Collection SHALL remove only unrooted paths and views, when the store passes its threshold or on owner request.
 
-#### Scenario: Collection while running
+#### Scenario: Shared closure
 
-- **WHEN** collection runs while an instance uses a toolchain
-- **THEN** that toolchain's closure and view remain
+- **WHEN** two instances use the same closure and one is deleted
+- **THEN** the other's view and closure remain, and after the second is deleted, collection removes the closure and both views
+
+#### Scenario: Restart after a crash
+
+- **WHEN** the realiser restarts after failing mid-attach
+- **THEN** the half-built view, its root and its reservation are removed and the instance has no partial attachment
+
+### Requirement: Agents delivered through the view
+
+The catalogue SHALL list the agent runtimes `pi`, `codex` and `claude-code`. `agents.provision` SHALL resolve the chosen agent and any requested tools into one environment and attach it as the instance's view, on a base image that has no `/nix/store`, and the runner SHALL start the agent from the toolchain link. An instance provisioned without tools SHALL get a view containing only the agent.
+
+#### Scenario: Agent before and after tools
+
+- **WHEN** pi is provisioned on the minimal base image without tools, then stopped, replaced with pi plus the reference toolchain, and started again
+- **THEN** pi runs in both states and `node --version` succeeds only in the second
 
 ### Requirement: Toolchain on provisioning
 
