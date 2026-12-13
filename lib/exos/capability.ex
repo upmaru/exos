@@ -1,6 +1,6 @@
 defmodule ExOS.Capability do
   @moduledoc """
-  Contract for trusted, host-installed read-only capabilities.
+  Contract for trusted, host-installed reads and approval-gated destructive operations.
   The implementing module is the private binding. Every descriptor field is public.
   """
 
@@ -21,11 +21,11 @@ defmodule ExOS.Capability do
           result_schema: map(),
           resource_fields: [String.t()],
           permissions: [String.t()],
-          effects: :read_only,
-          idempotent: true,
+          effects: :read_only | :destructive,
+          idempotent: boolean(),
           failure_codes: [failure()],
-          approval: :none,
-          rollback: :not_applicable
+          approval: :none | :required,
+          rollback: :not_applicable | :unsupported
         }
   @callback descriptor() :: descriptor()
   @callback execute(context(), map()) :: {:ok, map()} | {:error, failure()}
@@ -40,21 +40,39 @@ defmodule ExOS.Capability do
           result_schema: result,
           resource_fields: fields,
           permissions: permissions,
-          effects: :read_only,
-          idempotent: true,
-          failure_codes: codes,
-          approval: :none,
-          rollback: :not_applicable
+          failure_codes: codes
         } = descriptor
       )
       when map_size(descriptor) == 12 do
-    metadata?(id, version, description) and
+    effects?(descriptor) and metadata?(id, version, description) and
       Schema.valid?(input) and Schema.valid?(result) and
       resource_fields?(input, fields) and permissions?(permissions) and
       unique_list?(codes, &(&1 in [:not_found, :unavailable, :limit_exceeded, :failed]))
   end
 
   def valid?(_), do: false
+
+  defp effects?(%{
+         effects: :read_only,
+         idempotent: true,
+         approval: :none,
+         rollback: :not_applicable
+       }),
+       do: true
+
+  defp effects?(%{
+         effects: :destructive,
+         idempotent: false,
+         approval: :required,
+         rollback: :unsupported,
+         resource_fields: [_ | _],
+         input_schema: %{"properties" => properties}
+       })
+       when is_map(properties) do
+    Enum.all?(~w(approved approval approval_id), &(not Map.has_key?(properties, &1)))
+  end
+
+  defp effects?(_), do: false
 
   defp resource_fields?(%{"required" => required, "properties" => properties}, fields)
        when length(fields) <= 32 do

@@ -5,7 +5,7 @@ defmodule ExOS.Dispatcher do
   Discovery never grants permission to invoke a capability.
   """
 
-  alias ExOS.Capability.{Audit, Policy, Registry, Schema}
+  alias ExOS.Capability.{Approvals, Audit, Policy, Registry, Schema}
   alias ExOS.UUIDv7
 
   @timeout 5_000
@@ -21,7 +21,12 @@ defmodule ExOS.Dispatcher do
           | {:error,
              %{
                correlation_id: UUIDv7.t(),
-               code: ExOS.Capability.failure() | :invalid_input | :journal_unavailable
+               code:
+                 ExOS.Capability.failure()
+                 | :invalid_input
+                 | :journal_unavailable
+                 | :approval_required
+                 | :indeterminate
              }}
 
   @doc "Lists permitted public contracts for one exact resource binding."
@@ -42,28 +47,94 @@ defmodule ExOS.Dispatcher do
          do: {:ok, descriptor}
   end
 
-  @spec dispatch(caller(), String.t(), String.t(), map()) :: outcome()
-  def dispatch(caller, operation_id, version, input) do
+  @doc "Request a reviewable destructive plan without invoking the capability."
+  @spec dry_run(caller(), String.t(), String.t(), map()) :: outcome()
+  def dry_run(caller, operation_id, version, input) do
+    attempt(caller, operation_id, version, input, :preview)
+  end
+
+  @spec dispatch(caller(), String.t(), String.t(), map(), UUIDv7.t() | nil) :: outcome()
+  def dispatch(caller, operation_id, version, input, approval_id \\ nil) do
+    attempt(caller, operation_id, version, input, {:execute, approval_id})
+  end
+
+  defp attempt(caller, operation_id, version, input, action) do
     id = UUIDv7.generate()
 
-    case attempt(caller, operation_id, version, input, id) do
-      {:ok, result} -> {:ok, %{correlation_id: id, result: result}}
-      {:error, code} -> {:error, %{correlation_id: id, code: code}}
+    result =
+      case authorize(caller, operation_id, version, input) do
+        {:ok, descriptor, module} ->
+          context =
+            caller |> Map.take([:gateway, :principal, :target]) |> Map.put(:correlation_id, id)
+
+          perform(action, caller, context, descriptor, module, input)
+
+        {:error, _} when action not in [:preview, {:execute, nil}] ->
+          {:rejected, :approval_required}
+
+        {:error, code} ->
+          {:rejected, code}
+      end
+
+    case result do
+      {:rejected, reason} ->
+        {:error, code} = Audit.reject(caller, operation_id, id, reason)
+        {:error, %{correlation_id: id, code: code}}
+
+      {:ok, result} ->
+        {:ok, %{correlation_id: id, result: result}}
+
+      {:error, code} ->
+        {:error, %{correlation_id: id, code: code}}
     end
   end
 
-  defp attempt(caller, operation_id, version, input, id) do
-    with {:ok, descriptor, module} <- authorize(caller, operation_id, version, input),
-         context =
-           caller |> Map.take([:gateway, :principal, :target]) |> Map.put(:correlation_id, id),
-         {:ok, intent} <- Audit.intent(context, descriptor) do
-      result = run(fn -> invoke(caller, context, descriptor, module, input) end)
-      Audit.finish(intent, result)
-    else
-      {:error, :journal_unavailable} = error -> error
-      {:error, code} -> Audit.reject(caller, operation_id, id, code)
+  defp perform(:preview, _, context, %{effects: :destructive} = descriptor, module, input) do
+    Approvals.request(context, descriptor, module, input)
+  end
+
+  defp perform(:preview, _, _, _, _, _), do: {:rejected, :unavailable}
+
+  defp perform({:execute, approval_id}, caller, context, descriptor, module, input) do
+    case admit(approval_id, context, descriptor, module, input) do
+      {:ok, {intent, permit}} ->
+        result = run(fn -> invoke(caller, context, descriptor, module, input, permit) end)
+        finish(intent, permit, result)
+
+      {:error, :approval_required} ->
+        {:rejected, :approval_required}
+
+      error ->
+        error
     end
   end
+
+  # Once a destructive intent commits, worker failure or loss of the outcome
+  # write cannot establish whether the external effect occurred.
+  defp finish(intent, nil, result), do: Audit.finish(intent, result)
+
+  defp finish(intent, _permit, result) do
+    outcome =
+      case result do
+        {:error, reason} when reason in [:failed, :limit_exceeded] -> {:error, :indeterminate}
+        other -> other
+      end
+
+    case Audit.finish(intent, outcome) do
+      {:error, :journal_unavailable} -> {:error, :indeterminate}
+      recorded -> recorded
+    end
+  end
+
+  defp admit(nil, context, %{effects: :read_only} = descriptor, _, _) do
+    with {:ok, intent} <- Audit.intent(context, descriptor), do: {:ok, {intent, nil}}
+  end
+
+  defp admit(id, context, %{effects: :destructive} = descriptor, module, input) do
+    Approvals.consume(context, descriptor, module, input, id)
+  end
+
+  defp admit(_, _, _, _, _), do: {:error, :approval_required}
 
   defp run(fun) do
     task = Task.Supervisor.async_nolink(ExOS.DispatchWorkers, fn -> bounded(fun) end)
@@ -102,9 +173,13 @@ defmodule ExOS.Dispatcher do
 
   # Policy and registration can change while the intent is waiting for SQLite.
   # Never run a replacement binding under an earlier binding's intent.
-  defp invoke(caller, context, descriptor, module, input) do
-    case authorize(caller, descriptor.operation_id, descriptor.contract_version, input) do
-      {:ok, ^descriptor, ^module} -> validate_result(module.execute(context, input), descriptor)
+  defp invoke(caller, context, descriptor, module, input, permit) do
+    with {:ok, ^descriptor, ^module} <-
+           authorize(caller, descriptor.operation_id, descriptor.contract_version, input),
+         true <- is_nil(permit) or Approvals.valid_permit?(permit, context, descriptor, input) do
+      validate_result(module.execute(context, input), descriptor)
+    else
+      false -> {:error, :approval_required}
       _ -> :revoked
     end
   catch
@@ -116,6 +191,7 @@ defmodule ExOS.Dispatcher do
     case resolve(caller, operation_id) do
       {:ok, %{contract_version: ^version} = descriptor, module, bindings} ->
         cond do
+          asserted_approval?(descriptor, input) -> {:error, :approval_required}
           not Schema.accepts?(descriptor.input_schema, input) -> {:error, :invalid_input}
           Map.take(input, descriptor.resource_fields) in bindings -> {:ok, descriptor, module}
           true -> {:error, :unavailable}
@@ -125,6 +201,11 @@ defmodule ExOS.Dispatcher do
         {:error, :unavailable}
     end
   end
+
+  defp asserted_approval?(%{effects: :destructive}, input) when is_map(input),
+    do: Enum.any?(~w(approved approval approval_id), &Map.has_key?(input, &1))
+
+  defp asserted_approval?(_, _), do: false
 
   defp resolve(caller, id) when is_binary(id) and byte_size(id) <= 128 do
     with {:ok, {descriptor, module}} <- Registry.resolve(id),

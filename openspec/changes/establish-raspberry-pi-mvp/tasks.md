@@ -18,7 +18,7 @@ Groups identify prerequisites. Tasks within a group are ordered. Use portable fi
 
 - [x] 3.1 Implement default-deny principal, operation and resource checks. Test scoped discovery, local dispatch, cross-profile denial and revocation between lookup and dispatch.
 - [x] 3.2 Choose and document a protected durable store for approvals, intents and audit. Test rejection before effects on write failure, redaction of fixture secrets and operator retrieval by correlation ID.
-- [ ] 3.3 Bind approvals to a precise plan with expiry and atomic single use. Test unchanged dry-run state, substitution, replay, concurrent attempts and refusal of an approval asserted by the requester.
+- [x] 3.3 Bind approvals to a precise plan with expiry and atomic single use. Test unchanged dry-run state, substitution, replay, concurrent attempts and refusal of an approval asserted by the requester.
 - [ ] 3.4 Add admission budgets and restart reconciliation. Test exhaustion without spawning work, missing policy at startup and interruption after a recorded intent with an unverifiable outcome. Verify no implicit retry.
 
 ## 4. Gateway API (requires 2 and 3)

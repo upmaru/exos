@@ -8,19 +8,46 @@ defmodule ExOS.Capability.Policy do
 
   @doc "Returns the complete resource bindings authorized for this caller and operation."
   def bindings(%{scopes: scopes} = caller, descriptor) do
+    if permits?(scopes, descriptor.permissions),
+      do: host_bindings(caller, descriptor, Dispatcher),
+      else: []
+  end
+
+  def bindings(_, _), do: []
+
+  # The signed scopes are immutable during the call, but host grants can
+  # change while admission waits for the journal writer.
+  def requester_granted?(identity, descriptor, resources) do
+    resources in host_bindings(identity, descriptor, Dispatcher)
+  end
+
+  defp host_bindings(caller, descriptor, source) do
     with {:ok, identity} <- identity(caller),
-         true <- permits?(scopes, descriptor.permissions),
          key =
            {identity.gateway, identity.principal, identity.target, descriptor.operation_id,
             descriptor.contract_version},
-         %{^key => grants} <- Application.get_env(:exos, Dispatcher, %{}) do
+         %{^key => grants} <- Application.get_env(:exos, source, %{}) do
       permitted_resources(grants, descriptor)
     else
       _ -> []
     end
   end
 
-  def bindings(_, _), do: []
+  def can_decide?(%{scopes: scopes} = caller, descriptor, input) do
+    permits?(scopes, ["approvals.decide"]) and approver_granted?(caller, descriptor, input)
+  end
+
+  def can_decide?(_, _, _), do: false
+
+  def approver_granted?(identity, descriptor, input) do
+    decision = %{descriptor | permissions: ["approvals.decide"]}
+
+    Map.take(input, descriptor.resource_fields) in host_bindings(
+      identity,
+      decision,
+      ExOS.Capability.Approvals
+    )
+  end
 
   # The original permission list applies only to explicitly resource-independent reads.
   defp permitted_resources(permissions, %{resource_fields: []} = descriptor) do
