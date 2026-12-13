@@ -26,7 +26,7 @@ All invocation paths SHALL apply the same descriptor validation, policy, impleme
 
 #### Scenario: Equivalent callers
 
-- **WHEN** the same principal submits the same valid read through MCP and through the local dispatcher
+- **WHEN** the same principal submits the same valid read through a gateway and through the local dispatcher
 - **THEN** both receive the same result fields and authorization decision.
 
 #### Scenario: Invalid input

@@ -2,7 +2,7 @@
 
 ## One operation, end to end
 
-An MCP client authenticates over Streamable HTTP and calls Dex `search`. It receives a bounded set of authorized capability descriptors. On `execute`, the transport passes an authenticated principal, operation ID and JSON arguments into a shared dispatcher. The dispatcher resolves the current descriptor, checks policy, validates the arguments and resource scope, checks any approval, records the attempt and calls the Elixir behaviour implementation. The caller receives a structured outcome and a correlation ID. A console or local Elixir application should enter at the same dispatcher. A future REST binding can reuse it.
+An agent's MCP client connects to a gateway, Macus or Opsmaru, which authenticates it and serves Dex `search` and `execute`. The gateway forwards `search` to ExOS's `POST /catalog/search`, which returns a bounded set of capability descriptors visible to that principal. On `execute`, the gateway submits to `POST /executions` with a signed assertion naming the principal, and ExOS passes the principal, operation ID and JSON arguments into a shared dispatcher. The dispatcher resolves the current descriptor, checks policy, validates the arguments and resource scope, checks any approval, records the attempt and calls the Elixir behaviour implementation. The caller receives a structured outcome and a correlation ID. A console or local Elixir application should enter at the same dispatcher. ExOS serves no MCP. Its gateway API uses the Phoenix default stack: REST controllers for requests and Phoenix Channels for streams, namespaced by context name with no version prefix, and Ecto with SQLite for durable state.
 
 Search and execution have different consistency needs. An index can be rebuilt from the registry. Execution needs current registration, authorization and installation state. An index hit never grants permission. Operators can revoke access between discovery and execution.
 
@@ -29,7 +29,7 @@ Prefer OTP and Linux interfaces first. Native code that must hold a directory de
 | Host platform and recovery | NixOS, Linux, physical Pi | Boot, persistent state, systemd-managed release, independent recovery |
 | Capability registry | Elixir behaviours, supervised runtime | Versioned descriptors, registration and adapter lifecycle |
 | Authorization and audit | Host identity, protected durable storage, registry contracts | Principal, resource checks, approvals, limits, attributable outcomes |
-| MCP and Dex | Registry, authorization and audit | Authenticated Streamable HTTP, scoped discovery and structured dispatch |
+| Gateway API and Dex | Registry, authorization and audit | Gateway-authenticated REST and Channels, scoped catalog search and structured dispatch |
 | Filesystem | Policy, authorized roots, native file APIs | Bounded workspace operations including metadata, permissions and streaming |
 | Observability | Policy, Linux and BEAM data sources | CPU, memory, uptime, disk and network utilization, service health and BEAM metrics. Device inventory, logs, temperature sensors and Pi GPIO expand later |
 | Processes and services | Policy, host process supervision | Constrained execution, inspection and termination. General service definitions, restart policy and reconciliation follow |

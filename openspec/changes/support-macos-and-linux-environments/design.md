@@ -2,7 +2,7 @@
 
 ## Context
 
-The Pi foundation supplies authenticated MCP, structured process execution and durable audit. Its kernel interfaces and service packaging are Linux-specific. Mac application bundles rely on the macOS user space, including frameworks and an appropriate login session. Booting XNU alone would leave that application runtime to be supplied.
+The Pi foundation supplies the gateway API, structured process execution and durable audit. Its kernel interfaces and service packaging are Linux-specific. Mac application bundles rely on the macOS user space, including frameworks and an appropriate login session. Booting XNU alone would leave that application runtime to be supplied.
 
 ## Goals / Non-Goals
 

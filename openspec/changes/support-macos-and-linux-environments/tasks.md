@@ -3,7 +3,7 @@
 ## 1. Environment selection (requires the Pi foundation's registry, policy and audit)
 
 - [ ] 1.1 Add operator-configured environment descriptors and scoped discovery. With two fixture targets, verify distinct OS, architecture, readiness and permitted operations. Document the ID and target-selection schema.
-- [ ] 1.2 Bind environment identity to dispatch, approvals and audit. Test target substitution, revocation, stale readiness, ambiguous selection and loss of acknowledgement. Verify existing single-host MCP clients still pass their contract tests.
+- [ ] 1.2 Bind environment identity to dispatch, approvals and audit. Test target substitution, revocation, stale readiness, ambiguous selection and loss of acknowledgement. Verify existing single-host gateway contract tests still pass.
 
 ## 2. macOS application provider (requires 1)
 
@@ -17,5 +17,5 @@
 
 ## 4. Hardware acceptance (requires 2 and 3)
 
-- [ ] 4.1 On one Apple silicon Mac, use one external MCP client and endpoint to discover both targets, open an approved GUI app on macOS and run an ARM64 Linux fixture inside the VM. Record the visible app, OS versions, guest-specific output, target IDs and audit correlations.
+- [ ] 4.1 On one Apple silicon Mac, use one external MCP client through one gateway to discover both targets, open an approved GUI app on macOS and run an ARM64 Linux fixture inside the VM. Record the visible app, OS versions, guest-specific output, target IDs and audit correlations.
 - [ ] 4.2 From the physical Pi, run the Linux fixture locally and request the Mac app remotely. Record the execution location for each. Disconnect the Mac and verify local Linux execution still works and the unavailable Mac request produces no local side effect.

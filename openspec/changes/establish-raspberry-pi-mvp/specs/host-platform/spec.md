@@ -45,7 +45,7 @@ ExOS SHALL preserve workspace contents, active profile generation, policy, and a
 
 ### Requirement: Independent recovery
 
-The host SHALL restart a failed management release and SHALL provide a documented operator recovery route that works with both MCP and the primary BEAM instance unavailable.
+The host SHALL restart a failed management release and SHALL provide a documented operator recovery route that works with both the gateway API and the primary BEAM instance unavailable.
 
 #### Scenario: Transient failure
 
@@ -55,4 +55,4 @@ The host SHALL restart a failed management release and SHALL provide a documente
 #### Scenario: Persistent start failure
 
 - **WHEN** the operator disables automatic restart or installs a service configuration that prevents startup
-- **THEN** the operator can inspect the fault and restore the service or a known-good generation using independent access, then authenticate over MCP again.
+- **THEN** the operator can inspect the fault and restore the service or a known-good generation using independent access, then reach the host through its gateway again.
