@@ -85,6 +85,18 @@ For a provider registered as `local-<id>`, the gateway SHALL forward relay reque
 
 For a program using a ChatGPT or Claude subscription, ExOS SHALL keep its credential on a slot: a custom storage volume `agent-auth-slot-<slot-id>` created by `agents.slots.create` for one program and owned by the person principal who created it, mounted at the program's configuration directory of at most one instance at a time. ExOS SHALL lend a slot only to agents of the principal that owns it, SHALL release it when its holder is revoked or deleted, SHALL NOT attach it to a copy or on snapshot restore, and SHALL refuse provisioning with `no_free_slot` when none is free. `agents.sign_in.start` SHALL open an interactive session in the holder running the official program's own login for the owner to complete. ExOS SHALL mark that session sensitive and SHALL NOT journal, store, parse or forward its content. ExOS SHALL learn a slot's state only from the program's own status command, and SHALL emit `agents.sign_in_required` with the slot, program, account label, holder and reason when it reports signed out or an expiry within seven days. ExOS SHALL NOT relay subscription traffic, read or copy subscription credentials, or copy credentials from outside the slot.
 
+When a slot covers a skill directory, ExOS SHALL isolate it with storage private to the holder’s instance UUID before running the program, even for sign-in or an empty selection. Skill files, markers and staging data SHALL stay off the reusable slot.
+
+#### Scenario: Slot reuse does not transfer skills
+
+- **WHEN** an agent with skills releases its slot and another instance borrows it without requesting skills
+- **THEN** the new holder sees none of the previous holder’s skills.
+
+#### Scenario: Isolation fails
+
+- **WHEN** the private skill directory cannot be established
+- **THEN** ExOS refuses activation with `invalid_target` before launching the program.
+
 #### Scenario: Sign in once, reuse across containers
 
 - **WHEN** the owner signs in Codex on slot 1 in `codex-1`, then revokes `codex-1` and provisions `codex-2` in subscription mode

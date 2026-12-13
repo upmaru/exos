@@ -23,7 +23,7 @@ ExOS SHALL build `exos-agent/pi`, `exos-agent/codex` and `exos-agent/claude-code
 
 ### Requirement: Provision as one plan
 
-`agents.provision` SHALL take `program` (`pi`, `codex` or `claude-code`), `instance` (new with project and name, or an existing container), `model` (relay with provider and model, or subscription with `chatgpt` or `claude` and an optional slot), `budget` and an optional `task`. For pi on a relayed model it SHALL also accept an optional `mount` with the standalone mount's `source`, `path` and `readonly` fields. It SHALL run as one plan: create or adopt the instance, borrow a slot for subscription mode, enable agent access, attach the model grant, and emit `agents.sign_in_required` if the slot is signed out. It SHALL refuse a program and model pair whose API kinds do not match with `incompatible_model`. The plan SHALL record `requested_by`.
+`agents.provision` SHALL take `program` (`pi`, `codex` or `claude-code`), `instance` (new with project and name, or an existing container), `model` (relay with provider and model, or subscription with `chatgpt` or `claude` and an optional slot), `budget` and an optional `task`. For pi on a relayed model it SHALL also accept an optional `mount` with the standalone mount's `source`, `path` and `readonly` fields. It SHALL run as one plan: create or adopt the instance, borrow and isolate a slot for subscription mode, install any approved skills, enable agent access, attach the model grant, and emit `agents.sign_in_required` if the slot is signed out. It SHALL refuse a program and model pair whose API kinds do not match with `incompatible_model`. The plan SHALL record `requested_by`.
 
 #### Scenario: One approval for pi and its workspace
 
@@ -62,6 +62,26 @@ ExOS SHALL build `exos-agent/pi`, `exos-agent/codex` and `exos-agent/claude-code
 - **WHEN** enabling access fails after the instance was created
 - **THEN** the plan reports the created instance and the failed step
 - **AND** nothing is rolled back silently or retried.
+
+### Requirement: Optional skills in the provisioning plan
+
+When `add-agent-skills` (upmaru/exos#23) is available, `agents.provision` SHALL accept up to 32 `skills` entries with an original `<source>/<name>` key in `skill` and an optional `digest`. ExOS SHALL authorize and resolve the selection before dispatch and bind the ordered `{source, name, revision, digest}` entries to the same approval preview and plan digest as the other inputs. A changed selection SHALL require fresh approval. An omitted or empty selection SHALL skip skill resolution and installation.
+
+#### Scenario: Base provisioning remains independent
+
+- **WHEN** a caller provisions pi without requesting skills and no skills provider is installed
+- **THEN** the existing provisioning, mount and task checks still apply and no skill grant or provider is required.
+
+#### Scenario: Unsupported selection
+
+- **WHEN** the caller requests skills but the extension is unavailable
+- **THEN** ExOS refuses before any step and never silently drops the selection.
+
+#### Scenario: Install before access
+
+- **WHEN** an approved plan includes skills
+- **THEN** ExOS installs the approved digests on the running container bound by adoption UUID or creation receipt, after any slot isolation and before enabling agent access
+- **AND** a failed install reports the instance and per-skill outcomes, marks the initial task `not_run` and stops the plan without enabling access or replaying dispatched work.
 
 ### Requirement: Access and revocation operations
 
