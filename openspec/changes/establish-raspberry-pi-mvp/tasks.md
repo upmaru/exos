@@ -11,8 +11,8 @@ Groups identify prerequisites. Tasks within a group are ordered. Use portable fi
 
 ## 2. Capability contracts and dispatch
 
-- [ ] 2.1 Define the Elixir behaviour and descriptor validation with a read-only fixture. Test complete registration, missing metadata, duplicate IDs and the public descriptor projection.
-- [ ] 2.2 Add transport-independent dispatch against the live registry. Test the success and failure result shapes, correlation and zero handler calls for invalid arguments or unavailable IDs. Document the adapter-facing contract.
+- [x] 2.1 Define the Elixir behaviour and descriptor validation with a read-only fixture. Test complete registration, missing metadata, duplicate IDs and the public descriptor projection.
+- [x] 2.2 Add transport-independent dispatch against the live registry. Test the success and failure result shapes, correlation and zero handler calls for invalid arguments or unavailable IDs. Document the adapter-facing contract.
 
 ## 3. Policy, approvals and audit (requires 1.3 and 2)
 
