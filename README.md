@@ -14,6 +14,18 @@ See the [Linux bootstrap guide](docs/linux-bootstrap.md) for build, launch and r
 - [Raspberry Pi MVP proposal](openspec/changes/establish-raspberry-pi-mvp/proposal.md) links the proposed contracts to the implementation checklist.
 - [macOS and Linux environments proposal](openspec/changes/support-macos-and-linux-environments/proposal.md) defines target selection, native Mac application launch and Linux workload execution.
 
+## Database migrations
+
+Always run `mix ecto.gen.migration <name>` to create a migration. Edit the generated module and keep its filename. For example, to add an index, start with the following command.
+
+```sh
+mix ecto.gen.migration index_execution_target
+```
+
+Ecto generates UTC versions with one-second precision. Run `mix migrations.check` after generation and after integrating another branch. It checks all migration filenames for a 14-digit version and rejects duplicate versions, including ones already applied locally. The check also runs before `mix ecto.migrate`, `mix ecto.reset` and `mix test`.
+
+If two versions collide, set aside the new, unapplied file, rerun the generator in a later second and transfer the migration body into the generated file. Preserve merged and deployed versions.
+
 ## Working with OpenSpec
 
 From the checkout, use OpenSpec CLI 1.14.0 and the repository's `spec-driven` configuration.

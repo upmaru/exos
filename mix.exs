@@ -40,9 +40,11 @@ defmodule ExOS.MixProject do
   defp aliases do
     [
       setup: ["deps.get", "ecto.setup"],
+      "migrations.check": &check_migrations/1,
+      "ecto.migrate": ["migrations.check", "ecto.migrate"],
       "ecto.setup": ["ecto.create", "ecto.migrate"],
-      "ecto.reset": ["ecto.drop", "ecto.setup"],
-      test: ["ecto.create --quiet", "ecto.migrate --quiet", "test"],
+      "ecto.reset": ["migrations.check", "ecto.drop", "ecto.setup"],
+      test: ["migrations.check", "ecto.create --quiet", "ecto.migrate --quiet", "test"],
       precommit: [
         "compile --warnings-as-errors",
         "deps.unlock --unused",
@@ -51,5 +53,34 @@ defmodule ExOS.MixProject do
         "test"
       ]
     ]
+  end
+
+  # Ecto checks for duplicate versions among pending migrations. Check the
+  # entire tree so a locally applied version cannot hide a branch collision.
+  defp check_migrations(_args) do
+    Path.wildcard("priv/repo/migrations/**/*.{ex,exs}")
+    |> Enum.reduce(%{}, fn file, seen ->
+      version = migration_version!(file)
+
+      case Map.fetch(seen, version) do
+        {:ok, other} ->
+          Mix.raise(
+            "Duplicate migration version #{version} in #{other} and #{file}. " <>
+              "Regenerate the new, unapplied migration with mix ecto.gen.migration <name>."
+          )
+
+        :error ->
+          Map.put(seen, version, file)
+      end
+    end)
+
+    :ok
+  end
+
+  defp migration_version!(file) do
+    case Regex.run(~r/\A([0-9]{14})_.+\.exs\z/, Path.basename(file)) do
+      [_, version] -> version
+      _ -> Mix.raise("Invalid migration filename #{file}. Use mix ecto.gen.migration <name>.")
+    end
   end
 end

@@ -3,7 +3,7 @@ defmodule ExOS.Repo.Migrations.IndexCapabilityAudit do
 
   def up do
     execute """
-    CREATE INDEX journal_entries_correlation ON journal_entries (
+    CREATE INDEX IF NOT EXISTS journal_entries_correlation ON journal_entries (
       target, json_extract(metadata, '$.correlation_id'), sequence
     ) WHERE json_extract(metadata, '$.correlation_id') IS NOT NULL
     """
