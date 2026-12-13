@@ -237,6 +237,20 @@ defmodule ExOS.DispatcherTest do
     refute_received {:called, _, _}
   end
 
+  test "a stalled worker still expires if the caller dies before it can enforce the timeout" do
+    {caller, caller_ref} = spawn_monitor(fn -> dispatch(%{"name" => "hang"}) end)
+    assert_receive {:called, _, "hang"}, 1_000
+    assert_receive {:worker, worker}, 1_000
+    worker_ref = Process.monitor(worker)
+
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 1_000
+    assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}, 7_000
+    refute_received {:called, _, _}
+    assert {:ok, _} = dispatch(@input)
+    refute worker in Task.Supervisor.children(ExOS.DispatchWorkers)
+  end
+
   test "a full pool rejects work before invoking the handler" do
     workers =
       for _ <- 1..8 do
