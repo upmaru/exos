@@ -27,7 +27,7 @@ defmodule ExOS.Executions do
   end
 
   defp lookup(assertion, id) do
-    now = System.system_time(:millisecond)
+    now = System.os_time(:millisecond)
 
     with :ok <- can_read(assertion, grants(assertion)),
          :ok <- check_clock(now),
@@ -62,7 +62,7 @@ defmodule ExOS.Executions do
 
   defp record(%Admitted{assertion: a, journal_sequence: sequence}, step) do
     grants = grants(a)
-    now = System.system_time(:millisecond)
+    now = System.os_time(:millisecond)
 
     with :ok <- can_read(a, grants),
          :ok <- check_clock(now) do
