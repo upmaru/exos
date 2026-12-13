@@ -26,7 +26,7 @@ beamPackages.mixRelease rec {
   mixFodDeps = beamPackages.fetchMixDeps {
     pname = "${pname}-mix-deps";
     inherit src version elixir;
-    hash = "sha256-USv+OEIn38l2/bPY0Aesq48Tx5OXg4BE3xNhkTa3TzQ=";
+    hash = "sha256-oSr70wBlhwLUxLn4cmKUUNKPzPOR1Qcs4edzID6pXUo=";
   };
 
   # Rustler checks the pinned archive again during offline compilation.

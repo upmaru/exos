@@ -1,4 +1,4 @@
 [
   import_deps: [:ecto, :ecto_sql, :phoenix],
-  inputs: ["*.exs", "{config,lib,test}/**/*.{ex,exs}", "priv/repo/migrations/*.exs"]
+  inputs: ["*.exs", "{bench,config,lib,test}/**/*.{ex,exs}", "priv/repo/migrations/*.exs"]
 ]

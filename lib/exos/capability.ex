@@ -14,6 +14,7 @@ defmodule ExOS.Capability do
         }
   @type failure :: :not_found | :unavailable | :limit_exceeded | :failed
   @type descriptor :: %{
+          optional(:usage) => String.t(),
           operation_id: String.t(),
           contract_version: String.t(),
           description: String.t(),
@@ -31,6 +32,11 @@ defmodule ExOS.Capability do
   @callback execute(context(), map()) :: {:ok, map()} | {:error, failure()}
 
   @doc false
+  def valid?(%{usage: text} = descriptor) do
+    is_binary(text) and byte_size(text) in 1..2048 and String.valid?(text) and
+      String.trim(text) != "" and valid?(Map.delete(descriptor, :usage))
+  end
+
   def valid?(
         %{
           operation_id: id,
