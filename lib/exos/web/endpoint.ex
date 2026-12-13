@@ -15,16 +15,6 @@ defmodule ExOS.Web.Endpoint do
   plug(Plug.RequestId)
   plug(Plug.Telemetry, event_prefix: [:phoenix, :endpoint])
 
-  plug(Receiver)
-
-  plug(Plug.Parsers,
-    parsers: [:json],
-    body_reader: {Receiver, :read_body, []},
-    pass: ["application/json"],
-    json_decoder: ExOS.Web.RequestJSON,
-    length: 4_194_304
-  )
-
   plug(ExOS.Web.Router)
 
   # Phoenix dispatches socket upgrades before endpoint plugs. Verify the
