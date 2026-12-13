@@ -1,0 +1,476 @@
+# Governed provider execution
+
+## Purpose
+
+Lets authenticated agents invoke operations through a deployment gateway while ExOS enforces policy on the selected execution host and delegates an exact, admitted plan to a registered provider.
+
+## ADDED Requirements
+
+### Requirement: Independently installed provider bundles
+
+ExOS SHALL accept optional providers from independently installed, explicitly enabled Nix bundles. The build SHALL generate the Tama Dex cassette from the provider's versioned operation contracts and ship it with the corresponding provider and manifest. The manifest SHALL identify the provider, package version, local protocol versions, operation IDs and contract versions, and cassette digest. ExOS core SHALL build, boot and serve local capabilities without either `:exos_incus` or `:opsmaru_incus` in its dependency tree.
+
+#### Scenario: Bundle installed without enablement
+
+- **WHEN** an operator installs a provider bundle without enabling a trusted target binding
+- **THEN** ExOS advertises none of that bundle's operations and rejects attempts to execute them
+
+#### Scenario: Non-Incus deployment
+
+- **WHEN** an operator enables only a non-Incus provider
+- **THEN** ExOS can expose and govern that provider without an Incus connection or dependency in the core
+
+### Requirement: Provider installation paths and isolation
+
+Provider bundles SHALL be built into the Nix store and SHALL keep no credentials or mutable state there. Enabling a provider SHALL write its `/etc/exos/providers.d/<provider-id>.json` entry for the active NixOS generation, naming the bundle's manifest, cassette and socket path. Each provider SHALL run as its own system user. Its `http.sock` socket SHALL be in a provider runtime directory that only the provider and ExOS core can reach. Its backend credentials SHALL be supplied as systemd credentials visible only to its unit, and its state SHALL be in its own state directory. ExOS SHALL keep its Ecto database and its Tama Dex index under `/var/lib/exos`, and SHALL rebuild the index from the enabled set when the index is missing or has an unknown schema.
+
+#### Scenario: Credentials stay with the provider
+
+- **WHEN** the ExOS core user or another local user tries to read the `exos-incus` Incus client key
+- **THEN** the read fails, and the key exists only under the `exos-incus` unit's credentials directory
+
+#### Scenario: Socket reachable only by ExOS
+
+- **WHEN** a local process that is neither the provider nor ExOS core connects to `/run/exos-providers/exos-incus/http.sock`
+- **THEN** the connection is refused
+
+#### Scenario: Index lost
+
+- **WHEN** `/var/lib/exos/dex/index.sqlite3` is deleted and ExOS restarts offline
+- **THEN** ExOS rebuilds the index from the verified cassettes in the enabled set and serves the same catalog
+
+#### Scenario: Provider state lost
+
+- **WHEN** `/var/lib/exos-incus` is deleted while a step for that binding is unresolved
+- **THEN** ExOS marks the step indeterminate and does not resubmit it
+
+### Requirement: Verified provider binding
+
+ExOS SHALL register an operation for a target only when the installed manifest, verified cassette, and live provider agree on the operation and its contract version, and the provider matches the operator's configured target binding. A missing, ambiguous, revoked, disabled or incompatible binding SHALL make the affected operations unavailable while preserving unrelated core and provider capabilities.
+
+#### Scenario: Cassette without a matching provider
+
+- **WHEN** the cassette digest differs from its pin or the configured provider is missing or supports an incompatible version
+- **THEN** ExOS omits the affected descriptors and refuses direct execution before admission
+
+#### Scenario: Provider replaced after discovery
+
+- **WHEN** a provider is removed, stops, or is replaced by an incompatible package after discovery and before admission
+- **THEN** ExOS rejects the stale operation and does not select another provider or backend for that request
+- **AND** core operations and appliance recovery through the host runtime remain available
+
+### Requirement: Provider catalogue activation and withdrawal
+
+ExOS SHALL reconcile its active Tama Dex provider bindings against the deployment's trusted enabled set at startup and on configuration activation. It SHALL verify each provider and cassette against the active generation before activating the affected bindings atomically. Removing or invalidating a binding SHALL withdraw its discovery and block new admission while preserving existing execution history and reconciliation evidence.
+
+#### Scenario: NixOS enables a provider
+
+- **WHEN** a new generation enables a provider for a target and its pinned artifacts and live contract verify
+- **THEN** ExOS imports its cassette from the installed closure and exposes only the verified policy-permitted operations for that target
+- **AND** activating the same generation again leaves a single binding for each target and operation version
+
+#### Scenario: NixOS disables a provider while a caller has cached discovery
+
+- **WHEN** a new generation removes the provider's enabled entry
+- **THEN** ExOS withdraws its catalogue binding and rejects a new request using a cached descriptor or known operation ID
+- **AND** an already admitted request remains observable through its existing receipt and ExOS retains its history
+
+#### Scenario: Another target shares the cassette
+
+- **WHEN** two active target bindings share a cassette and a configuration activation removes one binding
+- **THEN** only the removed binding disappears from discovery and admission, and the remaining binding continues to use its verified cassette
+
+#### Scenario: Provider activation is incomplete
+
+- **WHEN** ExOS starts or reloads before an enabled provider is ready, or a new provider release and cassette disagree
+- **THEN** no operation from the unverified binding is advertised or admitted and unrelated provider bindings remain available
+
+#### Scenario: Earlier verification finishes after disable
+
+- **WHEN** a provider's verification or import completes after the enabled generation has removed its binding
+- **THEN** the earlier result cannot activate that binding, even if the index now contains the cassette
+
+### Requirement: Private Incus provider service
+
+A deployment enabling Incus SHALL run `exos-incus` as a separate, supervised service under a dedicated unprivileged identity. Its bounded, versioned `exos-provider/1` HTTP and JSON interface SHALL use an operator-provisioned local Unix socket with authenticated peers. For this slice it SHALL support capability verification, canonical plan preparation, admitted submission, and receipt observation for `incus_instance_create`. It SHALL use the shared `:opsmaru_incus` implementation.
+
+#### Scenario: Untrusted local peer or endpoint
+
+- **WHEN** an unauthorized local caller connects to the provider or the configured socket is substituted
+- **THEN** the authenticated provider exchange fails and no native mutation occurs
+
+#### Scenario: Independent provider restart
+
+- **WHEN** the Incus provider stops and the configured version restarts with its binding and receipt guard intact
+- **THEN** core capabilities stay available, and ExOS restores the provider's catalogue only after verifying the live binding again
+- **AND** prior receipts remain recoverable without submitting their mutations again
+
+### Requirement: Scoped backend authority
+
+The Incus provider's service identity SHALL hold a restricted Incus credential limited to the governed projects and bound to the configured backend. Each governed project SHALL be an Incus restricted project. The core SHALL have no access to the provider credential. The provider SHALL have no unrestricted credential or Incus administrative socket access. ExOS SHALL refuse registration when backend authority cannot be verified.
+
+#### Scenario: Unrestricted credential configured
+
+- **WHEN** provisioning binds the provider to an unrestricted Incus certificate or the local admin socket
+- **THEN** ExOS does not register the provider and reports the binding as unusable
+
+#### Scenario: Unrestricted project
+
+- **WHEN** a policy grant names a project that is not an Incus restricted project
+- **THEN** ExOS does not advertise governed operations for that project
+
+#### Scenario: Request outside the credential's projects
+
+- **WHEN** a defect admits a plan for a project outside the provider credential's scope
+- **THEN** Incus refuses the request and ExOS records a failed outcome without retrying
+
+### Requirement: Gateway forwarding contract
+
+ExOS SHALL authenticate each forwarded call under [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). For submissions ExOS SHALL verify the inline body containing the operation, negotiated contract version and stable dispatch ID before creating an execution. Agent-provided arguments SHALL NOT determine the backend address, transport or credentials.
+
+#### Scenario: Replayed assertion
+
+- **WHEN** a gateway assertion that ExOS already accepted arrives again with a new transport connection
+- **THEN** ExOS refuses it before admission
+
+#### Scenario: Input changed after signing
+
+- **WHEN** the forwarded input does not match the request digest in the assertion
+- **THEN** the receiver refuses the call before creating an execution or invoking a provider
+
+#### Scenario: Wrong audience or generation
+
+- **WHEN** an assertion names a different target or enrollment generation, or has expired
+- **THEN** ExOS refuses the call without invoking any provider
+
+### Requirement: Gateway-only agent access
+
+In every mode ExOS SHALL accept agent calls only through its private API from configured gateways and SHALL NOT serve MCP. The private API SHALL use REST routes for requests and Phoenix Channels for streams, namespaced by the owning context with no version prefix. Channel joins SHALL follow `gateway-assertions`, and ExOS SHALL close the channel when the join assertion expires or the principal's grants no longer allow the topic. Appliance recovery through the host runtime SHALL remain available in every mode and SHALL NOT bypass ExOS.
+
+#### Scenario: Agent connects directly to a host
+
+- **WHEN** an agent with a valid gateway token connects to an ExOS host directly in any mode
+- **THEN** it finds no MCP endpoint, the private API refuses it, and no capability data is returned
+
+#### Scenario: Standalone host behind a local gateway
+
+- **WHEN** an agent uses the locally configured gateway of a standalone ExOS
+- **THEN** it can search and execute through the same policy and dispatcher as on a managed host
+
+#### Scenario: Channel assertion expires
+
+- **WHEN** the assertion a gateway used to join the `activity` channel expires and the gateway does not rejoin
+- **THEN** ExOS closes the channel and delivers no further events
+
+### Requirement: Target selection
+
+The agent SHALL select the execution target with an optional `target_id` field in the operation input. A central gateway SHALL require `target_id` for governed writes. A gateway with one local target SHALL accept an omitted or matching `target_id` and refuse a different one. The gateway SHALL carry the target in the forwarding assertion, and ExOS SHALL remove the field before the provider receives the input. Gateways SHALL route only to the selected target, with no automatic substitution.
+
+#### Scenario: Create on a selected host
+
+- **WHEN** two enrolled hosts offer the same operation and an authorized agent sets `target_id` to one of them
+- **THEN** only the selected host can accept the request and the outcome identifies that host
+
+#### Scenario: Missing or substituted target
+
+- **WHEN** a central write omits `target_id`, names an unauthorized target, or reaches a different host or enrollment generation
+- **THEN** the write is refused without invoking any provider
+
+#### Scenario: Different target on a local gateway
+
+- **WHEN** an agent calls a gateway with one local target and sets `target_id` to another value
+- **THEN** the gateway refuses the call without forwarding it
+
+#### Scenario: Unavailable ExOS endpoint
+
+- **WHEN** the selected ExOS endpoint is down
+- **THEN** the governed write reports unavailability and the gateway neither falls back to direct Incus nor routes the call to another host
+
+### Requirement: Discovery reflects the selected target
+
+The private `GET /catalog` and `POST /catalog/search` routes SHALL return only the operations and contract versions that the verified provider binding on the selected target can execute and the current policy permits the verified caller to discover. Gateways SHALL serve agent MCP search from `POST /catalog/search` and select a supported version from `GET /catalog` for submission. ExOS SHALL recheck the binding and current policy at admission, including when a caller invokes a known operation ID directly.
+
+For a governed target, ExOS SHALL be the sole source for discovery and execution of agent-facing Incus operations, including reads. The gateway SHALL exclude its direct native and composite Incus MCP executors for that target. An unavailable operation SHALL remain unavailable to the agent across alternate entry points.
+
+Discovery SHALL advertise supported execution API envelope versions independently of operation versions. After discovery, the gateway SHALL bind the selected envelope version to each signed request. An unsupported version SHALL fail before recording work.
+
+#### Scenario: Compatible operation, incompatible execution API
+
+- **WHEN** the peers support the same create contract but cannot agree on the execution API version
+- **THEN** the gateway reports incompatibility and no execution or native submission occurs
+
+#### Scenario: Same Incus ID available in guest and host libraries
+
+- **WHEN** the host gateway bundles the same Incus operation ID that the guest advertises and the agent invokes it on the governed target
+- **THEN** discovery lists the operation once, execution goes to the selected ExOS dispatcher, and the host-side Incus executor receives zero calls
+- **AND** if the provider withdraws the operation, neither discovery nor direct invocation can select a local substitute
+
+#### Scenario: Hosts with different provider versions
+
+- **WHEN** two enrolled hosts run provider versions that support different contract versions
+- **THEN** discovery for each host shows the contract that host supports, and execution with the other version is refused before admission
+
+### Requirement: Durable HTTP execution resource
+
+The private API SHALL expose unversioned resource paths. In this slice `POST /executions` SHALL accept exactly one step with a stable step ID on the bound host. For a new valid submission it SHALL return HTTP 202, an execution ID and status location only after committing a durable execution record bound to the caller, target, generation where applicable, dispatch ID and request digest. Native acceptance SHALL require evidence from the provider. A caller disconnect SHALL NOT cancel recorded work.
+
+#### Scenario: Submission response lost
+
+- **WHEN** the gateway receives no response after the host recorded a submission and redelivers the same request under the same dispatch ID with a fresh valid assertion
+- **THEN** ExOS returns the existing execution ID and state, including after restart, and Incus receives at most one create
+- **AND** reuse with different content or by a different principal cannot dispatch work or disclose the existing execution
+
+#### Scenario: First agent-facing reply lost
+
+- **WHEN** the MCP client loses its reply and repeats a governed create with the same `input.idempotency_key`, principal, target and request after a gateway restart
+- **THEN** the gateway reuses the original dispatch ID and generation, and the authorized caller receives the original `execution_id` and current stage with at most one native submission
+- **AND** changed content under that key yields a conflict and a changed target generation never reroutes the original request
+
+#### Scenario: Batch submitted to a single-step host
+
+- **WHEN** a submission contains zero or multiple steps
+- **THEN** ExOS rejects the entire request before starting any step
+
+### Requirement: Authorized execution status and resumable progress
+
+ExOS SHALL serve authoritative execution and per-step status at `GET /executions/{id}`, including the latest committed event sequence. It SHALL expose committed transitions at `GET /executions/{id}/events?after={sequence}` in increasing sequence order after the supplied cursor, and live from a cursor on the `executions:{id}` channel. Status reads, replay and live delivery SHALL enforce current caller, target and applicable generation authorization. Gateways SHALL relay only events their client may observe.
+
+Governed MCP writes SHALL require a caller-supplied idempotency key scoped to the authenticated principal and target. The gateway SHALL persist its binding before forwarding and exclude the key from provider input. The gateway SHALL expose a read-only `execution_status` operation through its own cassette for recorded executions.
+
+A submitter SHALL need a current own-execution read grant. An assigned approver SHALL receive only the pending decision preview, plan digest and expiry under an approval grant. Access to another caller’s history SHALL require an explicit target-scoped operator read grant. These rules SHALL apply to lookup, redelivery, event replay and live delivery.
+
+#### Scenario: Lookup after the MCP session ends
+
+- **WHEN** the submitter starts a new session and calls `execution_status` with the target and execution ID while their own-execution read grant remains valid
+- **THEN** the gateway returns ExOS’s authoritative stage and available outcome without executing the workload again
+- **AND** a different caller without a matching grant cannot obtain the snapshot or subscribe by guessing the ID
+
+#### Scenario: Gateway reconnects during a create
+
+- **WHEN** a gateway disconnects after receiving one event and the host records a further transition
+- **THEN** the gateway can recover later events using its last processed sequence and obtain the same outcome from the status resource without submitting another create
+- **AND** if the requested history has expired, the host signals the cursor gap so the gateway can resume from the authoritative snapshot and its sequence
+
+#### Scenario: Progress access withdrawn
+
+- **WHEN** access to an execution is withdrawn while a client is subscribed
+- **THEN** subsequent status reads, replay and live delivery reveal no further execution data to that client
+
+### Requirement: Target activity feed
+
+ExOS SHALL assign each committed execution event a monotonically increasing sequence in a feed for its target, in addition to its per-execution sequence. It SHALL expose the feed at `GET /activity?after={sequence}` in increasing order after the supplied cursor as replay, and live from a cursor on the `activity:{target}` channel. It SHALL expose at `GET /executions` a consistent snapshot, in bounded pages, of all unfinished and a bounded set of recent executions the caller may read, together with the feed sequence the snapshot reflects. Each event SHALL be filtered by the execution visibility rules at delivery time: a target-scoped operator read grant SHALL see every execution on the target, a submitter only their own, and an assigned approver only the approval request and its preview. The feed SHALL grant no authority beyond those rules.
+
+Every page SHALL use the same target feed sequence. Opaque continuation tokens SHALL bind the snapshot, caller, target and generation. ExOS SHALL recheck visibility on each page. The gateway SHALL replace its view and advance the feed cursor only after reading the final page. On expiration, a visibility change or an unavailable snapshot it SHALL discard partial results and restart with fresh authorization.
+
+#### Scenario: Outstanding approvals span multiple pages
+
+- **WHEN** the cursor expires with more outstanding approval prompts than fit on one page and another approval arrives during pagination
+- **THEN** the gateway recovers every visible prompt at the snapshot sequence and replays the newer event after the final page without losing a prompt
+
+#### Scenario: Owner follows every agent
+
+- **WHEN** two agents submit executions on one target and the owner holds a target-scoped operator read grant
+- **THEN** the owner's feed delivers both executions' events in feed order, each carrying its execution ID and per-execution sequence
+
+#### Scenario: Agent reads the feed
+
+- **WHEN** an agent with only an own-execution read grant subscribes to the feed
+- **THEN** it receives events for its own executions and none for another caller's
+
+#### Scenario: Approver sees a pending request
+
+- **WHEN** an assigned approver without an operator read grant subscribes and another caller's step needs approval
+- **THEN** the approver receives the approval request with its preview, plan digest and expiry, and no other events from that execution
+
+#### Scenario: Gateway resumes the feed
+
+- **WHEN** a gateway disconnects after processing one feed sequence and further events commit
+- **THEN** replay after that sequence delivers each missed visible event exactly once in order
+- **AND** if that history has expired, the host signals the gap and the gateway resumes from the snapshot and its sequence
+
+#### Scenario: Operator grant revoked during a subscription
+
+- **WHEN** the owner withdraws a principal's operator read grant while it is subscribed
+- **THEN** later feed delivery to that principal includes only executions its remaining grants allow
+
+#### Scenario: Feeds are isolated by target
+
+- **WHEN** a gateway serves two targets
+- **THEN** each target's feed and snapshot contain only that target's executions and generation
+
+### Requirement: Exact native plan
+
+Before deciding a governed create, ExOS SHALL obtain from the provider a read-only, canonical plan that resolves the project, instance name, type, full image fingerprint and remote, ordered profiles with the config and devices they expand to, explicit config and devices, and start flag. ExOS SHALL evaluate policy against the plan, including expanded profile contents. The provider SHALL submit exactly the admitted plan, identified by the full image fingerprint, and SHALL refuse submission when the plan digest differs from the admitted one.
+
+#### Scenario: Alias moved after approval
+
+- **WHEN** an image alias is moved to a different image after the plan was approved
+- **THEN** the only fingerprint submitted to Incus is the approved one, or the submission fails without using the alias
+
+#### Scenario: Profile changes after approval
+
+- **WHEN** an administrator edits a named or default profile between preparation and native submission
+- **THEN** Incus receives only the materialized configuration and devices from the approved plan with no mutable profile reference, or the provider refuses the create before any write
+
+#### Scenario: Ambiguous image reference
+
+- **WHEN** the input names a fingerprint prefix matching several images or an alias that cannot be resolved
+- **THEN** preparation refuses the request and nothing is submitted
+
+#### Scenario: Privileged setting in a profile
+
+- **WHEN** a requested profile expands to a config key or device the grant does not list
+- **THEN** ExOS refuses the plan before submission
+
+#### Scenario: Allowed instance creation
+
+- **WHEN** an agent is permitted to create an instance with the planned image, project, profiles, network, config, devices and limits and supplies any required valid approval
+- **THEN** the provider submits that plan to the local Incus API and the result and audit identify the target, policy identity, plan digest, dispatch ID and correlation ID
+
+### Requirement: Plan-bound approvals
+
+An approval SHALL bind the approver, principal, target, enrollment generation where applicable, operation, plan digest and expiry, and SHALL be single-use. The approver SHALL be authorized by the host's active policy and SHALL NOT be the requesting principal. A centrally relayed approval SHALL be a signed assertion that the host verifies against its policy. The approval preview SHALL show the planned values.
+
+For governed executions the ExOS database SHALL be the authoritative record of the request and requester, prepared plan, approval requests and decisions, step state, progress events, provider receipts and observed result or indeterminate outcome. ExOS SHALL persist an approval request before notifying the gateway. A gateway SHALL authenticate the human approver, display the ExOS preview and relay the signed decision through `POST /executions/{id}/approvals` for the same execution, step and plan digest. ExOS SHALL verify and record the decision and permit at most one submission under that approval.
+
+#### Scenario: Gateway restarts while approval is pending
+
+- **WHEN** the gateway restarts after ExOS requested approval but before the user decided
+- **THEN** the authorized user can recover the outstanding prompt from ExOS and approve or deny the same execution and step
+- **AND** ExOS records the approver and outcome. Denial or expiry yields zero submissions, and a repeated approval yields at most one
+
+#### Scenario: Approval for a different plan
+
+- **WHEN** an approval names a plan digest that differs from the plan being admitted
+- **THEN** no Incus mutation occurs and the agent receives an approval requirement
+
+#### Scenario: Unauthorized or self approval
+
+- **WHEN** the approver is not authorized by the active policy or is the requesting principal
+- **THEN** the approval is rejected and nothing is submitted
+
+#### Scenario: Relayed approval for another target
+
+- **WHEN** a centrally relayed approval names a different target or enrollment generation
+- **THEN** the host rejects it before admission
+
+### Requirement: Durable receipt per governed write
+
+Before HTTP 202, ExOS SHALL uniquely claim the execution by gateway, target generation and dispatch ID and bind the caller, original request digest and admission deadline. At admission, it SHALL atomically claim a separate receipt by execution ID and step ID, bind the plan digest and policy identity, record intent and consume any required approval. Only the winning claim SHALL submit. ExOS SHALL reconcile an unfinished receipt using evidence attributable to that dispatch, and SHALL NOT repeat a possible native submission.
+
+ExOS SHALL retain unfinished or indeterminate executions, their receipts and reconciliation evidence until resolved and for at least the published reconciliation window thereafter. Expiring event cursors SHALL preserve authoritative status and audit history. Compaction at either hop SHALL preserve duplicate detection for used keys and dispatch IDs.
+
+#### Scenario: Retention during an uncertain outcome
+
+- **WHEN** an execution is indeterminate beyond the normal history window and the only instance found shares the planned name
+- **THEN** its receipt and evidence remain available, the name alone cannot establish success, and redelivery causes no native submission
+- **AND** after resolution and expiry of detailed records, reuse of the retired key cannot create a new execution
+
+#### Scenario: Concurrent delivery
+
+- **WHEN** two deliveries with the same dispatch ID arrive concurrently
+- **THEN** both authorized deliveries reference one execution, at most one worker claims the step receipt, and Incus receives at most one create submission
+
+#### Scenario: Conflicting reuse
+
+- **WHEN** a dispatch ID already claimed for one request arrives with a different request digest
+- **THEN** ExOS rejects the call and submits nothing
+
+#### Scenario: Restart after native acceptance
+
+- **WHEN** the host restarts after Incus accepted the create and before the gateway received a reply
+- **THEN** redelivery returns the reconciled receipt and Incus receives no second create submission
+
+#### Scenario: Audit commit failure
+
+- **WHEN** the receipt, intent or approval consumption cannot be committed
+- **THEN** no Incus mutation occurs and the agent receives a `not_submitted` outcome
+
+### Requirement: Provider submission bound to admission
+
+The provider SHALL accept a submission only from the authenticated ExOS dispatcher. The submission SHALL bind the committed execution and step receipt, provider and target binding, supported operation version, exact canonical plan and its digest, effective policy identity, and any admitted restricted settings. ExOS SHALL remain the sole authority for policy, approval consumption and execution history. The provider SHALL reject a mismatched or incompatible submission without native effects.
+
+#### Scenario: Prepared plan presented to a different provider binding
+
+- **WHEN** the dispatcher submits a prepared plan after its provider or target binding changed
+- **THEN** the provider rejects the submission before calling Incus and ExOS requires a fresh admission before a new request can run
+
+### Requirement: Provider receipt replay guard
+
+The provider SHALL durably claim each admitted receipt before its first possible native submission and SHALL allow at most one native attempt for that receipt. Its local state SHALL be limited to deduplication and evidence needed for ExOS to reconcile the receipt. A matching repeat SHALL recover existing receipt evidence. A conflicting repeat or an unverified replay guard SHALL fail closed.
+
+#### Scenario: Provider response lost after Incus accepts
+
+- **WHEN** a provider timeout, disconnect or restart obscures whether Incus received a submission
+- **THEN** ExOS recovers the original receipt through read-only observation and never repeats the possible mutation
+- **AND** an attributable native operation reference or equivalent evidence can resolve the outcome. Without that evidence, ExOS records it as indeterminate
+
+#### Scenario: Replay guard missing after provider replacement
+
+- **WHEN** the provider cannot establish continuity of its replay guard after a restart, replacement or compaction
+- **THEN** an earlier receipt cannot authorize a new native submission. ExOS keeps its prior history and reconciles unresolved work without replay
+
+### Requirement: Governed outcome stages
+
+Every governed response about recorded work SHALL identify the execution, stage, target, applicable enrollment generation, dispatch and correlation IDs. It SHALL include the policy identity and plan digest when known. The envelope SHALL support a governance-only result before a native outcome exists and preserve native fields when one exists.
+
+| Stage | Meaning |
+| --- | --- |
+| `pending` | ExOS recorded the request and processing can continue. |
+| `awaiting_approval` | ExOS persisted the plan and approval request and is waiting for a decision on this step. |
+| `not_submitted` | Terminal refusal, denial or pre-admission expiry. The step will never submit. |
+| `accepted` | Incus returned a native reference and the final outcome has yet to be observed. |
+| `completed` | The native outcome was observed. The result distinguishes success from failure. |
+| `indeterminate` | A native submission may have taken effect and the outcome requires reconciliation. |
+
+#### Scenario: Bounded wait expires before admission
+
+- **WHEN** the gateway returns before a recorded execution is admitted
+- **THEN** it returns the execution ID and `pending` or `awaiting_approval` so the caller can read its status
+
+#### Scenario: Approval races the admission deadline
+
+- **WHEN** the original signed admission deadline is reached before the step admission transaction commits
+- **THEN** the step ends as `not_submitted`. Later approval or redelivery cannot extend the deadline or submit the plan
+- **AND** expiry after successful admission does not cancel native work or change its recorded outcome
+
+#### Scenario: Denial reported through Dex
+
+- **WHEN** ExOS denies a forwarded create before native submission and Dex marks the executor error as dispatched
+- **THEN** the error's `governance.stage` is `not_submitted` and identifies the target, policy identity and dispatch ID
+
+#### Scenario: Native acceptance
+
+- **WHEN** Incus accepts the create and the bounded wait ends before the operation finishes
+- **THEN** the result reports `accepted` with the native operation ID
+
+#### Scenario: Reply lost after dispatch
+
+- **WHEN** ExOS submitted the create and the provider result can no longer be confirmed
+- **THEN** the outcome is `indeterminate` and correlated, and no layer automatically repeats the operation
+
+### Requirement: Closed alternative write paths
+
+While governed mode is active for a target, credentials a gateway issues to agents SHALL reach no mutating Incus operation for that target except through ExOS admission. Mutating operations without a governed provider SHALL be unavailable to those credentials. No path SHALL reach Incus around ExOS. When ExOS is unavailable, management SHALL be refused with `exos_unavailable` while workloads keep running, and recovery SHALL use appliance operations through the host runtime: restart, root upgrade, rollback, backups and NixOS generation rollback.
+
+#### Scenario: Ungoverned update after a governed create
+
+- **WHEN** an agent with governed credentials creates an instance and then calls `incus_instance_update` to set `security.privileged`
+- **THEN** the update is refused before reaching Incus
+
+#### Scenario: Native operator client and governed agent on the same appliance
+
+- **WHEN** the owner inspects an instance using the Incus CLI through `incus.macus.internal`
+- **THEN** `exos-incus-gateway` serves the request after ExOS admits and journals it, without creating a governed execution
+- **AND** an agent assertion for that host is refused for lacking `incus.native` before reaching Incus
+
+#### Scenario: Alternative entry points
+
+- **WHEN** an agent that holds only governed credentials attempts a write through a native MCP operation, the native Incus API, an exec operation or Docker
+- **THEN** the write either passes through the same ExOS decision or is denied before reaching Incus
+
+#### Scenario: Guest service failure
+
+- **WHEN** the ExOS service fails to start after a bad release
+- **THEN** native, Docker and governed requests are refused with `exos_unavailable` and no path reaches Incus around ExOS
+- **AND** workloads keep running, and the operator recovers by rolling the appliance back through the host runtime
