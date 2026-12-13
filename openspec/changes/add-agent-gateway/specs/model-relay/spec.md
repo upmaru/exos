@@ -28,18 +28,29 @@ Core SHALL publish the agent gateway's X-Wing (ML-KEM-768 + X25519) public key a
 
 ### Requirement: Pass-through relay
 
-`/llm/<provider-id>/...` SHALL forward requests in the provider's own API, replacing the placeholder credential with the provider key, and SHALL stream responses back without buffering. The relay SHALL NOT translate between provider APIs.
+Under `/llm/<provider-id>` the relay SHALL allow only POST to these exact suffixes for the registered API.
+
+- Anthropic accepts `/v1/messages`.
+- OpenAI accepts `/v1/responses` and `/v1/chat/completions`.
+- OpenRouter, OpenAI-compatible and local providers accept `/v1/chat/completions`.
+
+The relay SHALL reject other methods, paths, queries, method overrides and ambiguous encodings before admission, credential injection or upstream contact. It SHALL target only the registered provider, never follow redirects, replace the placeholder credential only after admission and stream replies without buffering. The relay SHALL NOT translate between provider APIs.
 
 #### Scenario: Streamed reply
 
-- **WHEN** Claude Code in an enabled instance streams a Messages request through `/llm/anthropic`
+- **WHEN** Claude Code in an enabled instance streams a Messages request through `/llm/anthropic/v1/messages`
 - **THEN** events reach the program as the provider sends them
 - **AND** the program never receives the provider key.
 
 #### Scenario: Wrong API for provider
 
 - **WHEN** a request in one provider's API is sent to a provider of another API kind
-- **THEN** the relay forwards it unchanged and returns the provider's own error.
+- **THEN** the relay refuses the incompatible route with `404 not_found` before attaching a key.
+
+#### Scenario: Calls beyond inference
+
+- **WHEN** an instance requests a stored response, a management endpoint or a non-POST method on a permitted path
+- **THEN** the relay returns `404 not_found` without requesting a reservation, attaching a key or opening an upstream connection.
 
 ### Requirement: Model grants and budgets
 

@@ -15,13 +15,13 @@ First release (`add-agent-delegation`, design decision 7): 1.1, 1.2, 2.1 to 2.4,
 
 - [ ] 2.1 Create `providers/exos-agent-gateway` with per-instance sockets, identity from the socket, UUID checks and `404` for unknown paths. Verification: tests for ignored bearer tokens, renamed and re-created instances, and closing sessions on disable.
 - [ ] 2.2 Add the seed entry with `principal_prefix` and scope allowance, and core's refusals. Verification: core tests for `principal_not_allowed` and `scope_not_allowed`, both journaled.
-- [ ] 2.3 Serve `/mcp` with `search` and `execute` forwarding to core. Verification: the same search returns the same visible operations through Macus and through the agent gateway for the same principal's grants; `exos_unavailable` when core is stopped.
+- [ ] 2.3 Serve `/mcp` with `search` and `execute` forwarding to core. Verification: the same search returns the same visible operations through Macus and through the agent gateway for the same principal's grants; `exos_unavailable` when core is stopped. Test `/agent` upgrade, readiness, one pi task and its events, stale connection rejection on revocation and refusals for unrelated paths.
 - [ ] 2.4 Add `services.exos.agentGateway` to Nix. Verification: a VM test that the router configuration has no agent gateway route and no TCP listener exists.
 
 ## 3. Model relay
 
 - [ ] 3.1 Add the `models` context to core: the X-Wing recipient key, `exos-seal/1` sealed providers, grants, admissions and usage. Publish seal test vectors for Macus. Verification: tests for unsealed keys, a key sealed for another provider, a classical seal, missing grants, exhausted budgets, and that core's database holds only ciphertext.
-- [ ] 3.2 Add the relay to the agent gateway with streaming pass-through for Anthropic, OpenAI and OpenAI-compatible APIs. Verification: fixture upstreams for streamed and non-streamed replies, placeholder replacement, and that no prompt text appears in logs or journal.
+- [ ] 3.2 Add the relay to the agent gateway with streaming pass-through for Anthropic, OpenAI and OpenAI-compatible APIs. Verification: fixture upstreams for streamed and non-streamed replies, placeholder replacement after admission and no prompt text in logs or journal. Test the method and path allowlist per API, wrong APIs, stored resources, management paths, ambiguous paths, overrides and redirects, including zero credential use on refusal.
 - [ ] 3.3 Forward `local-` providers over vsock 8447 with `max_concurrency` queuing. Verification: VM test with a stub host listener, a queued and a `provider_busy` request, and a refusal on a host without Macus.
 - [ ] 3.4 Add sign-in slots: `agents.slots.create`/`delete`, borrowing and release, sensitive sign-in sessions, status checks, `agents.sign_in_required` and `agent_account_linked`. Verification: tests for `no_free_slot`, another person's slot, release on revoke and delete, a copy and restore without the slot, and a journal with no sign-in session content.
 

@@ -74,6 +74,7 @@ The Agent Client Protocol (ACP) is a JSON-RPC protocol for driving coding agents
 ### 4. Tasks
 
 - `agents.tasks.start {agent, prompt, workdir?}` returns a task ID. One task runs per agent at a time; a second start is refused with `agent_busy`.
+- On loss of the runner channel, core marks the active task `failed` with `runner_disconnected` and durably keeps the agent busy. The runner stops the program and its entire task process tree on channel loss. Before accepting work after reconnect or restart, reconcile the old task ID and instance UUID against the supervised process group. Require confirmation on the current connection that no prior task process remains. A fresh connection alone cannot clear the hold. Discard stale events and never replay the command.
 - `agents.tasks.send {task, message, mode: steer | follow_up}` maps to the program's own steering or follow-up.
 - `agents.tasks.interrupt {task}` aborts the current step and leaves the task `interrupted`.
 - `agents.tasks.get {task, cursor?, wait_ms?}` returns events after the cursor (bounded), the state (`running`, `waiting`, `settled`, `failed`, `interrupted`) and, once settled, the final message and the files changed under `/work`. `wait_ms` up to 30 000 long-polls, so the outside agent does not spin.
@@ -81,7 +82,7 @@ The Agent Client Protocol (ACP) is a JSON-RPC protocol for driving coding agents
 
 ### 5. Task content and privacy
 
-Prompts, steering messages and events are task content. Core keeps them sealed, at most 1 MiB per task, and deletes them 24 hours after the task settles. The journal records only metadata: task ID, principals, timings, state and sizes. Model traffic stays under the relay's rule: never stored.
+Prompts, steering messages and events are task content. Core keeps them sealed, at most 1 MiB per task, and deletes them 24 hours after first entry into any terminal state (`settled`, `failed` or `interrupted`). Reconnection and cleanup never reset that deadline. The journal records only metadata: task ID, principals, timings, state and sizes. Model traffic stays under the relay's rule: never stored.
 
 ### 6. Choosing a model
 

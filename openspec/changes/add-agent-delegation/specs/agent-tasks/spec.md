@@ -8,7 +8,7 @@ Lets the agent that provisioned an instance agent hand it work, steer it, and co
 
 ### Requirement: Runner
 
-Every agent image SHALL include `exos-agent-runner`, which SHALL connect out to the instance's agent socket, SHALL NOT listen for connections, and SHALL drive the program in its structured mode: pi in RPC mode, Codex through `codex app-server`, and Claude Code through its stream-json mode. The runner SHALL NOT use Anthropic's Agent SDK. For an agent in subscription mode, the runner SHALL start the program only for a task the owner approved.
+Every agent image SHALL include `exos-agent-runner`, which SHALL connect out to `ws://127.0.0.1:7300/agent` on the instance’s agent socket, SHALL NOT listen for connections, and SHALL drive the program in its structured mode: pi in RPC mode, Codex through `codex app-server`, and Claude Code through its stream-json mode. The runner SHALL NOT use Anthropic's Agent SDK. For an agent in subscription mode, the runner SHALL start the program only for a task the owner approved.
 
 #### Scenario: No listener
 
@@ -67,10 +67,20 @@ ExOS SHALL provide `agents.tasks.start`, `agents.tasks.send` with mode `steer` o
 - **WHEN** the outside agent interrupts a running task
 - **THEN** the program aborts its current step and the task state becomes `interrupted`.
 
+### Requirement: Disconnect recovery
+
+On channel loss the runner SHALL stop the active program and its task descendants. Core SHALL persist an admission hold across restarts until the current runner confirms the prior task’s process tree has exited for the bound instance UUID and task ID. A reconnect alone SHALL NOT clear the hold. Core SHALL reject stale connection events.
+
 #### Scenario: Runner gone
 
 - **WHEN** the runner's connection drops while a task runs
 - **THEN** the task becomes `failed` with `runner_disconnected`, and nothing is replayed.
+
+#### Scenario: Runner reconnects before cleanup
+
+- **WHEN** the runner reconnects while an earlier task still has a running child
+- **THEN** another start returns `agent_busy` until the current runner confirms the entire previous task tree has exited
+- **AND** cleanup leaves the failed outcome intact and a new task may then be admitted.
 
 ### Requirement: Provider listing
 
@@ -88,9 +98,9 @@ ExOS SHALL provide `models.providers.list` under the `models.read` grant, return
 
 ### Requirement: Task content retention
 
-ExOS SHALL keep task prompts, messages and events sealed, at most 1 MiB per task, SHALL delete them 24 hours after the task settles, and SHALL journal only task metadata.
+ExOS SHALL keep task prompts, messages and events sealed, at most 1 MiB per task, SHALL delete them 24 hours after first entering any terminal state (`settled`, `failed` or `interrupted`), and SHALL journal only task metadata.
 
 #### Scenario: After a day
 
-- **WHEN** 24 hours pass after a task settles
+- **WHEN** 24 hours pass after a task reaches `settled`, `failed` or `interrupted`, including a disconnect failure with cleanup pending
 - **THEN** `agents.tasks.get` returns its state and metadata but no content, and the journal never held content.

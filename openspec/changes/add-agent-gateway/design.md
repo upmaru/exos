@@ -11,6 +11,7 @@ agent in container ── http://127.0.0.1:7300 ──┐  (Incus proxy device, 
                                               ▼
             /run/exos-agent-gateway/instances/<uuid>.sock
                           exos-agent-gateway
+            /agent ◀──runner WebSocket──▶ task commands and events
               /mcp ──signed assertion──▶ ExOS core (/catalog, /executions)
               /llm ──admission/usage───▶ ExOS core (/models)
                    ──real key──────────▶ provider API (or vsock 8447 → Macus → Mac model)
@@ -56,15 +57,17 @@ The gateway signs assertions with the same format as Macus (`define-gateway-asse
 
 Each assertion carries the instance principal and the gateway's allowance. Core evaluates the principal's policy grants per operation as it does for every gateway.
 
-### 4. Only `/mcp` and `/llm`
+### 4. Instance routes
 
 - `/mcp`: Streamable HTTP with exactly `search` and `execute`. The gateway forwards to `POST /catalog/search` and `POST /executions` and may use tama-dex's tool definitions as data. It holds no index of its own.
-- `/llm/<provider-id>/...`: the model relay.
+- `/agent` accepts only a WebSocket upgrade from the enabled instance channel. Bind the runner session to the socket’s UUID and current connection generation. Deliver admitted tasks after readiness, return task events to core and fence stale connections on disconnect or revocation. `add-agent-delegation` defines recovery.
+- `/llm/<provider-id>/...` serves only the inference routes below.
 - Every other path returns `404 not_found` without contacting core.
 
 ### 5. Model relay: pass-through with sealed keys
 
 - **Pass-through.** Each provider is reached in its own API: Anthropic Messages, OpenAI Responses and Chat Completions, OpenRouter, or an OpenAI-compatible endpoint. The relay never rewrites one API into another. Provisioning offers only program and model pairs that speak the provider's API.
+- **Allowed inference requests.** Match the exact method and suffix after the registered provider ID. Allow only `POST /v1/messages` for Anthropic, `POST /v1/responses` and `POST /v1/chat/completions` for OpenAI, and `POST /v1/chat/completions` for OpenRouter, OpenAI-compatible and local providers. Narrow this list to the configured API. Reject other targets, queries, overrides and ambiguous encodings before admission or key use. Build the upstream request from the registered base and fixed operation path, accounting for any configured version prefix exactly once. Do not follow redirects. Add a key only after grant and budget admission.
 - **Sealed keys.** Core publishes the gateway's X-Wing public key at `GET /models/recipient`, as `{"alg": "X-Wing", "key": <base64url>}`. X-Wing is a hybrid KEM that combines ML-KEM-768 with X25519 (`adopt-post-quantum-crypto`). Macus seals each provider key to it in the `exos-seal/1` envelope and sends `PUT /models/providers/{id}` with the ciphertext, base URL, enabled models and prices.
 - **The `exos-seal/1` envelope.**
   - The sealer encapsulates to the recipient key with X-Wing.

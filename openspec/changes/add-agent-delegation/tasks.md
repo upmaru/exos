@@ -14,8 +14,8 @@ Direct orchestration depends on governed Incus create and access. Runner and mod
 ## 3. Runner and tasks
 
 - [ ] 3.1 Build `exos-agent-runner` with the adapter contract, the three adapters and the outbound WebSocket. Verification: tests that it opens no listener, reconnects without replaying commands, maps each stop reason to its task state, allows in-container tool permissions, refuses unclassified ones with `permission_unclassified`, and cancels a request open after 60 seconds.
-- [ ] 3.2 Add the task operations, long-poll, `requested_by` checks and `agent_busy`. Verification: tests for steering, follow-up, interrupt, `runner_disconnected` and a foreign principal.
-- [ ] 3.3 Add sealed task content with the 1 MiB cap and 24-hour deletion. Verification: tests that content expires and the journal holds metadata only.
+- [ ] 3.2 Add the task operations, long-poll, `requested_by` checks and `agent_busy`. Verification: tests for steering, follow-up, interrupt, `runner_disconnected` and a foreign principal. Disconnect with a live child, restart core, reconnect and verify `agent_busy` until confirmed tree exit, stale event rejection and no replay.
+- [ ] 3.3 Add sealed task content with the 1 MiB cap and 24-hour deletion. Verification: tests that content expires 24 hours from each of `settled`, `failed` and `interrupted`, including across restart and delayed cleanup, and the journal holds metadata only.
 - [ ] 3.4 Add `models.providers.list`. Verification: tests that it omits keys, URLs and addresses, reports queue depth and remaining budget, and refuses without `models.read`.
 
 ## 4. Acceptance

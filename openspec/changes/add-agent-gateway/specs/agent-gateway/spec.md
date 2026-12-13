@@ -71,9 +71,15 @@ The agent gateway SHALL sign assertions to core in the gateway assertion format 
 - **WHEN** an assertion signed with the agent gateway key carries `incus.native`
 - **THEN** core refuses it with `scope_not_allowed`.
 
-### Requirement: MCP surface
+### Requirement: Instance routes
 
-The gateway SHALL serve MCP over Streamable HTTP at `/mcp` with exactly two tools, `search` and `execute`, forwarding them to core's `POST /catalog/search` and `POST /executions` with a signed assertion for the instance principal. It SHALL serve `/llm/<provider-id>/...` as the model relay. Every other path SHALL return `404 not_found` without contacting core.
+The gateway SHALL serve MCP over Streamable HTTP at `/mcp` with exactly two tools, `search` and `execute`, forwarding them to core's `POST /catalog/search` and `POST /executions` with a signed assertion for the instance principal. It SHALL accept `GET /agent` only as a WebSocket upgrade on the enabled instance channel, binding readiness, task delivery and events to that instance UUID and connection generation. It SHALL serve only the inference routes allowed by `model-relay` under `/llm/<provider-id>/...`. Every other path SHALL return `404 not_found` without contacting core.
+
+#### Scenario: Runner receives one admitted task
+
+- **WHEN** the runner upgrades `/agent` and signals readiness on its enabled instance channel
+- **THEN** the gateway delivers the admitted task once on that connection and returns its events under that instance’s identity
+- **AND** disabling access closes the connection and the gateway rejects stale events.
 
 #### Scenario: Search through the agent gateway
 
