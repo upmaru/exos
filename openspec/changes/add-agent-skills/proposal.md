@@ -2,9 +2,9 @@
 
 ## Why
 
-ExOS provisions coding agents inside instances: `agents.provision` in `add-agent-gateway` (upmaru/exos#13) creates a container from a Nix-built agent image (`exos-agent/pi`, `exos-agent/codex`, `exos-agent/claude-code`), attaches a model grant and mounts, and starts the first task. Those agents start with only the skills their folders hold. Each installed skill puts its name and description into the agent's context in every session, and most of a large collection has nothing to do with the task. The agent that orchestrates the work knows the task. It needs to find the few skills that fit and have them installed before the delegated agent starts.
+ExOS provisions coding agents inside instances: `agents.provision` in `add-agent-gateway` (upmaru/exos#13) creates or adopts a container with a pinned agent view (upmaru/exos#24), attaches a model grant and mounts, and starts the first task. Those agents start with only the skills their folders hold. Each installed skill puts its name and description into the agent's context in every session, and most of a large collection has nothing to do with the task. The agent that orchestrates the work knows the task. It needs to find the few skills that fit and have them installed before the delegated agent starts.
 
-The owner decided on 2026-12-13 that ExOS owns this. ExOS creates and provisions the instance, builds the agent images and so knows each program's skill folder and user, applies policy and keeps the journal. Its catalogue is already where every gateway's `search` comes from. Owning skills in ExOS also serves every gateway in the same way: Macus on a Mac, Opsmaru for cloud hosts, and `exos-agent-gateway` for agents inside instances. This supersedes the Macus-owned library first proposed in upmaru/macus#93.
+The owner decided on 2026-12-13 that ExOS owns this. ExOS creates and provisions the instance, records each resolved agent’s version, skill folder and user, applies policy and keeps the journal. Its catalogue is already where every gateway's `search` comes from. Owning skills in ExOS also serves every gateway in the same way: Macus on a Mac, Opsmaru for cloud hosts, and `exos-agent-gateway` for agents inside instances. This supersedes the Macus-owned library first proposed in upmaru/macus#93.
 
 ## What Changes
 
@@ -29,11 +29,11 @@ None in main specs. This change extends `agents.provision` from `add-agent-gatew
 
 ## Impact
 
-- **Prerequisites:** upmaru/exos#11 (provider projects, `exos-provider/1`), #12 (gateway assertions), #5 (governed Incus providers and policy), #9 (execution journal), #13 (`agents.provision` and agent images) and #7 (confined launcher and file rules), #22 (gateway catalog) and the MCP search schema extension in decision 4.
+- **Prerequisites:** upmaru/exos#11 (provider projects, `exos-provider/1`), #12 (gateway assertions), #5 (governed Incus providers and policy), #9 (execution journal), #13 (`agents.provision`), #24 (agent catalogue and view) and #7 (confined launcher and file rules), #22 (gateway catalog) and the MCP search schema extension in decision 4.
 - **New provider:** `providers/exos-skills/` with its Nix module, systemd sandbox and pinned `git`.
 - **Core:** the `skills` context (Ecto tables for sources and skills), the generated catalogue documents, the `skills.*` and `skill.*` operations, the `skills` input to `agents.provision`, and policy grants for installing.
 - **exos-incus:** a staged write and no-replace rename of a verified skill bundle through the confined launcher, and verified tree reads for `skills.installed`.
-- **Agent images:** each image manifest records the program's home, user and skill folder.
+- **Agent versions.** Use the approved `toolchain.agent` record for the target and keep skill bytes under the instance home, outside the Nix store.
 - **Macus:** upmaru/macus#93 shrinks to a client. `macus skills` commands run the owner-only source operations, and Macus maps Mac folders to share paths. Macus forwards explicit skill scopes and displays the resolved skills in macus#87’s approval sheet. It keeps no instance skill library, index or skill files.
 - **Opsmaru:** registers git sources the same way. Its hosts have no shares, so `share` sources are refused with `no_shares`.
 - **Not in this change:** private repositories and credentials, Nix flake sources, uploading a bundle through a gateway, installing into a project folder inside a checkout, removing a skill from an instance, and instance agents installing skills without an owner grant.

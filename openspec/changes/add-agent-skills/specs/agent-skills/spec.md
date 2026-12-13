@@ -118,7 +118,7 @@ ExOS SHALL implement the following inventory contract under `skills.read`. `skil
 
 ### Requirement: Installing with agent provisioning
 
-`agents.provision` SHALL accept `skills`, a list of at most 32 entries each naming `<source>/<name>` with an optional digest. Planning SHALL resolve each to the source's current digest and SHALL refuse the plan with `skill_not_found`, `digest_changed`, `duplicate_skill_name` or `not_permitted` before any step runs. The resolved entries SHALL appear in order as `skills` with `{source, name, revision, digest}` in the approval preview and SHALL be bound to the same plan digest as #13’s target, requester, program, model, budget, mount and task. ExOS SHALL bind an adopted instance by UUID at preparation or a new one by its creation receipt and reject overlapping mounts before dispatch. The request SHALL preserve #13’s model, sign-in, mount and runner readiness requirements. The plan SHALL install the skills into the program's skill folder after the instance is created or adopted and before agent access is enabled and the first task starts. If an install fails, the plan SHALL report the instance, each skill's outcome and the task as `not_run`, and SHALL NOT roll back or retry.
+`agents.provision` SHALL accept `skills`, a list of at most 32 entries each naming `<source>/<name>` with an optional digest. Planning SHALL resolve each to the source's current digest and SHALL refuse the plan with `skill_not_found`, `digest_changed`, `duplicate_skill_name` or `not_permitted` before any step runs. The resolved entries SHALL appear in order as `skills` with `{source, name, revision, digest}` in the approval preview and SHALL be bound to the same plan digest as #24’s full `toolchain` resolution and #13’s target, requester, program, model, budget, mount and task. ExOS SHALL bind an adopted instance by UUID at preparation or a new one by its creation receipt and reject overlapping mounts before dispatch. The request SHALL preserve #13’s model, sign-in, mount and runner readiness requirements. The plan SHALL install the skills into the program's skill folder on the running container after the approved view and any private slot overlay are in place, before enabling access or starting the runner. If an install fails, the plan SHALL report the instance, each skill's outcome and the task as `not_run`, and SHALL NOT roll back or retry.
 
 #### Scenario: pi with two skills and a task
 
@@ -151,7 +151,12 @@ Where a #13 subscription slot covers a skill directory, ExOS SHALL attach the sl
 
 ### Requirement: Installing a single skill
 
-Executing `skill.<source>.<encoded_name>` SHALL require approval bound to the resolved instance UUID, destination, source, revision and digest before installing that skill. For an agent provisioned by `agents.provision`, ExOS SHALL take the program, home, user and skill folder from the agent record and its image manifest. For a plain container, the caller SHALL supply `program` (`pi`, `codex`, `claude-code` or `agents`), an absolute normalized `home` and `user`. An `expected_digest` that differs from the current one SHALL fail with `digest_changed`. A skill named `synced` SHALL be refused for `claude-code`.
+Executing `skill.<source>.<encoded_name>` SHALL require approval bound to the resolved instance UUID, destination, source, revision and digest before installing that skill. For an agent provisioned by `agents.provision`, ExOS SHALL take the program, home, user and skill folder from the UUID-bound `toolchain.agent` record in the approved resolution. Standalone approval for a provisioned agent SHALL bind the exact agent version, executable digest and closure. ExOS SHALL verify that the active view and destination match the recorded resolution before writing and refuse mismatches with `invalid_target`. It SHALL NOT replace the view, write into `/nix/store` or consult a newer catalogue to choose a destination. For a plain container, the caller SHALL supply `program` (`pi`, `codex`, `claude-code` or `agents`), an absolute normalized `home` and `user`. An `expected_digest` that differs from the current one SHALL fail with `digest_changed`. A skill named `synced` SHALL be refused for `claude-code`.
+
+#### Scenario: Agent view changed
+
+- **WHEN** a standalone skill approval names a provisioned agent whose attached view has since changed
+- **THEN** ExOS refuses with `invalid_target` before staging and leaves the running view and private skill root untouched.
 
 #### Scenario: Plain container without a destination
 

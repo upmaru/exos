@@ -7,7 +7,7 @@
 **What ExOS already has, or plans.**
 
 - Gateways authenticate callers, serve MCP `search` and `execute` from ExOS's catalogue (`GET /catalog`, `POST /catalog/search`) and sign assertions. Core evaluates policy, admits executions and journals them. Providers are separate services behind `exos-provider/1` (upmaru/exos#11, #12, #9).
-- `agents.provision` creates or adopts a container from a Nix-built agent image, enables agent access, attaches a model grant, and for pi a mount and a first task, as one approved plan (`add-agent-gateway`, upmaru/exos#13). Instance agents call ExOS through `exos-agent-gateway` under a narrow baseline.
+- `agents.provision` creates or adopts a container with the pinned agent view from [ExOS #24](https://github.com/upmaru/exos/pull/24), enables agent access, attaches a model grant, and for pi a mount and a first task, as one approved plan (`add-agent-gateway`, upmaru/exos#13). Instance agents call ExOS through `exos-agent-gateway` under a narrow baseline.
 - Governed file writes in containers go through a confined launcher with kernel-enforced file rules. Virtual machines are refused (`add-governed-instance-access`, upmaru/exos#7).
 - Mounts take sources inside host shares. Hosts without shares refuse them with `no_shares` (`add-agent-delegation`).
 
@@ -30,9 +30,9 @@
 
 ### 1. ExOS owns skills; gateways front them
 
-- **Why ExOS:** it creates the instance, builds the images, applies policy and keeps the journal. It already serves the catalogue every gateway searches, and agents inside instances reach that catalogue without a gateway on the Mac. Opsmaru hosts get the same behaviour with no extra work.
+- **Why ExOS:** it creates the instance, resolves the agent view, applies policy and keeps the journal. It already serves the catalogue every gateway searches, and agents inside instances reach that catalogue without a gateway on the Mac. Opsmaru hosts get the same behaviour with no extra work.
 - **What a gateway does:** it registers sources for its owner, maps its own paths to share paths (Macus maps Mac folders), and serves `search` and `execute` as it does for every other operation. No gateway stores, indexes or forwards skill files.
-- **Superseded: a Macus-owned library** (the first version of upmaru/macus#93). It worked only on Macus, sent every skill through the gateway, and needed callers to name each program's home, user and folder, which ExOS already knows from its images.
+- **Superseded: a Macus-owned library** (the first version of upmaru/macus#93). It worked only on Macus, sent every skill through the gateway, and needed callers to name each program's home, user and folder, which ExOS already knows from the resolved catalogue entry.
 
 ### 2. Sources are references the owner registers
 
@@ -83,11 +83,11 @@ For example, the public alias `skill.team.pdf_forms` uses cassette `skills_team`
 
 ### 6. Installing
 
-**Destination.** For an agent provisioned by `agents.provision`, ExOS reads the program, home and user from the agent record and its image manifest. For a plain container, the caller supplies `program` (`pi`, `codex`, `claude-code` or `agents`), `home` (an absolute normalized path) and `user`. Claude Code refuses a skill named `synced`, which it reserves for itself.
+**Destination.** Use the UUID-bound `toolchain.agent` record supplied by #24 (catalogue version, program and exact version, executable path and SHA-256, user, home and skill root). Validate the active view and destination against the approved resolution before writing. Never infer paths from the base image, the current catalogue or caller overrides. Standalone installs on running agents leave the read-only view untouched. For a plain container, the caller supplies `program` (`pi`, `codex`, `claude-code` or `agents`), `home` (an absolute normalized path) and `user`. Claude Code refuses a skill named `synced`, which it reserves for itself.
 
 **Subscription slots.** #13 lends a configuration volume to one holder at a time. For skill roots under `~/.claude` or `~/.codex`, mount the slot first, then cover its skill directory with storage private to the bound instance UUID. Establish this before any program launch, including sign-in, even for an empty selection. Never stage or store skills on a slot. Verify mount identity before every read or install. Stop the program before detaching in reverse order. Refuse activation with `invalid_target` if isolation cannot be established. Reattach only the instance’s own skills after restart. A copied or restored instance gets no slot.
 
-**With provisioning.** `agents.provision` accepts `skills`: up to 32 entries of `{skill: "<source>/<name>", digest?}`. Planning resolves each to its current digest and refuses `digest_changed` when a given digest differs, `skill_not_found` for an unknown skill, `duplicate_skill_name` when two entries share a name, and `not_permitted` when the caller may not install one. The resolved list of names, sources, revisions and digests is bound into the plan digest the owner approves. The approval preview includes `skills` as an ordered array of `{source, name, revision, digest}`. Show every entry from that exact preview alongside the existing program, model, budget, instance, mount, task and requester fields. A changed selection requires a fresh plan and approval. Never regenerate the preview from a later search. Bind adoption by UUID at planning and new instances by creation receipt. Install after the container is running and any slot and private skill folder are ready, before enabling agent access or starting a task. Preserve #13’s model grant, sign-in, approved worktree mount and runner readiness gates. Reject a mount that would mask the selected skill root. If an install fails, the plan reports the instance, each skill's outcome and the task as `not_run`. Nothing is rolled back or retried.
+**With provisioning.** `agents.provision` accepts `skills`: up to 32 entries of `{skill: "<source>/<name>", digest?}`. Planning resolves each to its current digest and refuses `digest_changed` when a given digest differs, `skill_not_found` for an unknown skill, `duplicate_skill_name` when two entries share a name, and `not_permitted` when the caller may not install one. The resolved list of names, sources, revisions and digests is bound into the plan digest the owner approves. The approval preview includes `skills` as an ordered array of `{source, name, revision, digest}`. Show every entry from that exact preview alongside the existing program, resolved toolchain and agent, model, budget, instance, mount, task and requester fields. A changed selection requires a fresh plan and approval. Never regenerate the preview from a later search. Bind adoption by UUID at planning and new instances by creation receipt. Follow #13’s provisioning order. Create or adopt a stopped container, attach the resolved view, start the container with the runner held, attach any subscription slot and isolate its skill root, install the approved skills, enable access and attach the model grant, check sign-in, attach any approved worktree, then start the runner and wait for readiness before dispatching the initial task. Reject a mount that would mask the selected skill root. If an install fails, the plan reports the instance, each skill's outcome and the task as `not_run`. Nothing is rolled back or retried.
 
 **On its own.** Executing `skill.<source>.<encoded_name>` takes `instance`, the destination fields for a plain container, and an optional `expected_digest`. Require approval for this write under #22, binding the instance UUID, resolved destination, source, revision and digest. It installs one skill under the same rules and returns `{status, skill, digest, path, files, bytes}`.
 
@@ -120,13 +120,14 @@ Each install appends an entry with the instance UUID, program, folder, source, r
 ## Risks and trade-offs
 
 - **Skills are code.** A skill can tell the delegated agent to run its scripts. Owner-only sources, per-source grants, kernel file rules and install-time approval limit what reaches a workspace. ExOS does not review skill content.
-- **Program folders move.** The folder table is a contract with fast-moving tools. Images pin program versions and record their folder in the manifest, and acceptance checks that each program actually discovers an installed skill.
+- **Program folders move.** The folder table is a contract with fast-moving tools. Qualify each catalogue version against the exact executable in the view, including the unmodified Claude Code payload. Recheck discovery when a version changes.
 - **Public repositories only.** Private sources need credential references and a delivery rule for secrets, so they wait for their own change.
 - **Network reach.** A git source opens outbound HTTPS from the host. The private-address refusal stops a source URL from reaching the host's own network unless the owner allows it.
 
 ## Follow-ups
 
 - Private git sources with credential references.
+- A future **workspace manifest** (roadmap phase 6) will reference the base identity, the full toolchain resolution including the agent, ordered `{source, name, revision, digest}` skill pins and the worktree mount (source reference, path and access mode). It excludes credentials and slot contents. A mount reference does not snapshot mutable files. Saving and restoring manifests is separate work.
 - Nix flake sources, which suit workspace manifests.
 - Uploading a skill bundle through a gateway with a signed digest trailer, for hosts without shares or network.
 - Removing a skill from an instance.
