@@ -1,6 +1,6 @@
 defmodule ExOS.Capability.Audit do
   @moduledoc """
-  Durable metadata for local capability dispatch. Entries include operation
+  Durable metadata for capability dispatch. Entries include operation
   identifiers, plan digests, decisions and stable outcome codes. Arguments,
   results and diagnostics stay out of journal metadata.
   """
@@ -9,6 +9,7 @@ defmodule ExOS.Capability.Audit do
 
   alias ExOS.Capability
   alias ExOS.Capability.Policy
+  alias ExOS.Executions.Execution
   alias ExOS.Journal
   alias ExOS.Journal.Entry
   alias ExOS.{Repo, UUIDv7}
@@ -16,7 +17,7 @@ defmodule ExOS.Capability.Audit do
   @kinds ~w(capability_denied capability_intent capability_outcome approval_requested approval_decided approval_expired)
 
   @doc false
-  def reject(caller, operation_id, id, code)
+  def reject(caller, operation_id, id, code, execution_id \\ nil)
       when code in [:unavailable, :invalid_input, :approval_required, :limit_exceeded] do
     identity =
       case Policy.identity(caller) do
@@ -30,13 +31,18 @@ defmodule ExOS.Capability.Audit do
       "code" => Atom.to_string(code)
     }
 
-    with {:ok, _} <- append(identity, "capability_denied", metadata), do: {:error, code}
+    with {:ok, _} <- append(identity, "capability_denied", link(metadata, execution_id)),
+         do: {:error, code}
   end
 
   @doc false
   def intent(context, %{effects: :read_only} = descriptor) do
-    append(context, "capability_intent", intent_metadata(context, descriptor))
+    metadata = link(intent_metadata(context, descriptor), context[:execution_id])
+    append(context, "capability_intent", metadata)
   end
+
+  defp link(metadata, nil), do: metadata
+  defp link(metadata, id), do: Map.put(metadata, "execution_id", id)
 
   @doc false
   def intent_metadata(context, descriptor) do
@@ -50,7 +56,7 @@ defmodule ExOS.Capability.Audit do
 
   @doc false
   def finish(%Entry{kind: "capability_intent"} = intent, outcome) do
-    with {:ok, _} <- Journal.append(outcome_attrs(intent, outcome)) do
+    with {:ok, _} <- commit(outcome_attrs(intent, outcome)) do
       if outcome == :revoked, do: {:error, :unavailable}, else: outcome
     end
   end
@@ -59,7 +65,13 @@ defmodule ExOS.Capability.Audit do
     metadata =
       intent
       |> Journal.metadata()
-      |> Map.take(["operation_id", "contract_version", "correlation_id", "approval_id"])
+      |> Map.take([
+        "operation_id",
+        "contract_version",
+        "correlation_id",
+        "approval_id",
+        "execution_id"
+      ])
       |> Map.put("intent_sequence", intent.sequence)
       |> Map.put("code", code(outcome))
 
@@ -113,7 +125,7 @@ defmodule ExOS.Capability.Audit do
     attrs = outcome_attrs(intent, {:error, :indeterminate})
     recovered = put_in(attrs, [:metadata, "recovery"], "restart")
 
-    case Journal.append_in_transaction(recovered, System.os_time(:millisecond)) do
+    case append_and_project(recovered) do
       {:ok, _} -> {:cont, {:ok, intent.sequence}}
       _ -> {:halt, {:error, :journal_unavailable}}
     end
@@ -134,7 +146,20 @@ defmodule ExOS.Capability.Audit do
        do: Atom.to_string(reason)
 
   defp append(identity, kind, metadata) do
-    Journal.append(attrs(identity, kind, metadata))
+    commit(attrs(identity, kind, metadata))
+  end
+
+  defp commit(%{metadata: %{"execution_id" => _}} = attrs) do
+    Journal.Writer.run(fn -> append_and_project(attrs) end)
+  end
+
+  defp commit(attrs), do: Journal.append(attrs)
+
+  defp append_and_project(attrs) do
+    with {:ok, entry} <- Journal.append_in_transaction(attrs, System.os_time(:millisecond)),
+         :ok <- Execution.project(entry, attrs.metadata) do
+      {:ok, entry}
+    end
   end
 
   defp attrs(identity, kind, metadata) do
@@ -182,7 +207,7 @@ defmodule ExOS.Capability.Audit do
       entry
       |> Journal.metadata()
       |> Map.take(
-        ~w(correlation_id operation_id contract_version decision intent_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery)
+        ~w(correlation_id operation_id contract_version decision intent_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery execution_id)
       )
 
     entry

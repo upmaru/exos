@@ -1,6 +1,6 @@
 # Execution intake
 
-The private gateway can submit one step and recover its receipt after losing a response. HTTP 202 means ExOS has committed the receipt and its journal event. This slice performs **no provider calls**. The initial stage is `recorded`. A lookup or redelivery after the original deadline closes an unsubmitted step as `not_submitted` in the same database as the journal. Later requests cannot reopen that step.
+The private gateway can submit one step and recover its receipt after losing a response. For a dotted ExOS operation ID, the request that creates the receipt calls the [shared dispatcher](capability-dispatch.md) after the commit. The gateway can execute registered reads. It cannot deliver a destructive approval. Legacy provider IDs such as `incus_instance_create` still receive receipts only and never invoke a provider.
 
 ## Send a request
 
@@ -10,33 +10,61 @@ Send `POST /executions` with a signed inline JSON body. The gateway resolves rou
 
 ```json
 {
-  "dispatch_id": "dispatch_build_42",
+  "dispatch_id": "dispatch_read_42",
   "steps": [{
-    "step_id": "create",
-    "operation_id": "incus_instance_create",
+    "step_id": "read",
+    "operation_id": "fixture.read",
     "contract_version": "1",
-    "input": {"name": "build-42"}
+    "input": {"profile": "alpha"}
   }]
 }
 ```
 
 The body must contain exactly one step and no extra envelope fields. The receiver checks framing, length and digest before JSON parsing. Duplicate object keys are refused. The controller reads only body fields, ignoring query parameters for execution arguments.
 
-Read the returned `Location` using `GET /executions/{id}` with an empty signed body. Both responses include the execution ID, original deadline, latest receipt journal sequence, stage and step ID. A fresh assertion for the same body bytes, gateway, caller and target recovers the same receipt. Different bytes or ownership for that dispatch ID produce a conflict without an execution ID. Status lookup outside the caller's history returns 404.
+## Read the response
+
+HTTP 202 acknowledges a durable receipt. Inspect `stage` to determine the outcome. A successful first submission also returns the schema-validated `result` at the top level. The [test fixture](../test/support/gateway_read_fixture.ex) returns `{"value":"private-result"}`. The execution ID doubles as the dispatch correlation ID, so operators can [look up the capability audit](capability-dispatch.md#operator-lookup) with it.
+
+Read the returned `Location` using `GET /executions/{id}` with an empty signed body. Both responses include the execution ID, original deadline, latest receipt journal sequence, stage and step ID. A fresh assertion for the same body bytes, gateway, caller and target recovers the same receipt. Changed bytes or ownership for that dispatch ID produce a conflict without an execution ID. Status lookup outside the caller's history returns 404.
+
+**Only the original successful response carries the result.** Status and redelivery return metadata only, even if the first response was lost. They never start work. To intentionally obtain another reading, submit a new dispatch ID. Neither the journal nor the receipt stores raw arguments or results.
+
+| Stage | Meaning |
+| --- | --- |
+| `recorded` | The unique receipt committed. No capability intent has committed yet. |
+| `running` | An intent committed. The handler may have started. |
+| `succeeded` | The dispatcher validated the result and committed the outcome. |
+| `denied` | Authorization, validation, approval or admission prevented invocation. |
+| `failed` | The read returned an error, timed out or exceeded a limit. |
+| `indeterminate` | Restart found an intent without a verifiable outcome. |
+| `not_submitted` | A lookup observed a still-recorded step past its original deadline. |
+
+The receipt transition commits with its corresponding journal event. A failed intent write prevents invocation. A failed outcome write withholds the result. Restart reconciliation updates unfinished intents without replay. A terminal receipt cannot reopen.
+
+For a dispatched request, POST returns a structured `error.code` with the correlation ID on failure. Invalid arguments give 400, approval requirements 403, hidden or absent operations 404, limits 429 and failed or indeterminate reads 500. Authorized status lookups return HTTP 200 with the recorded stage. Unsupported API versions fail before receipt creation.
 
 ## Host authorization
 
-No grants ship by default. To exercise receipt creation in an isolated development host, configure an exact allowlist using the gateway, principal and target from its seed and signed claims.
+No grants or handlers ship enabled. The example assumes the test read is registered on an isolated host. Configure the exact intake allowlist and the independent resource grant using the gateway, principal and target from the seed and signed claims.
 
 ```elixir
 config :exos, ExOS.Executions, %{
   {"macus", "owner", "exos-vz-1"} => %{
     read_own: true,
-    submit: [{"incus_instance_create", "1", %{"name" => "build-42"}}]
+    submit: [{"fixture.read", "1", %{"profile" => "alpha"}}]
   }
+}
+
+config :exos, ExOS.Dispatcher, %{
+  {"macus", "owner", "exos-vz-1", "fixture.read", "1"} => [
+    %{permissions: ["fixture.read"], resources: %{"profile" => "alpha"}}
+  ]
 }
 ```
 
 The caller needs the signed scope `executions.read` and a current own-history grant for all receipt access. Creating a receipt also requires `executions.submit` and an exact match for operation, contract version and input. Redelivery with read access recovers existing work only. Removing the read grant blocks both lookup and redelivery.
 
-The table stores the dispatch binding, step and operation identifiers, selected contract version, request digest, deadline and journal reference. Raw arguments are absent from the receipt and journal. A provider cannot reconstruct a command from a receipt. Production dispatch requires the governed policy, plan, approval and storage work in [ExOS #5](https://github.com/upmaru/exos/pull/5) and [ExOS #9](https://github.com/upmaru/exos/pull/9).
+Sign this submission with `["executions.read", "executions.submit", "fixture.read"]`. Only inputs that pass intake reach schema and resource checks. The dispatcher checks the live registration, operation permissions and complete resource binding before invocation, even after a successful search. ExOS withholds the payload if the signed deadline passes or access is revoked before release.
+
+Native provider submission and sealed result storage remain separate work in [ExOS #5](https://github.com/upmaru/exos/pull/5) and [ExOS #9](https://github.com/upmaru/exos/pull/9).

@@ -2,7 +2,7 @@ defmodule ExOS.Web.EndpointTest do
   use ExOS.DataCase
 
   alias ExOS.Admission.Error
-  alias ExOS.{Assertion, CanonicalJSON, Executions, StateDirectory}
+  alias ExOS.{Assertion, CanonicalJSON, Dispatcher, GatewayReadFixture, StateDirectory}
   alias ExOS.Assertion.Headers
   alias ExOS.Executions.Execution
   alias ExOS.Gateway.Keys
@@ -16,7 +16,7 @@ defmodule ExOS.Web.EndpointTest do
                     "step_id" => "read",
                     "operation_id" => "fixture.read",
                     "contract_version" => "1",
-                    "input" => %{}
+                    "input" => GatewayReadFixture.input()
                   }
                 ]
               })
@@ -80,17 +80,21 @@ defmodule ExOS.Web.EndpointTest do
     end
 
     test "a signed request reaches its authorized context once", %{path: path, key: key} do
-      previous = Application.fetch_env(:exos, Executions)
+      GatewayReadFixture.install()
 
-      on_exit(fn ->
-        case previous do
-          {:ok, value} -> Application.put_env(:exos, Executions, value)
-          :error -> Application.delete_env(:exos, Executions)
-        end
-      end)
+      caller = %{
+        gateway: "macus",
+        principal: "owner",
+        target: host_id(),
+        scopes: GatewayReadFixture.scopes()
+      }
 
-      grant = %{read_own: true, submit: [{"fixture.read", "1", %{}}]}
-      Application.put_env(:exos, Executions, %{{"macus", "owner", host_id()} => grant})
+      input = GatewayReadFixture.input()
+
+      assert {:ok, %{result: result, correlation_id: local_id}} =
+               Dispatcher.dispatch(caller, "fixture.read", "1", input)
+
+      assert_received {:read, %{correlation_id: ^local_id} = context, ^input}
       signed = sign_submission(key)
       {204, headers, ""} = admit(path, signed)
       assert headers["exos-principal"] == "owner"
@@ -105,10 +109,21 @@ defmodule ExOS.Web.EndpointTest do
       ]
 
       assert {202, _, body} = exchange(path, "POST /executions", delivery, @submission)
-      assert %{"stage" => "recorded", "execution_id" => id} = Jason.decode!(body)
+
+      assert %{
+               "stage" => "succeeded",
+               "execution_id" => id,
+               "result" => ^result,
+               "correlation_id" => id
+             } = Jason.decode!(body)
+
+      refute id == local_id
+      expected = %{context | correlation_id: id}
+      assert_received {:read, ^expected, ^input}
       assert Repo.get!(Execution, id).principal == "owner"
       refused(admit(path, signed), :assertion_replayed)
       refused(exchange(path, "POST /executions", delivery, @submission), :assertion_replayed)
+      refute_received {:read, _, _}
       assert Repo.aggregate(Execution, :count) == 1
     end
 
@@ -196,7 +211,7 @@ defmodule ExOS.Web.EndpointTest do
       "host" => "macus.internal",
       "path" => "/executions",
       "api_version" => "1",
-      "scopes" => ["executions.read", "executions.submit"],
+      "scopes" => GatewayReadFixture.scopes(),
       "headers_sha256" => Headers.sha256([{"content-type", "application/json"}]),
       "body" => %{
         "length" => byte_size(@submission),

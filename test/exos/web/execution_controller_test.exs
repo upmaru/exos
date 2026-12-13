@@ -1,11 +1,38 @@
 defmodule ExOS.Web.ExecutionControllerTest do
   use ExOS.ConnCase
 
-  alias ExOS.{Admission, Executions, Journal, Repo, UUIDv7}
+  alias ExOS.{Admission, Dispatcher, Executions, GatewayReadFixture, Journal, Repo, UUIDv7}
   alias ExOS.Assertion.Headers
+  alias ExOS.Capability.{Registry, Runtime}
   alias ExOS.Executions.Execution
   alias ExOS.Gateway.Keys
   alias ExOS.Journal.Entry
+
+  defmodule WaitingRead do
+    defdelegate descriptor(), to: GatewayReadFixture
+
+    def execute(context, input) do
+      send(GatewayReadFixture, {:waiting, self()})
+
+      receive do
+        :finish -> GatewayReadFixture.execute(context, input)
+      end
+    end
+  end
+
+  defmodule Destructive do
+    def descriptor do
+      %{
+        GatewayReadFixture.descriptor()
+        | effects: :destructive,
+          approval: :required,
+          idempotent: false,
+          rollback: :unsupported
+      }
+    end
+
+    defdelegate execute(context, input), to: GatewayReadFixture
+  end
 
   @input %{"name" => "private-workload-name"}
   @step %{
@@ -81,6 +108,232 @@ defmodule ExOS.Web.ExecutionControllerTest do
 
   defp status(key, path, extra \\ %{}) do
     delivery(key, "GET", path, "", extra) |> get(path)
+  end
+
+  describe "gateway capability dispatch" do
+    setup do
+      GatewayReadFixture.install()
+      :ok
+    end
+
+    test "one delivery returns the read result and read-only retries recover metadata", %{
+      key: key
+    } do
+      response = read(key)
+      assert get_resp_header(response, "cache-control") == ["no-store"]
+
+      assert %{
+               "stage" => "succeeded",
+               "result" => %{"value" => "private-result"},
+               "execution_id" => id,
+               "correlation_id" => id,
+               "journal_sequence" => seq
+             } =
+               receipt =
+               json_response(response, 202)
+
+      assert_received {:read, %{correlation_id: ^id, principal: "owner"}, %{"profile" => "alpha"}}
+
+      assert %Execution{stage: "succeeded", outcome_code: "ok", result: nil} =
+               Repo.get!(Execution, id)
+
+      assert %Entry{kind: "capability_outcome"} = outcome = Repo.get!(Entry, seq)
+      assert %{"execution_id" => ^id, "intent_sequence" => intent_seq} = Journal.metadata(outcome)
+
+      assert %{"decision" => "allow", "correlation_id" => ^id} =
+               Journal.metadata(Repo.get!(Entry, intent_seq))
+
+      for event <- Repo.all(Entry) do
+        refute event.metadata =~ "private-result"
+        refute event.metadata =~ "alpha"
+      end
+
+      [path] = get_resp_header(response, "location")
+      Application.delete_env(:exos, Dispatcher)
+      GatewayReadFixture.grant([])
+      metadata = Map.delete(receipt, "result")
+      assert json_response(status(key, path), 200) == metadata
+      assert json_response(read(key, %{}, %{"scopes" => ["executions.read"]}), 202) == metadata
+      assert json_response(read(key, %{"input" => %{}}), 409)
+      refute_received {:read, _, _}
+    end
+
+    test "concurrent fresh admissions run the handler and release its payload only once", %{
+      key: key
+    } do
+      responses =
+        1..6
+        |> Task.async_stream(fn _ -> json_response(read(key), 202) end, max_concurrency: 6)
+        |> Enum.map(fn {:ok, response} -> response end)
+
+      assert [_] = Enum.uniq_by(responses, & &1["execution_id"])
+      assert Enum.count(responses, &Map.has_key?(&1, "result")) == 1
+      assert_received {:read, _, _}
+      refute_received {:read, _, _}
+      assert Repo.one!(Execution).stage == "succeeded"
+    end
+
+    test "local and gateway decisions agree on malformed, hidden and wrong-resource calls", %{
+      key: key
+    } do
+      caller = %{
+        gateway: "macus",
+        principal: "owner",
+        target: host_id(),
+        scopes: GatewayReadFixture.scopes()
+      }
+
+      for {op, input, code, http} <- [
+            {"fixture.read", %{"profile" => 123}, :invalid_input, 400},
+            {"fixture.read", %{"profile" => "other"}, :unavailable, 404},
+            {"fixture.hidden", %{}, :unavailable, 404}
+          ] do
+        GatewayReadFixture.grant([{op, "1", input}])
+        assert {:error, %{code: ^code}} = Dispatcher.dispatch(caller, op, "1", input)
+        response = read(key, %{"operation_id" => op, "input" => input}, %{}, assertion_id())
+
+        assert %{"stage" => "denied", "error" => %{"code" => reason}, "correlation_id" => id} =
+                 json_response(response, http)
+
+        assert reason == Atom.to_string(code)
+        assert Repo.get!(Execution, id).outcome_code == reason
+        refute response.resp_body =~ op
+      end
+
+      refute_received {:read, _, _}
+      refute Repo.get_by(Entry, kind: "capability_intent")
+    end
+
+    test "a grant revoked after catalog search blocks a direct submission", %{key: key} do
+      query = Jason.encode!(%{"query" => "fixture.read"})
+
+      conn =
+        delivery(key, "POST", "/catalog/search", query, %{"scopes" => GatewayReadFixture.scopes()})
+
+      assert %{"results" => [%{"operation_id" => "fixture.read"}]} =
+               json_response(post(conn, "/catalog/search", query), 200)
+
+      Application.delete_env(:exos, Dispatcher)
+      assert %{"error" => %{"code" => "unavailable"}} = json_response(read(key), 404)
+      refute_received {:read, _, _}
+    end
+
+    test "signed scopes and contract versions are independent of intake permission", %{key: key} do
+      assert %{"error" => %{"code" => "unsupported_execution_api"}} =
+               json_response(read(key, %{}, %{"api_version" => "2"}), 400)
+
+      assert Repo.aggregate(Execution, :count) == 0
+
+      assert %{"error" => %{"code" => "unavailable"}} =
+               json_response(read(key, %{}, %{"scopes" => @scopes}), 404)
+
+      GatewayReadFixture.grant([{"fixture.read", "2", GatewayReadFixture.input()}])
+
+      assert %{"error" => %{"code" => "unavailable"}} =
+               json_response(read(key, %{"contract_version" => "2"}, %{}, "other-version"), 404)
+
+      refute_received {:read, _, _}
+    end
+
+    test "withdrawal during a read withholds output and a running receipt cannot replay", %{
+      key: key
+    } do
+      :ok = Registry.withdraw("fixture.read")
+      :ok = Registry.register(WaitingRead)
+      task = Task.async(fn -> read(key) end)
+      assert_receive {:waiting, worker}, 1_000
+      assert %{"stage" => "running", "correlation_id" => id} = json_response(read(key), 202)
+      Application.delete_env(:exos, Dispatcher)
+      send(worker, :finish)
+      response = Task.await(task)
+      assert json_response(response, 403)
+      refute response.resp_body =~ "private-result"
+      assert_received {:read, %{correlation_id: ^id}, _}
+      refute_received {:waiting, _}
+      assert %{"stage" => "succeeded"} = json_response(read(key), 202)
+    end
+
+    test "an intake grant cannot approve a destructive capability", %{key: key} do
+      :ok = Registry.withdraw("fixture.read")
+      :ok = Registry.register(Destructive)
+      assert %{"error" => %{"code" => "approval_required"}} = json_response(read(key), 403)
+      refute_received {:read, _, _}
+      refute Repo.get_by(Entry, kind: "capability_intent")
+    end
+
+    test "the dispatcher withholds oversized results and records the limit", %{key: key} do
+      ExOS.DataCase.dispatch_limits(%{max_output_bytes: 1})
+      response = read(key)
+
+      assert %{"stage" => "failed", "error" => %{"code" => "limit_exceeded"}} =
+               receipt = json_response(response, 429)
+
+      refute response.resp_body =~ "private-result"
+      assert_received {:read, _, _}
+      assert json_response(read(key), 429) == receipt
+      refute_received {:read, _, _}
+    end
+
+    test "a failed intent projection rolls back before starting work", %{key: key} do
+      block_stage("running")
+      assert %{"error" => %{"code" => "journal_unavailable"}} = json_response(read(key), 503)
+      assert Repo.one!(Execution).stage == "recorded"
+      refute Repo.get_by(Entry, kind: "capability_intent")
+      assert %{"stage" => "recorded"} = json_response(read(key), 202)
+      refute_received {:read, _, _}
+    end
+
+    test "a lost outcome is reconciled into the original receipt without re-execution", %{
+      key: key
+    } do
+      block_stage("succeeded")
+      assert %{"error" => %{"code" => "journal_unavailable"}} = json_response(read(key), 503)
+      assert_received {:read, %{correlation_id: id}, _}
+      assert Repo.get!(Execution, id).stage == "running"
+      refute Repo.get_by(Entry, kind: "capability_outcome")
+      Repo.query!("DROP TRIGGER block_stage")
+      :ok = Supervisor.terminate_child(ExOS.Supervisor, Runtime)
+      {:ok, _} = Supervisor.restart_child(ExOS.Supervisor, Runtime)
+      :ok = Registry.register(GatewayReadFixture)
+
+      assert %{
+               "stage" => "indeterminate",
+               "correlation_id" => ^id,
+               "error" => %{"code" => "indeterminate"}
+             } =
+               receipt =
+               json_response(status(key, "/executions/" <> id), 200)
+
+      assert json_response(read(key), 500) == receipt
+      assert {:ok, _} = Journal.verify_chain()
+      refute_received {:read, _, _}
+    end
+  end
+
+  defp read(key, changes \\ %{}, extra \\ %{}, dispatch_id \\ "read-once") do
+    step =
+      Map.merge(
+        %{
+          "step_id" => "read",
+          "operation_id" => "fixture.read",
+          "contract_version" => "1",
+          "input" => GatewayReadFixture.input()
+        },
+        changes
+      )
+
+    submit(
+      key,
+      %{"dispatch_id" => dispatch_id, "steps" => [step]},
+      Map.put_new(extra, "scopes", GatewayReadFixture.scopes())
+    )
+  end
+
+  defp block_stage(stage) do
+    Repo.query!("""
+    CREATE TRIGGER block_stage BEFORE UPDATE OF stage ON executions
+    WHEN NEW.stage = '#{stage}' BEGIN SELECT RAISE(ABORT, 'failed projection'); END
+    """)
   end
 
   test "returns a durable, attributable receipt and an authorized status resource", %{key: key} do
