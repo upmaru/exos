@@ -8,7 +8,7 @@ Lets a gateway submit several operations in one request, with the same validatio
 
 ### Requirement: Batch request
 
-`POST /executions` SHALL accept `steps`, an array of 1 to 32 operation calls, and `on_error` of `stop` (default) or `continue`. A batch with more than 32 steps SHALL be refused with `batch_too_large`. The single-call form SHALL remain unchanged.
+`POST /executions` SHALL accept `steps`, an array of 1 to 32 operation calls, and `on_error` of `stop` (default) or `continue`. A batch with more than 32 steps SHALL be refused with `batch_too_large`. The single-call form SHALL remain unchanged. Gateways SHALL send explicit `on_error` for a batch, including one step. Bind one stable `dispatch_id`, unique ordered `step_id` values, `operation_id`, `contract_version` and `input` to the signed inline request. Reuse with different bytes SHALL conflict.
 
 #### Scenario: Oversize batch
 
@@ -17,7 +17,7 @@ Lets a gateway submit several operations in one request, with the same validatio
 
 ### Requirement: Validate and authorize before running
 
-ExOS SHALL validate every step's input and confirmation field and evaluate policy for every step before dispatching any. Any refusal SHALL refuse the whole batch with `batch_refused`, naming the step index and code, and SHALL run nothing. Steps resolving to more than one source SHALL be refused with `mixed_sources`.
+ExOS SHALL validate every step's input and confirmation field and evaluate policy for every step before dispatching any. Any refusal SHALL refuse the whole batch with `batch_refused`, naming the step index and code, and SHALL run nothing. Steps resolving to different verified routing sources, including `exos` and `exos_skills`, SHALL be refused with `mixed_sources` before provider dispatch. The batch SHALL address one target and one compatible provider binding. Refusals use one-based indices.
 
 #### Scenario: One step not permitted
 
@@ -32,21 +32,30 @@ ExOS SHALL validate every step's input and confirmation field and evaluate polic
 
 ### Requirement: One approval per batch
 
-If any step needs approval, ExOS SHALL create one plan listing every step and return `approval_required` with the plan ID. The approval SHALL bind the batch digest. A batch whose steps differ from the approved plan SHALL need a new plan.
+If any step needs approval, ExOS SHALL create one plan listing every step and expose `approval_required` with `execution_id`, `plan_id`, `plan_digest` and the pending `step_id` through the gateway. The approval SHALL bind the entire ordered plan including `on_error`. The owner decision SHALL address the existing execution via `POST /executions/{id}/approvals`. A batch whose steps differ from the approved plan SHALL need a new plan.
 
 #### Scenario: Approved batch runs
 
-- **WHEN** the owner approves the plan and the gateway resubmits the identical batch
-- **THEN** all steps run in order.
+- **WHEN** the owner approves the exact plan and ExOS revalidates the grants, resolution and deadline
+- **THEN** ExOS starts the approved execution once without another batch submission.
 
 #### Scenario: Changed step
 
-- **WHEN** the gateway changes one step after approval
+- **WHEN** the gateway submits a changed step under a fresh dispatch ID and the new plan needs approval
 - **THEN** ExOS returns `approval_required` with a new plan.
+
+### Requirement: Receipt recovery
+
+A gateway SHALL preserve a definitive admission refusal with no operations dispatched. For accepted work still in progress it SHALL expose `pending` with the execution ID. Gateways SHALL recover by status and correlate receipts by step ID. Missing outcomes SHALL remain `unknown` absent positive evidence of non-dispatch. Redelivery SHALL NOT execute work again.
+
+#### Scenario: Short response
+
+- **WHEN** only receipts 1 to 3 are available for five submitted steps
+- **THEN** both missing outcomes are unknown until reconciled and neither is retried.
 
 ### Requirement: Ordered execution and outcomes
 
-ExOS SHALL run steps in order and SHALL report each step as `ok`, `failed`, `not_run` or `unknown`. With `on_error: stop`, steps after the first `failed` step SHALL be `not_run`. A step whose outcome is lost after dispatch SHALL be `unknown`, SHALL NOT be replayed, and SHALL make every later step `not_run`. ExOS SHALL NOT roll back completed steps.
+ExOS SHALL run steps in order and SHALL report each step as `ok`, `failed`, `not_run` or `unknown`. With `on_error: stop`, steps after the first `failed` step SHALL be `not_run`. When the provider loses a step outcome it SHALL stop, record `unknown` without replay and mark the unstarted suffix `not_run`. ExOS SHALL NOT roll back completed steps.
 
 #### Scenario: Stop on failure
 
@@ -66,7 +75,7 @@ ExOS SHALL run steps in order and SHALL report each step as `ok`, `failed`, `not
 
 ### Requirement: Provider plans and non-interactive exec
 
-ExOS SHALL send a batch to its provider as one plan with a receipt per step. Batched `instance.exec` SHALL run without a WebSocket, with recorded output read back, capped at 64 KiB per stream per step and 1 MiB per batch, and marked when truncated. Interactive exec and console SHALL be refused in a batch with `not_batchable`.
+ExOS SHALL send a batch to its provider as one plan with a receipt per step. Batched `incus_instance_exec` SHALL run without a WebSocket, with recorded output read back, capped at 64 KiB per stream per step and 1 MiB per batch, and marked when truncated. Interactive exec and console SHALL be refused in a batch with `not_batchable`.
 
 #### Scenario: Large output
 
@@ -80,7 +89,7 @@ ExOS SHALL send a batch to its provider as one plan with a receipt per step. Bat
 
 ### Requirement: Batch deadline
 
-One deadline SHALL cover the batch. When it passes, ExOS SHALL cancel the step in flight where its operation supports cancellation, report it `unknown` otherwise, and report later steps `not_run`.
+One deadline SHALL cover the batch. When it passes, ExOS SHALL cancel the step in flight where its operation supports cancellation, report it `unknown` without a confirmed result, and report later steps `not_run`.
 
 #### Scenario: Deadline passes
 

@@ -4,12 +4,12 @@
 
 exOS uses public-key cryptography in four places:
 
-- **Gateway assertions:** each request from a gateway (Macus, Opsmaru, the agent gateway) carries an assertion signed with Ed25519 (upmaru/exos#12).
-- **Sealed provider keys:** sealed to the agent gateway (`add-agent-gateway`), formerly X25519.
+- Gateway requests and streamed-body trailers already use ML-DSA-65 (upmaru/exos#12).
+- The agent gateway publishes an X-Wing recipient for provider keys (`add-agent-gateway`).
 - **The model relay:** calls provider APIs over TLS as a client.
 - **The web ingress:** `exos-caddy` terminates browser TLS for sites under a Macus-issued intermediate.
 
-The journal's hash chain (SHA-256), systemd credentials (AES-256-GCM) and digests are symmetric and already 256-bit. Traffic between Macus and the appliance runs over vsock and Unix sockets without TLS. Its integrity comes from the signed assertions.
+The journal uses SHA-256 and systemd credentials use AES-256-GCM. Traffic between Macus and the appliance runs over vsock and Unix sockets without TLS. Its integrity comes from the signed assertions.
 
 ## Goals
 
@@ -28,14 +28,13 @@ The journal's hash chain (SHA-256), systemd credentials (AES-256-GCM) and digest
 ### 1. Runtime
 
 - `mise.toml`, CI and the Nix image use OTP 28.4 or later, built against OpenSSL 3.5 or later.
-- Each BEAM service checks `:crypto.supports/1` for `mlkem768` and `mldsa65` at start, and refuses with `crypto_not_post_quantum`, naming the missing algorithm.
-- The image's NixOS VM test asserts the same.
+The OTP 28.4+ and OpenSSL 3.5+ requirement is a separate deployment milestone for native crypto and hybrid TLS. At that milestone require `mlkem768` in `:crypto.supports(:kems)` and `mldsa65` in `:crypto.supports(:public_keys)` before opening listeners or changing state. Report `crypto_not_post_quantum` and the missing algorithm on failure. Keep the Teals signing API and existing key material.
 
 ### 2. Assertions: ML-DSA-65
 
-- The assertion format keeps its canonical payload and domain separation, and signs with ML-DSA-65 (FIPS 204) instead of Ed25519. This is proposed against upmaru/exos#12, which owns the format.
-- A signature is 3,309 bytes, and a public key 1,952 bytes. The assertion no longer fits Cowboy's default 4 KiB header value, so #12 decides whether providers raise that limit or the signature moves.
-- ML-DSA-65 is used alone, not alongside Ed25519. Both ends are ours and run the same OTP and OpenSSL, so there is no peer that needs a classical signature.
+[ExOS #12](https://github.com/upmaru/exos/pull/12) and [Macus #86](https://github.com/upmaru/macus/pull/86) already use `Teals.MLDSA65` from `teals ~> 0.3.0` on OTP 27. Preserve the [gateway assertion contract](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) across the runtime upgrade. Sign canonical payload bytes with the `exos-assertion/1` domain, NUL separator and empty ML-DSA context. Send one `exos-assertion: v1.<payload>.<signature>` header with unpadded base64url components and a 20,480-byte value limit. Preserve the separate `exos-body/1` signature over the assertion ID, length and digest for streamed trailers. Verify both against the shared `gateway-assertion-v1.json` fixture.
+
+Reject classical signatures with no downgrade. Keep the current 1,952-byte public keys and 3,309-byte signatures.
 
 ### 3. Sealed keys: X-Wing in `exos-seal/1`
 
@@ -43,7 +42,7 @@ The journal's hash chain (SHA-256), systemd credentials (AES-256-GCM) and digest
 
 ### 4. Hybrid key exchange
 
-- **The model relay:** its outbound TLS lists `x25519mlkem768` first, then X25519, P-256 and P-384. Providers that support it negotiate it, and the others stay classical.
+- **The model relay:** its outbound TLS lists `x25519mlkem768` first, then X25519, P-256 and P-384. The negotiated group also depends on the provider’s policy.
 - **The web ingress:** `exos-caddy` pins Caddy 2.10 or later on Go 1.24 or later, which offers `X25519MLKEM768` by default. The VM test checks it with an OpenSSL 3.5 client.
 
 ### 5. Named classical exceptions
@@ -61,4 +60,4 @@ Each is listed in exOS's security documentation, and revisited when clients acce
 
 ## Migration
 
-None yet: the assertion format and sealed keys have not shipped. The switch happens before either is released.
+Preserve gateway keys, assertion and trailer formats during the upgrade. Qualify the new X-Wing envelope with Macus #87 and #91 before enabling provider provisioning.

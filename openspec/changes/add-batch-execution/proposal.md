@@ -6,12 +6,12 @@ An agent that needs several commands, for example `git pull`, `mix deps.get` and
 
 ## What Changes
 
-- `POST /executions` accepts `steps`, up to 32 operation calls, with `on_error` set to `stop` (default) or `continue`.
+- `POST /executions` extends the existing signed intake with 1–32 ordered steps, stable dispatch and step IDs, selected contract versions and explicit batch `on_error` set to `stop` (default) or `continue`.
 - Every step is validated and authorized before any runs. One refusal refuses the batch and nothing runs.
-- If any step needs approval, one plan lists every step and the approval binds the batch digest.
-- Steps run in order. There is no rollback. Each step reports `ok`, `failed`, `not_run` or `unknown`. An `unknown` step is never replayed, and the steps after it do not run.
+- Preserve distinct admission refusal, approval, pending and outcome responses. The signed decision binds every step and the error mode to one existing execution.
+- Steps run in order. There is no rollback. Each step reports `ok`, `failed`, `not_run` or `unknown`. The provider stops on uncertainty. A gateway reports every missing receipt as `unknown` unless non-dispatch is proven. No step is replayed.
 - The journal records a batch entry and one entry per step, linked by batch ID.
-- Providers receive the batch as one plan with step receipts over `exos-provider/1`. `exos-incus` runs batched `instance.exec` steps non-interactively with recorded, capped output.
+- Providers receive the batch as one plan with step receipts over `exos-provider/1`. `exos-incus` runs batched `incus_instance_exec` steps non-interactively with recorded, capped output.
 
 ## Capabilities
 
@@ -25,6 +25,6 @@ None in main specs. It extends `POST /executions` from upmaru/exos#10 without ch
 
 ## Impact
 
-- **Prerequisites:** upmaru/exos#10 (`POST /executions`), upmaru/exos#11 (provider plans and receipts), upmaru/exos#5 (`exos-incus`) and upmaru/exos#9 (journal).
-- **Gateways:** tama-dex adds a batch form to `execute` (kritama/tama-dex `add-batch-execute`). Macus forwards a batch as one request (`add-batch-execute` in Macus). The local agent gateway forwards it the same way.
+- **Prerequisites:** upmaru/exos#10 (`POST /executions`), upmaru/exos#11 (provider plans and receipts), upmaru/exos#5 (`exos-incus`) upmaru/exos#9 (journal) and upmaru/exos#7 (governed command access).
+- **Gateways:** After kritama/tama-dex#7 ships, upgrade `:tama_dex` to `~> 0.3.0` and migrate the catalogue, index and gateway references from `Tama.Dex` to `TamaDEX`. Macus forwards a batch as one request (`add-batch-execute` in Macus). The local agent gateway forwards it the same way.
 - **No change** to single calls, policy semantics or the router.

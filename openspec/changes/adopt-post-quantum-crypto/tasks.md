@@ -7,8 +7,8 @@
 
 ## 2. Formats
 
-- [ ] 2.1 Sign and verify assertions with ML-DSA-65, as proposed against upmaru/exos#12, and resolve the header-size decision there. Verification: #12's assertion tests with ML-DSA-65 vectors, an Ed25519 assertion refused, and a request at the header limit.
-- [ ] 2.2 Implement `exos-seal/1` with X-Wing (`add-agent-gateway` task 3.1). Verification: the X-Wing draft's test vectors, plus round trips and refusals.
+- [ ] 2.1 Qualify the existing Teals 0.3.0 ML-DSA-65 signer and verifier across the runtime upgrade. Check the shared assertion and trailer vectors, altered inputs, Ed25519 refusal and header values at 20,480 bytes and one byte over.
+- [ ] 2.2 Implement `exos-seal/1` with X-Wing (`add-agent-gateway` task 3.1). Verification: shared vectors with Macus #87/#91, including round trips, wrong provider ID, rotation and refusal before sending to a classical recipient.
 
 ## 3. Key exchange
 
