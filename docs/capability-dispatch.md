@@ -114,6 +114,8 @@ The dry run records the request without invoking the handler or changing the man
 
 Plans expire five minutes after creation. A host may shorten that interval with `config :exos, :approval_ttl_ms, 60_000`. Expiry also applies to approved plans. The first decision is final. Use `:deny` to refuse a plan. A missing, denied, mismatched, expired or spent approval returns `:approval_required` without invoking the handler.
 
+The host refuses new requests, decisions and execution while its clock trails the latest recorded journal time. On a decision or consumption attempt, reaching the expiry with either clock time or the journal's highest timestamp permanently closes the plan. Moving the clock backward cannot reopen a recorded expiry.
+
 Consumption and the mutation intent commit in one SQLite transaction. Only the winning dispatch can proceed. The worker rechecks the binding, permissions and expiry before invoking the handler. Once committed, an approval stays spent even if the worker stops or the outcome cannot be recorded. Investigate an `:indeterminate` result before attempting any further operation.
 
 ## Durable audit
@@ -128,6 +130,7 @@ Each dispatch has one correlation ID. Entries include sequence, time and known g
 | --- | --- |
 | `approval_requested` | The dry run records its plan digest and expiry. |
 | `approval_decided` | An authorized approver approves or denies the matching preview. |
+| `approval_expired` | An attempt observes expiry and commits the terminal marker with the journal event. |
 | `capability_denied` | The operation is unavailable or the arguments fail validation. No handler runs. |
 | `capability_intent` | The initial policy and input checks pass. The dispatcher waits for commit, then rechecks registration and authorization in the worker before calling the handler. |
 | `capability_outcome` | The attempt ends. The entry links to the intent sequence and records a stable code such as `ok`, `revoked`, `failed` or `limit_exceeded`. |
@@ -151,7 +154,7 @@ operator = %{gateway: "local", principal: "owner", target: "pi", scopes: ["journ
 {:ok, events} = ExOS.Capability.Audit.lookup(operator, correlation_id)
 ```
 
-Lookup by approval ID returns the request and any decision. Lookup by dispatch correlation ID returns the denial or the intent and any recorded outcome in sequence order. The intent links back to the approval ID. Invalid IDs, missing records and unauthorized lookups return `{:error, :unavailable}`. This local API exposes only metadata. Agent access and content retrieval remain outside this interface.
+Lookup by approval ID returns the request, any decision and any recorded expiry. Lookup by dispatch correlation ID returns the denial or the intent and any recorded outcome in sequence order. The intent links back to the approval ID. Invalid IDs, missing records and unauthorized lookups return `{:error, :unavailable}`. This local API exposes only metadata. Agent access and content retrieval remain outside this interface.
 
 ## Handle the outcome
 

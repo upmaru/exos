@@ -30,10 +30,10 @@ defmodule ExOS.Capability.Approvals do
   end
 
   defp store_request(context, metadata, issued_at) do
-    now = System.os_time(:millisecond)
     expiry = metadata["expires_at"]
 
-    with true <- issued_at <= now and now < expiry,
+    with {:ok, now} <- reliable_time(),
+         true <- issued_at <= now and now < expiry,
          {:ok, entry} <- append(context, "approval_requested", metadata, now) do
       approval =
         Repo.insert!(%Approval{
@@ -60,7 +60,7 @@ defmodule ExOS.Capability.Approvals do
       hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
       resources = Map.take(input, descriptor.resource_fields)
 
-      Journal.Writer.run(fn ->
+      transaction(fn ->
         record_decision(approver, descriptor, resources, id, hash, decision)
       end)
     else
@@ -87,11 +87,9 @@ defmodule ExOS.Capability.Approvals do
   defp reviewable?(_, _, _), do: false
 
   defp record_decision(approver, descriptor, input, id, hash, decision) do
-    now = System.os_time(:millisecond)
-
     with %Approval{decision: nil, plan_sha256: ^hash} = approval <- Repo.get(Approval, id),
-         true <- current?(approval, now),
-         true <- Policy.can_decide?(approver, descriptor, input) do
+         true <- Policy.can_decide?(approver, descriptor, input),
+         {:active, now} <- check_expiry(approval, approver, descriptor) do
       metadata = %{
         "correlation_id" => id,
         "approval_id" => id,
@@ -115,6 +113,8 @@ defmodule ExOS.Capability.Approvals do
         {:ok, decision}
       end
     else
+      {:ok, :expired} = result -> result
+      {:error, _} = error -> error
       _ -> @required
     end
   end
@@ -125,7 +125,7 @@ defmodule ExOS.Capability.Approvals do
       {:ok, ^id} ->
         hash = preview(context, descriptor, input, id, nil) |> digest(descriptor, module)
         resources = Map.take(input, descriptor.resource_fields)
-        Journal.Writer.run(fn -> admit(context, descriptor, resources, id, hash) end)
+        transaction(fn -> admit(context, descriptor, resources, id, hash) end)
 
       _ ->
         @required
@@ -135,31 +135,97 @@ defmodule ExOS.Capability.Approvals do
   def consume(_, _, _, _, _), do: @required
 
   defp admit(context, descriptor, resources, id, hash) do
-    with %Approval{decision: "approve", intent_sequence: nil} = approval <- Repo.get(Approval, id),
+    with %Approval{intent_sequence: nil} = approval <- Repo.get(Approval, id),
          true <- bind_expiry(hash, approval.expires_at) == approval.plan_sha256,
          true <- Policy.requester_granted?(context, descriptor, resources),
-         true <- valid_permit?(approval, context, descriptor, resources) do
-      claim(approval, context, descriptor)
+         {:active, now} <- check_expiry(approval, context, descriptor),
+         true <-
+           approval.decision == "approve" and
+             approver_current?(approval, context, descriptor, resources) do
+      claim(approval, context, descriptor, now)
     else
+      {:ok, :expired} = result -> result
+      {:error, _} = error -> error
       _ -> @required
     end
   end
 
   @doc false
   def valid_permit?(approval, context, descriptor, input) do
+    case reliable_time() do
+      {:ok, now} ->
+        now >= approval.issued_at and now < approval.expires_at and
+          approver_current?(approval, context, descriptor, input)
+
+      _ ->
+        false
+    end
+  end
+
+  defp approver_current?(approval, context, descriptor, input) do
     approver = %{
       gateway: approval.approver_gateway,
       principal: approval.approver_principal,
       target: context.target
     }
 
-    current?(approval, System.os_time(:millisecond)) and
-      approver.principal != context.principal and
+    approver.principal != context.principal and
       Policy.approver_granted?(approver, descriptor, input)
   end
 
+  # A rejection normally rolls back the writer transaction. Expiry must commit
+  # its evidence before returning the same non-disclosing error to the caller.
+  defp transaction(fun) do
+    case Journal.Writer.run(fun) do
+      {:ok, :expired} -> @required
+      result -> result
+    end
+  end
+
+  defp reliable_time do
+    with {:ok, latest} <- Journal.latest_recorded_at() do
+      now = System.os_time(:millisecond)
+      if is_nil(latest) or latest <= now, do: {:ok, now}, else: @required
+    end
+  end
+
+  defp check_expiry(
+         %Approval{expiry_sequence: nil, decision: decision} = approval,
+         actor,
+         descriptor
+       )
+       when decision != "deny" do
+    with {:ok, latest} <- Journal.latest_recorded_at() do
+      now = System.os_time(:millisecond)
+      high_water = latest || 0
+
+      cond do
+        max(high_water, now) >= approval.expires_at -> expire(approval, actor, descriptor, now)
+        now < high_water or now < approval.issued_at -> @required
+        true -> {:active, now}
+      end
+    end
+  end
+
+  defp check_expiry(_, _, _), do: @required
+
+  defp expire(approval, actor, descriptor, now) do
+    metadata = %{
+      "approval_id" => approval.id,
+      "correlation_id" => approval.id,
+      "operation_id" => descriptor.operation_id,
+      "expires_at" => approval.expires_at,
+      "request_sequence" => approval.request_sequence
+    }
+
+    with {:ok, entry} <- append(actor, "approval_expired", metadata, now) do
+      approval |> Ecto.Changeset.change(expiry_sequence: entry.sequence) |> Repo.update!()
+      {:ok, :expired}
+    end
+  end
+
   # The journal writer rolls back both the intent and projection on any error.
-  defp claim(approval, context, descriptor) do
+  defp claim(approval, context, descriptor, now) do
     metadata =
       Map.merge(Audit.intent_metadata(context, descriptor), %{
         "approval_id" => approval.id,
@@ -167,11 +233,11 @@ defmodule ExOS.Capability.Approvals do
         "decision_sequence" => approval.decision_sequence
       })
 
-    now = System.os_time(:millisecond)
-
     available =
       from a in Approval,
-        where: a.id == ^approval.id and is_nil(a.intent_sequence) and a.expires_at > ^now
+        where:
+          a.id == ^approval.id and is_nil(a.intent_sequence) and is_nil(a.expiry_sequence) and
+            a.expires_at > ^now
 
     with {:ok, entry} <- append(context, "capability_intent", metadata, now),
          {1, _} <- Repo.update_all(available, set: [intent_sequence: entry.sequence]) do
@@ -181,8 +247,6 @@ defmodule ExOS.Capability.Approvals do
       error -> error
     end
   end
-
-  defp current?(approval, now), do: approval.issued_at <= now and now < approval.expires_at
 
   defp preview(context, descriptor, input, id, expiry) do
     %{

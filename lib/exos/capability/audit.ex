@@ -13,7 +13,7 @@ defmodule ExOS.Capability.Audit do
   alias ExOS.Journal.Entry
   alias ExOS.{Repo, UUIDv7}
 
-  @kinds ~w(capability_denied capability_intent capability_outcome approval_requested approval_decided)
+  @kinds ~w(capability_denied capability_intent capability_outcome approval_requested approval_decided approval_expired)
 
   @doc false
   def reject(caller, operation_id, id, code)
@@ -105,7 +105,7 @@ defmodule ExOS.Capability.Audit do
           e.target == ^target and e.kind in @kinds and
             fragment("json_extract(?, '$.correlation_id')", e.metadata) == ^id,
         order_by: e.sequence,
-        limit: 2
+        limit: 3
 
     case Repo.all(query) do
       [] -> {:error, :unavailable}

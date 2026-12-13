@@ -11,6 +11,7 @@ defmodule ExOS.Capability.Approval do
     field :decision, :string
     field :request_sequence, :integer
     field :decision_sequence, :integer
+    field :expiry_sequence, :integer
     field :intent_sequence, :integer
   end
 end

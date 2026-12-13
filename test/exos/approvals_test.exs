@@ -47,7 +47,12 @@ defmodule ExOS.ApprovalsTest do
           {document in docs, List.delete(docs, document)}
         end)
 
-      {:ok, %{"removed" => removed}}
+      case document do
+        "exception" -> raise "sensitive detail"
+        "malformed" -> {:ok, %{"removed" => "unknown"}}
+        "timeout" -> Process.sleep(:infinity)
+        _ -> {:ok, %{"removed" => removed}}
+      end
     end
   end
 
@@ -229,6 +234,66 @@ defmodule ExOS.ApprovalsTest do
     Process.sleep(max(0, pending.expires_at - System.os_time(:millisecond)) + 10)
     assert {:error, :approval_required} = Approvals.decide(@owner, pending, :approve)
     assert {:error, %{code: :approval_required}} = execute(id)
+    assert is_integer(Repo.get!(Approval, id).expiry_sequence)
+    assert is_integer(Repo.get!(Approval, pending.approval_id).expiry_sequence)
+    untouched()
+  end
+
+  test "a clock behind the journal blocks new plans, decisions and consumption" do
+    id = approved()
+    pending = preview()
+    assert {:ok, _} = Journal.append(%{kind: "clock_sample"}, now: now() + 60_000)
+
+    assert {:error, %{code: :approval_required}} =
+             Dispatcher.dry_run(@caller, @operation, "1", @input)
+
+    assert {:error, :approval_required} = Approvals.decide(@owner, pending, :approve)
+    assert {:error, %{code: :approval_required}} = execute(id)
+    assert is_nil(Repo.get!(Approval, id).intent_sequence)
+    assert is_nil(Repo.get!(Approval, pending.approval_id).decision)
+    untouched()
+  end
+
+  test "observed expiry stays terminal when wall time is back inside the validity window" do
+    id = approved()
+    pending = preview()
+    assert {:ok, _} = Journal.append(%{kind: "clock_sample"}, now: pending.expires_at)
+    assert now() < Repo.get!(Approval, id).expires_at
+
+    for _ <- 1..2 do
+      assert {:error, %{code: :approval_required}} = execute(id)
+      assert {:error, :approval_required} = Approvals.decide(@owner, pending, :approve)
+    end
+
+    operator = %{@owner | scopes: ["journal.read"]}
+
+    assert {:ok, [_, _, %{kind: "approval_expired", sequence: sequence}]} =
+             Audit.lookup(operator, id)
+
+    assert Repo.get!(Approval, id).expiry_sequence == sequence
+    assert {:ok, [_, %{kind: "approval_expired"}]} = Audit.lookup(operator, pending.approval_id)
+    assert Repo.aggregate(from(e in Entry, where: e.kind == "approval_expired"), :count) == 2
+    untouched()
+  end
+
+  test "exceptions, malformed results and timeout leave a recorded indeterminate outcome" do
+    for document <- ~w(exception malformed timeout) do
+      input = %{@input | "document" => document}
+      assert_indeterminate(input)
+      assert_received {:called, _, ^input}
+      refute_received {:called, _, _}
+    end
+  end
+
+  test "a full worker pool cannot cause an admitted destructive attempt to replay" do
+    for _ <- 1..8 do
+      {:ok, worker} =
+        Task.Supervisor.start_child(ExOS.DispatchWorkers, fn -> Process.sleep(15_000) end)
+
+      on_exit(fn -> Task.Supervisor.terminate_child(ExOS.DispatchWorkers, worker) end)
+    end
+
+    assert_indeterminate(@input)
     untouched()
   end
 
@@ -309,16 +374,27 @@ defmodule ExOS.ApprovalsTest do
         do: %{resources: %{"profile" => profile}, permissions: permissions}
   end
 
-  defp preview do
+  defp assert_indeterminate(input) do
+    id = approved(input)
+    assert {:error, %{code: :indeterminate, correlation_id: correlation}} = execute(id, input)
+    operator = %{@owner | scopes: ["journal.read"]}
+    assert {:ok, [intent, outcome]} = Audit.lookup(operator, correlation)
+    assert Repo.get!(Approval, id).intent_sequence == intent.sequence
+    assert outcome.metadata["code"] == "indeterminate"
+    assert outcome.metadata["approval_id"] == id
+    assert {:error, %{code: :approval_required}} = execute(id, input)
+  end
+
+  defp preview(input \\ @input) do
     assert {:ok, %{correlation_id: id, result: plan}} =
-             Dispatcher.dry_run(@caller, @operation, "1", @input)
+             Dispatcher.dry_run(@caller, @operation, "1", input)
 
     assert id == plan.approval_id
     plan
   end
 
-  defp approved do
-    plan = preview()
+  defp approved(input \\ @input) do
+    plan = preview(input)
     assert {:ok, :approve} = Approvals.decide(@owner, plan, :approve)
     plan.approval_id
   end
