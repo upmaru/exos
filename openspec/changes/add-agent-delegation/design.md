@@ -34,7 +34,7 @@ The recommended preparation is a git worktree per delegated task, mounted alone.
 
 ### 3. The runner
 
-- `exos-agent-runner` ships in every agent image. It opens a WebSocket to `ws://127.0.0.1:7300/agent` on the instance's agent socket and keeps it open, so the agent gateway can deliver commands without the container listening.
+- `exos-agent-runner` starts through the common base’s gated hook after the provisioning checks in `add-agent-gateway` decision 7. It selects the verified executable from #24’s read-only view. It opens a WebSocket to `ws://127.0.0.1:7300/agent` on the instance's agent socket and keeps it open, so the agent gateway can deliver commands without the container listening.
 - It drives the program in its own structured mode:
   - **pi:** `pi --mode rpc`, JSON lines on stdin and stdout, with `prompt`, `steer`, `follow_up`, `abort` and `get_state`, and events through `agent_settled`. pi's `models.json` points at `http://127.0.0.1:7300/llm/<provider>` with a placeholder key.
   - **Codex (API-key or local mode):** `codex app-server`.
@@ -67,9 +67,9 @@ The Agent Client Protocol (ACP) is a JSON-RPC protocol for driving coding agents
   - it does not pass MCP servers through to pi;
   - it does not select a model;
   - pi's RPC mode is official and has steer, follow-up, abort and state built in.
-- **Codex later: evaluate `codex-acp`.** It is Apache-2.0 and maintained by the ACP project, and it drives the official `codex app-server`, which `CODEX_PATH` points at the image's own binary. It supports API keys, resume, model choice and steering through the non-standard `_session/steering` extension. When the Codex adapter is built (task 3.1), it is qualified against both `codex-acp` and a native app-server adapter, and the simpler one that passes the fixture transcripts ships.
+- **Codex later: evaluate `codex-acp`.** It is Apache-2.0 and maintained by the ACP project, and it drives the official `codex app-server`, which `CODEX_PATH` points at the approved view’s binary. It supports API keys, resume, model choice and steering through the non-standard `_session/steering` extension. When the Codex adapter is built (task 3.1), it is qualified against both `codex-acp` and a native app-server adapter, and the simpler one that passes the fixture transcripts ships.
 - **Claude Code later: stays on stream-json.** The ACP adapter (`claude-agent-acp`) is built on the Claude Agent SDK, so it conflicts with this decision's "never the Agent SDK" and with `add-agent-gateway` decision 7's official, unmodified programs. It could only ever serve API-key mode, its README does not say how it signs in, and its steering supports only ACP v1. This is revisited only if Anthropic ships an ACP mode in Claude Code itself.
-- **Read on 2026-12-12.** These are the ACP site's v1 and v2 protocol pages (overview, prompt lifecycle, session setup, transports) and its agents list, and the READMEs of `codex-acp`, `claude-agent-acp` and `pi-acp`. ACP v2 is not frozen, and steering is not yet standard. Adapters are pinned to the image's program version, like the native ones.
+- **Read on 2026-12-12.** These are the ACP site's v1 and v2 protocol pages (overview, prompt lifecycle, session setup, transports) and its agents list, and the READMEs of `codex-acp`, `claude-agent-acp` and `pi-acp`. ACP v2 is not frozen, and steering is not yet standard. Adapters are pinned to the resolved catalogue program version, like the native ones.
 
 ### 4. Tasks
 
@@ -94,14 +94,14 @@ Prompts, steering messages and events are task content. Core keeps them sealed, 
 
 The first release qualifies direct orchestration on a plain container and optional delegation to pi. The direct path requires governed create, exec and file access and share mounts.
 
-- **In:** `add-agent-gateway` tasks 1.1, 1.2, 2.1 to 2.4, 3.1 to 3.3, the pi image from 4.1 and pi provisioning from 4.2; all of `add-batch-execution`; this change except the Codex and Claude Code adapters in task 3.1.
-- **After:** sign-in slots (`add-agent-gateway` 1.3, 1.4 and 3.4), the Codex and Claude Code images and adapters (Codex evaluated over ACP, decision 3a), subscription-mode tasks and `add-agent-gateway` acceptance 4.3.
+- **In:** `add-agent-gateway` tasks 1.1, 1.2, 2.1 to 2.4, 3.1 to 3.3, the pi view from 4.1 and pi provisioning from 4.2; all of `add-batch-execution`; this change except the Codex and Claude Code adapters in task 3.1.
+- **After:** sign-in slots (`add-agent-gateway` 1.3, 1.4 and 3.4), the Codex and Claude Code views and adapters (Codex evaluated over ACP, decision 3a), subscription-mode tasks and `add-agent-gateway` acceptance 4.3.
 - pi covers both kinds of provider: owner-run servers such as a Mac Studio or DGX Spark serving Qwen4 35B-A3B, and cloud APIs with a key. Everything deferred is additive, so nothing in the first release changes when it lands.
 
 ## Risks
 
 - **Writes reach the Mac.** A writable mount lets the agent change files the owner may later run on the Mac (a `Makefile`, a `package.json` script). Mitigation: writable mounts need approval, the worktree layout keeps `.git` out of reach, and the outside agent reviews the diff before merging or running anything.
-- **Program protocol changes.** pi, Codex and Claude Code may change their structured modes, and ACP v2 is not frozen. Mitigation: one adapter per program in the runner behind the ACP-shaped contract (decision 3a), pinned to the image's program version, with fixture transcripts.
+- **Program protocol changes.** pi, Codex and Claude Code may change their structured modes, and ACP v2 is not frozen. Mitigation: one adapter per program in the runner behind the ACP-shaped contract (decision 3a), pinned to the resolved program version, with fixture transcripts.
 - **A stuck permission request.** ACP agents wait for an answer indefinitely. Mitigation: the runner answers every request itself, refuses what it cannot classify and cancels after 60 seconds (decision 3a).
 - **Long tasks and model servers.** A delegated task can hold a slot on a small model server for a long time. Mitigation: the relay's per-server `max_concurrency` and queue.
 

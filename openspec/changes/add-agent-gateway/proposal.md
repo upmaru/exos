@@ -15,7 +15,7 @@ The coding programs also need model access. API keys must never enter an instanc
 - **Runner channel.** The runner opens `/agent` as a WebSocket on the enabled instance channel for readiness, task delivery and events.
 - **A model relay on the same socket.** `/llm/<provider-id>/...` forwards only allowed inference requests in each provider’s own API and adds the real key after admission. Macus seals provider keys to the agent gateway's public key, so core never sees them. Core admits each model request against the agent's model grant and budget and records usage, never prompts or replies. Model servers the owner runs, on the Mac or elsewhere on their network (a Mac Studio, a DGX Spark), are reached through Macus over a guest-to-host vsock port, with a per-server concurrency limit.
 - **Subscription sign-in slots.** Codex on a ChatGPT plan and Claude Code on a Claude plan sign in with the official program's own login, done by the owner in the instance terminal. The credential lives on a slot: a storage volume that outlives containers and is lent to one agent container at a time, so the owner signs in once per slot rather than once per container. ExOS and Macus never read, store, copy or forward the credential, the sign-in link or its code, and subscription traffic never passes the relay. This follows the providers' published terms (see design decision 6).
-- **Agent provisioning.** `agents.provision` creates or reuses an instance from a Nix-built agent image (`exos-agent/pi`, `exos-agent/codex`, `exos-agent/claude-code`) with the official, unmodified program, enables agent access and attaches a model grant, as one approved plan. A pi plan can include a worktree mount and an initial task. ExOS attaches the mount before starting the task. External agents can independently operate plain containers through governed Incus operations while the instance gateway is disabled. Instance agents start with a narrow baseline: they cannot provision other agents, grant approvals or change policy.
+- **Agent provisioning.** `agents.provision` creates or adopts a stopped container, attaches [ExOS #24](https://github.com/upmaru/exos/pull/24)’s pinned read-only Nix view with the agent and any requested tools, boots with the runner held, installs any approved skills, enables agent access and attaches a model grant, as one approved plan. A pi plan can include a worktree mount and an initial task. ExOS attaches the mount before starting the task. External agents can independently operate plain containers through governed Incus operations while the instance gateway is disabled. Instance agents start with a narrow baseline: they cannot provision other agents, grant approvals or change policy.
 - **Optional instance skills.** [ExOS #23](https://github.com/upmaru/exos/pull/23) extends this plan with an approved selection of skills installed before agent access. Base pi delegation works without a skill provider. Subscription slots carry sign-in state across holders and exclude instance skills.
 
 ## Capabilities
@@ -24,7 +24,7 @@ The coding programs also need model access. API keys must never enter an instanc
 
 - `agent-gateway`: the local agent gateway, its per-instance channels, identity, signing limits and MCP surface.
 - `model-relay`: model providers, sealed keys, model grants, budgets, usage, local Mac models and subscription sign-in slots.
-- `agent-provisioning`: agent images, the `agents.*` operations, the instance-agent baseline policy and revocation.
+- `agent-provisioning`: agent views, the `agents.*` operations, the instance-agent baseline policy and revocation.
 
 ### Modified Capabilities
 
@@ -32,8 +32,8 @@ None in main specs. upmaru/exos#10 narrows its gateway-only requirement to ExOS 
 
 ## Impact
 
-- **Prerequisites:** upmaru/exos#10 (gateway-only core, as narrowed), upmaru/exos#11 (provider projects, provider protocol, router), upmaru/exos#12 (gateway assertions and seed), upmaru/exos#5 (governed Incus providers and policy) and upmaru/exos#9 (execution journal).
+- **Prerequisites:** upmaru/exos#10 (gateway-only core, as narrowed), upmaru/exos#11 (provider projects, provider protocol, router), upmaru/exos#12 (gateway assertions and seed), upmaru/exos#5 (governed Incus providers and policy) and upmaru/exos#9 (execution journal). Agent provisioning requires the catalogue, base and attachment primitives from upmaru/exos#24.
 - **Macus:** `add-model-providers` registers providers, seals keys and bridges Mac-hosted models; `add-agent-provisioning` surfaces `agents.*` to external agents and shows sign-in requests to the owner.
 - **Opsmaru:** provisions keys and grants the same way. Its hosts get local model calls without a round trip to central.
-- **Nix:** `services.exos.agentGateway`, the agent images, and a NixOS VM test with an enabled container.
+- **Nix:** `services.exos.agentGateway`, the common agent base and runner hook, and a NixOS VM test with an enabled container.
 - **Security:** provider keys now rest on the appliance, encrypted and readable only by the agent gateway's user.

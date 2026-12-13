@@ -2,7 +2,7 @@
 
 Start after upmaru/exos#10, #11, #12, #5 and #9 supply gateway-only core, provider projects and the router, gateway assertions, governed Incus operations and the journal. Portable checks are unit tests and NixOS VM tests. Hardware acceptance runs on isolated Macus appliance state and is recorded separately.
 
-First release (`add-agent-delegation`, design decision 7): 1.1, 1.2, 2.1 to 2.4, 3.1 to 3.3, and 4.1 and 4.2 for pi only. Sign-in slots (1.3, 1.4, 3.4), the Codex and Claude Code images and acceptance 4.3 follow.
+First release (`add-agent-delegation`, design decision 7): 1.1, 1.2, 2.1 to 2.4, 3.1 to 3.3, and 4.1 and 4.2 for pi only. Sign-in slots (1.3, 1.4, 3.4), the Codex and Claude Code views and acceptance 4.3 follow.
 
 ## 1. Qualification
 
@@ -27,6 +27,6 @@ First release (`add-agent-delegation`, design decision 7): 1.1, 1.2, 2.1 to 2.4,
 
 ## 4. Provisioning
 
-- [ ] 4.1 Build the three agent images with Nix from official releases, with Claude Code installed at provisioning by Anthropic's installer. Verification: image inspection finds no secret, no Claude Code and the configured URLs.
-- [ ] 4.2 Add `agents.provision`, `agents.access.enable`/`disable` and `agents.revoke` as governed operations with the baseline policy. Verification: tests for every baseline refusal, `incompatible_model`, a failed step, and `requested_by`. For pi, verify one grant-checked plan, create/adopt identity binding, mount before initial task dispatch, no start on mount failure, and recovery without duplicate task delivery. Test base pi without a skills provider and reject unsupported selections before dispatch. With an exos#23 fixture, verify the ordered preview and plan digest, install before access and no task on install failure.
+- [ ] 4.1 Qualify #24’s common base, gated hook and agent-only views. Verify the pinned program, digest, user, skill root, configured URLs and absence of secrets. For Claude Code test upstream byte equality, loader support, product conditions and built-in sign-in without an installer.
+- [ ] 4.2 Add `agents.provision`, `agents.access.enable`/`disable` and `agents.revoke` as governed operations with the baseline policy. Verification: tests for every baseline refusal, `incompatible_model`, a failed step, and `requested_by`. For pi, verify #24’s implicit and explicit toolchain grants, rejection of a changed resolution or running adoption, stopped attach before boot, runner held through all prerequisites, one grant-checked plan, create/adopt identity binding, mount before initial task dispatch, no start on mount failure, and recovery without duplicate task delivery. Test base pi without a skills provider and reject unsupported selections before dispatch. With an exos#23 fixture, verify the ordered preview and plan digest, install before access and no task on install failure.
 - [ ] 4.3 On isolated Macus appliance state, provision pi on a relayed model and Codex on a ChatGPT subscription, sign in slot 1 from the Terminal, run a task in each through MCP, revoke Codex, provision a second Codex agent and confirm it starts signed in without inheriting the first holder’s skills. Verification: hardware acceptance record with journal entries, usage and no sign-in content.

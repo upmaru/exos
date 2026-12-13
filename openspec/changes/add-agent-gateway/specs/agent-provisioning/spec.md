@@ -6,24 +6,38 @@ Lets the owner, or an agent with the owner's approval, start a coding agent insi
 
 ## ADDED Requirements
 
-### Requirement: Agent images
+### Requirement: Pinned agent view
 
-ExOS SHALL build `exos-agent/pi`, `exos-agent/codex` and `exos-agent/claude-code` images with Nix. Programs SHALL be official releases and SHALL NOT be patched. The `exos-agent/claude-code` image SHALL NOT contain Claude Code; provisioning SHALL install it in the instance with Anthropic's official installer. Provisioning SHALL write only non-secret configuration: the MCP URL `http://127.0.0.1:7300/mcp`, the model base URL, the model name and a placeholder credential.
+ExOS SHALL use the qualified common base or a compatible adopted container with a gated runner hook and no conflicting store. [ExOS #24](https://github.com/upmaru/exos/pull/24) SHALL supply the official, unmodified program and requested tools through one read-only Nix view. ExOS SHALL verify the approved executable and view before launch, including sign-in and status commands. Provisioning SHALL write only non-secret configuration: the MCP URL `http://127.0.0.1:7300/mcp`, the model base URL, the model name and a placeholder credential.
 
 #### Scenario: No secret in the image
 
-- **WHEN** an agent image or a provisioned agent's root filesystem is inspected
+- **WHEN** the common base or a provisioned agent's root filesystem is inspected
 - **THEN** it contains no provider key, gateway key or subscription token.
 
-#### Scenario: Claude Code installed in the instance
+#### Scenario: Claude Code from the approved view
 
 - **WHEN** a Claude Code agent is provisioned
 - **THEN** the shipped image contains no Claude Code
-- **AND** the instance runs the build Anthropic's official installer placed there, unmodified.
+- **AND** the view supplies the unchanged, digest-verified Anthropic executable with all authentication methods intact. No in-guest installer runs.
 
 ### Requirement: Provision as one plan
 
-`agents.provision` SHALL take `program` (`pi`, `codex` or `claude-code`), `instance` (new with project and name, or an existing container), `model` (relay with provider and model, or subscription with `chatgpt` or `claude` and an optional slot), `budget` and an optional `task`. For pi on a relayed model it SHALL also accept an optional `mount` with the standalone mount's `source`, `path` and `readonly` fields. It SHALL run as one plan: create or adopt the instance, borrow and isolate a slot for subscription mode, install any approved skills, enable agent access, attach the model grant, and emit `agents.sign_in_required` if the slot is signed out. It SHALL refuse a program and model pair whose API kinds do not match with `incompatible_model`. The plan SHALL record `requested_by`.
+`agents.provision` SHALL take `program` (`pi`, `codex` or `claude-code`), `instance` (new with project and name, or an existing container), `model` (relay with provider and model, or subscription with `chatgpt` or `claude` and an optional slot), `budget` and an optional `task`. For pi on a relayed model it SHALL also accept an optional `mount` with the standalone mount's `source`, `path` and `readonly` fields. It SHALL accept an optional `toolchain` (catalogue tools or profile) and bind the full #24 resolution including `toolchain.agent` and base fingerprint or adoption UUID to every plan, approval and journal entry. Omission SHALL select the fixed agent-only view. Explicit inputs require `toolchains.attach`. Builds beyond seeded assembly require `toolchains.build`. ExOS SHALL recheck grants and resolution before effects, refusing drift with `resolution_changed`. It SHALL refuse a program and model pair whose API kinds do not match with `incompatible_model`. The plan SHALL record `requested_by`.
+
+#### Scenario: Agent metadata changes
+
+- **WHEN** the catalogue changes the pinned version or skill root after approval
+- **THEN** dispatch refuses with `resolution_changed` before creating or modifying an instance.
+
+### Requirement: Ordered provisioning
+
+ExOS SHALL execute one ordered plan. Create or adopt a stopped container, attach the resolved view, start the container with the runner held, attach any subscription slot and isolate its skill root, install the approved skills, enable access and attach the model grant, check sign-in, attach any approved worktree, then start the runner and wait for readiness before dispatching the initial task. A signed-out slot SHALL raise `agents.sign_in_required` and block task dispatch until authenticated. ExOS SHALL reject a running adoption with `instance_running` without stopping it and refuse mounts masking the view, runner hook, slot or skill root. Failure before task dispatch SHALL stop later steps, preserve completed receipts, identify the failed step and report any initial task as `not_run`. No dispatched step SHALL be replayed.
+
+#### Scenario: Combined plan
+
+- **WHEN** a pi plan includes a profile, skills, a worktree and an initial task
+- **THEN** the view is attached before boot, skills are installed before access, and the approved mount receipt and runner readiness precede task dispatch.
 
 #### Scenario: One approval for pi and its workspace
 

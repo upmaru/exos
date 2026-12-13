@@ -8,7 +8,7 @@ Lets the agent that provisioned an instance agent hand it work, steer it, and co
 
 ### Requirement: Runner
 
-Every agent image SHALL include `exos-agent-runner`, which SHALL connect out to `ws://127.0.0.1:7300/agent` on the instance’s agent socket, SHALL NOT listen for connections, and SHALL drive the program in its structured mode: pi in RPC mode, Codex through `codex app-server`, and Claude Code through its stream-json mode. The runner SHALL NOT use Anthropic's Agent SDK. For an agent in subscription mode, the runner SHALL start the program only for a task the owner approved.
+The qualified base SHALL provide a gated `exos-agent-runner` hook. Only after provisioning prerequisites and view verification SHALL the runner start and select the pinned executable from `/nix/var/exos/toolchain/bin`. It SHALL connect out to `ws://127.0.0.1:7300/agent` on the instance’s agent socket, SHALL NOT listen for connections, and SHALL drive the program in its structured mode: pi in RPC mode, Codex through `codex app-server`, and Claude Code through its stream-json mode. The runner SHALL NOT use Anthropic's Agent SDK. For an agent in subscription mode, the runner SHALL start the program only for a task the owner approved.
 
 #### Scenario: No listener
 
