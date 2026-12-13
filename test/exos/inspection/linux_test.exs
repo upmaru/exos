@@ -66,6 +66,7 @@ defmodule ExOS.Inspection.LinuxTest do
     tmp_dir: dir
   } do
     path = Path.join(dir, "diskstats")
+    on_exit(fn -> File.rm(path) end)
     rows = elem(@last.disk, 1)
     complete = :binary.copy(" ", 256 * 1024 - byte_size(rows)) <> rows
     File.write!(path, complete)
@@ -87,7 +88,9 @@ defmodule ExOS.Inspection.LinuxTest do
 
   @tag :tmp_dir
   test "a missing proc file fails independently of readable files", %{tmp_dir: dir} do
-    File.write!(Path.join(dir, "uptime"), "12345.07 76543.21\n")
+    path = Path.join(dir, "uptime")
+    on_exit(fn -> File.rm(path) end)
+    File.write!(path, "12345.07 76543.21\n")
     memory = Proc.read(:memory, dir)
     assert memory == :unavailable
     sample = Linux.sample(@first, %{@last | memory: memory, uptime: Proc.read(:uptime, dir)})
