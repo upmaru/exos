@@ -4,8 +4,8 @@ Build with or before the governed operations of `add-governed-incus-providers`, 
 
 ## 1. Storage
 
-- [ ] 1.1 Add the Phoenix default stack's Ecto repository on `ecto_sqlite3` with migrations, started under ExOS's supervisor. Measure append throughput with full synchronous commits, crash recovery after power loss and database growth on a Raspberry Pi SD card and on the Macus appliance.
-- [ ] 1.2 Create the append-only journal and the execution, step, approval and receipt projections, updated in one transaction per entry. Verify replay rebuilds identical projections and that no code path updates or deletes entries outside retention.
+- [ ] 1.1 Qualify the existing supervised Ecto repository on `ecto_sqlite3` and its migrations. Measure append throughput with full synchronous commits, crash recovery after power loss and database growth on a Raspberry Pi SD card and on the Macus appliance.
+- [ ] 1.2 Extend the append-only journal and the execution, step, approval and receipt projections, updated in one transaction per entry. Journal the dispatch binding for new and existing receipts without rewriting prior entries. Verify replay from genesis or a verified retention snapshot rebuilds identical projections and that no code path updates or deletes entries outside retention.
 
 ## 2. Entries and content
 
@@ -14,7 +14,7 @@ Build with or before the governed operations of `add-governed-incus-providers`, 
 
 ## 3. Tamper evidence
 
-- [ ] 3.1 Add the hash chain and signed checkpoints. Verify that a rewritten entry, a reordering and a truncation are detected against a stored checkpoint, and that content pruning and entry pruning keep the chain verifiable.
+- [ ] 3.1 Extend the existing hash chain with externally retained signed checkpoints. Independently alter target, principal, gateway, execution and step links. Verify rollback below a saved checkpoint, divergent history, missing proof and reordered entries are reported. Demonstrate the unwitnessed suffix limitation. Verify continuity after content removal and a verified prefix cut.
 
 ## 4. Ungoverned changes
 
@@ -24,7 +24,7 @@ Build with or before the governed operations of `add-governed-incus-providers`, 
 
 - [ ] 5.1 Add `GET /journal`, `GET /journal/{sequence}/content` and `GET /journal/checkpoint` with the visibility rules and `journal.content.read`. Verify an agent cannot read another agent's content and that content never reaches feed events, logs or telemetry.
 - [ ] 5.2 Add retention with content budget, content age and metadata age. Verify content is pruned first, indeterminate executions are kept and each pruning is journaled.
-- [ ] 5.3 Verify that an unwritable journal refuses new submissions without admitting work, and that a nearly full disk prunes content and then refuses.
+- [ ] 5.3 Verify that an unwritable journal refuses new submissions without admitting work, and that a nearly full disk prunes eligible content and then refuses. Implement reserved sealed spooling and producer backpressure. Restart during the outage and again after import before cleanup. Verify complete ordered output, no plaintext, no duplicate imports or execution, and explicit gaps for missing or conflicting records.
 
 ## 6. Macus integration
 

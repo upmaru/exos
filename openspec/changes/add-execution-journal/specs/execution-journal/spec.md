@@ -8,12 +8,12 @@ Defines the append-only SQLite journal in which ExOS records every action on its
 
 ### Requirement: Append-only SQLite journal
 
-ExOS SHALL keep an append-only journal in a SQLite database in its protected state directory, accessed through an Ecto repository on the `ecto_sqlite3` adapter with schema managed by Ecto migrations. Each entry SHALL have a sequence, time, kind, target, principal and gateway where known, execution and step where applicable, metadata, an optional content reference and a chain hash. ExOS SHALL NOT update or delete an entry except to prune content or expired entries under retention. Execution, step, approval and receipt records SHALL be projections updated in the same transaction as the entry they derive from, and the target activity feed sequence SHALL be the journal sequence.
+ExOS SHALL keep an append-only journal in a SQLite database in its protected state directory, accessed through an Ecto repository on the `ecto_sqlite3` adapter with schema managed by Ecto migrations. Each entry SHALL have a sequence, time, kind, target, principal and gateway where known, execution and step where applicable, metadata, an optional content reference and a chain hash. ExOS SHALL NOT update or delete an entry except to prune content or expired entries under retention. Each receipt SHALL bind its dispatch ID and request digest through hashed journal metadata. Execution, step, approval and receipt records SHALL be projections updated in the same transaction as the entry they derive from, and the target activity feed sequence SHALL be the journal sequence.
 
 #### Scenario: Projections rebuilt from the journal
 
-- **WHEN** the execution projections are dropped and ExOS replays the journal
-- **THEN** every execution, step, approval and receipt is restored with the same states
+- **WHEN** the execution projections are dropped and ExOS replays the retained journal from genesis or its verified retention snapshot
+- **THEN** every retained execution, step, approval and receipt is restored with the same state and expired dispatches still cannot be submitted again
 
 #### Scenario: Receipt committed before submission
 
@@ -60,17 +60,29 @@ ExOS SHALL encrypt each entry's content to a reader public key that the gateway 
 
 ### Requirement: Tamper evidence
 
-Each entry's chain hash SHALL cover its sequence, time, kind, metadata, content digest and the previous entry's chain hash. ExOS SHALL issue checkpoints of the latest sequence and chain hash, signed with the host's identity key, periodically and on request. A gateway SHALL verify that the journal extends its last checkpoint and SHALL report a failure to the owner. Pruning SHALL keep the chain verifiable.
+Each entry's chain hash SHALL cover its sequence, time, kind, target, principal, gateway, metadata, content digest and previous hash. Metadata SHALL include the execution and step IDs where applicable and the reference, length and reader key ID of any sealed content. ExOS SHALL verify derived ownership and links against the hashed record before trusting them.
+
+ExOS SHALL sign a checkpoint binding the host, latest sequence and chain hash with its identity key, periodically and on request. A gateway SHALL keep its verified checkpoint independently of ExOS and verify continuity through that checkpoint before replacing it. It SHALL report rollback, conflicting hashes or missing continuity evidence to the owner. The guarantee covers only history witnessed by a trusted reader. Pruning SHALL keep the chain verifiable.
+
+#### Scenario: Attribution or execution link altered
+
+- **WHEN** the target, principal, gateway, execution ID or step ID of a checkpointed entry changes
+- **THEN** verification fails for each independent substitution, and a conflicting projection cannot grant access
 
 #### Scenario: Rewritten entry
 
 - **WHEN** an entry before the gateway's last checkpoint is changed in the database
 - **THEN** the next verification fails and the owner is told the journal was altered
 
-#### Scenario: Truncated journal
+#### Scenario: Truncation inside witnessed history
 
-- **WHEN** entries after the gateway's last checkpoint are deleted and ExOS restarts
-- **THEN** the new checkpoint does not extend the stored one and the gateway reports it
+- **WHEN** a gateway has saved checkpoint 110 and the host rolls back to sequence 100
+- **THEN** the gateway reports rollback and retains checkpoint 110, even if the host later presents a replacement branch with a different hash at 110
+
+#### Scenario: Unwitnessed suffix
+
+- **WHEN** the last saved checkpoint is 100 and no trusted reader retained evidence of entries 101–110 before their removal
+- **THEN** a valid continuation from 100 can pass verification and the gateway makes no claim to detect that loss
 
 #### Scenario: Content pruned
 
@@ -117,7 +129,12 @@ ExOS SHALL serve journal metadata, sealed content and checkpoints on private rou
 
 ### Requirement: Retention
 
-Retention SHALL have a content budget, a content age limit and a metadata age limit, set in deployment configuration and narrowable by owner grants. Content SHALL be pruned oldest first before any metadata. Metadata SHALL NOT be pruned for unfinished or indeterminate executions or within the reconciliation window. Every pruning SHALL be journaled.
+Retention SHALL have a content budget, a content age limit and a metadata age limit, set in deployment configuration and narrowable by owner grants. Content SHALL be pruned oldest first before any metadata. Metadata SHALL NOT be pruned for unfinished or indeterminate executions or within the reconciliation window. Every pruning SHALL be journaled. Entry pruning SHALL remove only a contiguous eligible prefix after independent verification and durable acknowledgement of the cut hash and the projection snapshot digest. The host signature SHALL bind the snapshot digest to the host, cut sequence and cut hash. A local pruning record alone SHALL NOT establish continuity.
+
+#### Scenario: Replaced retention snapshot
+
+- **WHEN** a retained projection snapshot differs from the digest acknowledged by the gateway
+- **THEN** ExOS refuses to rebuild from it and reports the integrity failure
 
 #### Scenario: Content budget reached
 
@@ -131,7 +148,19 @@ Retention SHALL have a content budget, a content age limit and a metadata age li
 
 ### Requirement: Fail closed
 
-If ExOS cannot append to the journal, it SHALL refuse new submissions with a retryable error and start no work, and SHALL append the later entries of already admitted work once the journal recovers. When disk space is short, ExOS SHALL prune content under retention first and SHALL refuse new submissions if that is insufficient.
+If ExOS cannot append, it SHALL refuse new submissions with a retryable error and start no work. Before admission it SHALL reserve durable space for the operation's bounded output and require recovery of unacknowledged output across restart. The producer SHALL retain unacknowledged output until a sealed record is durable. If storage fails, ExOS SHALL pause collection at the producer before losing output. Retention SHALL NOT prune pending records.
+
+On restart or journal recovery ExOS SHALL import pending records in order, atomically committing each entry, projection and unique import key. It SHALL remove each sealed record only after commit and SHALL NOT re-execute the operation. Missing or conflicting records SHALL prevent successful completion and trigger an operator-visible gap. When disk space is short, ExOS SHALL prune eligible content first and refuse new submissions if that is insufficient.
+
+#### Scenario: Restart during a journal outage
+
+- **WHEN** an admitted command produces output while SQLite is unwritable and ExOS restarts before the database recovers
+- **THEN** the complete output and final status are imported once in order after recovery, with no plaintext spool files or repeat execution
+
+#### Scenario: Restart between import and cleanup
+
+- **WHEN** ExOS crashes after committing a chunk but before removing its sealed record
+- **THEN** the same import key and digest cause cleanup without another journal entry or projection update
 
 #### Scenario: Database unavailable
 
