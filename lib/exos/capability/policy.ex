@@ -4,7 +4,7 @@ defmodule ExOS.Capability.Policy do
   for a single grant. Never combine permissions or fields from different grants.
   """
 
-  alias ExOS.{Capability, Dispatcher, Journal}
+  alias ExOS.{Capability, Dispatcher}
 
   @doc "Returns the complete resource bindings authorized for this caller and operation."
   def bindings(%{scopes: scopes} = caller, descriptor) do
@@ -56,8 +56,9 @@ defmodule ExOS.Capability.Policy do
       Regex.match?(~r/\A[A-Za-z0-9_][A-Za-z0-9._:-]*\z/, value)
   end
 
-  defp identity(%{gateway: gateway, principal: principal, target: target} = caller)
-       when is_binary(principal) and byte_size(principal) in 1..256 do
+  @doc false
+  def identity(%{gateway: gateway, principal: principal, target: target} = caller)
+      when is_binary(principal) and byte_size(principal) in 1..256 do
     if identifier?(gateway) and identifier?(target) and
          Regex.match?(~r/\A[A-Za-z0-9._:@\/+-]+\z/, principal) do
       {:ok, Map.take(caller, [:gateway, :principal, :target])}
@@ -66,25 +67,19 @@ defmodule ExOS.Capability.Policy do
     end
   end
 
-  defp identity(_), do: :error
+  def identity(_), do: :error
 
-  @doc "Journal a refusal without copying request arguments or grants into metadata."
-  def deny(caller, operation_id, correlation_id) do
-    identity =
-      case identity(caller) do
-        {:ok, fields} -> fields
-        :error -> %{}
-      end
-
-    metadata = %{
-      "operation_id" => if(Capability.operation_id?(operation_id), do: operation_id),
-      "correlation_id" => correlation_id,
-      "code" => "unavailable"
-    }
-
-    case Journal.append(Map.merge(identity, %{kind: "capability_denied", metadata: metadata})) do
-      {:ok, _} -> {:error, :unavailable}
-      {:error, :journal_unavailable} = error -> error
+  @doc "Operator access requires a separate target grant and authenticated scope."
+  def audit_reader?(%{scopes: scopes} = caller) do
+    with {:ok, identity} <- identity(caller),
+         true <- permits?(scopes, ["journal.read"]),
+         key = {identity.gateway, identity.principal, identity.target},
+         %{^key => permissions} <- Application.get_env(:exos, ExOS.Capability.Audit, %{}) do
+      permits?(permissions, ["journal.read"])
+    else
+      _ -> false
     end
   end
+
+  def audit_reader?(_), do: false
 end

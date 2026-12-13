@@ -1,8 +1,9 @@
 defmodule ExOS.DispatcherTest do
   use ExOS.DataCase, async: false
 
-  alias ExOS.Capability.Registry
-  alias ExOS.{Dispatcher, UUIDv7}
+  alias ExOS.Capability.{Audit, Registry}
+  alias ExOS.{Dispatcher, Journal, UUIDv7}
+  alias ExOS.Journal.{Entry, Writer}
 
   defmodule Fixture do
     @behaviour ExOS.Capability
@@ -276,6 +277,150 @@ defmodule ExOS.DispatcherTest do
 
     assert {:error, %{code: :limit_exceeded}} = dispatch(@input)
     refute_received {:called, _, _}
+  end
+
+  @operator %{gateway: "local", principal: "owner", target: "pi", scopes: ["journal.read"]}
+
+  describe "capability audit" do
+    setup do
+      previous = Application.fetch_env(:exos, Audit)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, old} -> Application.put_env(:exos, Audit, old)
+          :error -> Application.delete_env(:exos, Audit)
+        end
+      end)
+
+      Application.put_env(:exos, Audit, %{
+        {"local", "owner", "pi"} => ["journal.read"],
+        {"local", "owner", "vm"} => ["journal.read"]
+      })
+    end
+
+    test "operators retrieve only the correlated intent and outcome in journal order" do
+      assert {:ok, %{correlation_id: id}} = dispatch(%{"name" => "private"})
+      assert {:error, %{code: :not_found}} = dispatch(%{"name" => "missing"})
+      assert {:ok, [intent, outcome]} = Audit.lookup(@operator, id)
+
+      assert %{kind: "capability_intent", principal: "alice", gateway: "local", target: "pi"} =
+               intent
+
+      assert intent.metadata == %{
+               "correlation_id" => id,
+               "operation_id" => @operation,
+               "contract_version" => "1",
+               "decision" => "allow"
+             }
+
+      assert outcome.kind == "capability_outcome"
+      assert outcome.sequence > intent.sequence
+
+      assert outcome.metadata == %{
+               "correlation_id" => id,
+               "operation_id" => @operation,
+               "contract_version" => "1",
+               "intent_sequence" => intent.sequence,
+               "code" => "ok"
+             }
+
+      assert {:ok, 4} = Journal.verify_chain()
+    end
+
+    test "a failed intent write stops the read before the handler" do
+      reject_entry("capability_intent")
+      assert {:error, %{code: :journal_unavailable}} = dispatch(@input)
+      refute_received {:called, _, _}
+      assert Repo.aggregate(Entry, :count) == 0
+    end
+
+    test "a failed outcome write withholds the result and leaves the intent without replay" do
+      reject_entry("capability_outcome")
+      assert {:error, %{code: :journal_unavailable, correlation_id: id}} = dispatch(@input)
+      assert_received {:called, %{correlation_id: ^id}, "example"}
+      refute_received {:called, _, _}
+      assert {:ok, [%{kind: "capability_intent"}]} = Audit.lookup(@operator, id)
+    end
+
+    test "the grant is rechecked after the intent commit" do
+      writer = Process.whereis(Writer)
+      :ok = :sys.suspend(writer)
+
+      task =
+        try do
+          task = Task.async(fn -> dispatch(@input) end)
+          wait_for_intent(writer, task.pid, 200)
+          Application.delete_env(:exos, Dispatcher)
+          task
+        after
+          :sys.resume(writer)
+        end
+
+      assert {:error, %{code: :unavailable, correlation_id: id}} = Task.await(task)
+      refute_received {:called, _, _}
+      assert {:ok, [_, %{metadata: %{"code" => "revoked"}}]} = Audit.lookup(@operator, id)
+    end
+
+    test "sensitive inputs, invalid output and exception messages stay out of history" do
+      for name <- ~w(broken raise) do
+        assert {:error, %{code: :failed, correlation_id: id} = response} =
+                 dispatch(%{"name" => name})
+
+        assert {:ok, [_, %{metadata: %{"code" => "failed"}}] = entries} =
+                 Audit.lookup(@operator, id)
+
+        refute inspect({response, entries}) =~ ~r/secret|private reason/
+      end
+
+      assert {:error, %{code: :invalid_input, correlation_id: id}} =
+               dispatch(%{"secret" => "secret"})
+
+      assert {:ok, [%{metadata: %{"code" => "invalid_input"}}]} = Audit.lookup(@operator, id)
+
+      for entry <- Repo.all(Entry) do
+        refute entry.metadata =~ ~r/secret|private reason|broken|raise|ready/
+      end
+    end
+
+    test "denials require a current operator grant and scope for the exact target" do
+      assert {:error, %{code: :unavailable, correlation_id: id}} =
+               Dispatcher.dispatch(%{@caller | principal: "bob"}, @operation, "1", @input)
+
+      assert {:ok, [%{kind: "capability_denied", principal: "bob"}]} = Audit.lookup(@operator, id)
+
+      for caller <- [
+            %{@operator | target: "vm"},
+            %{@operator | principal: "alice"},
+            %{@operator | gateway: "other"},
+            %{@operator | scopes: []},
+            nil
+          ] do
+        assert {:error, :unavailable} = Audit.lookup(caller, id)
+      end
+
+      assert {:error, :unavailable} = Audit.lookup(@operator, "invalid")
+      assert {:error, :unavailable} = Audit.lookup(@operator, UUIDv7.generate())
+      Application.delete_env(:exos, Audit)
+      assert {:error, :unavailable} = Audit.lookup(@operator, id)
+    end
+  end
+
+  defp reject_entry(kind) do
+    Repo.query!("""
+    CREATE TRIGGER reject_event BEFORE INSERT ON journal_entries
+    WHEN NEW.kind = '#{kind}' BEGIN SELECT RAISE(ABORT, 'unavailable'); END
+    """)
+  end
+
+  defp wait_for_intent(_, _, 0), do: flunk("dispatch did not reach the journal writer")
+
+  defp wait_for_intent(writer, pid, attempts) do
+    {:messages, messages} = Process.info(writer, :messages)
+
+    unless Enum.any?(messages, &match?({:"$gen_call", {^pid, _}, _}, &1)) do
+      Process.sleep(5)
+      wait_for_intent(writer, pid, attempts - 1)
+    end
   end
 
   defp reject(descriptor) do
