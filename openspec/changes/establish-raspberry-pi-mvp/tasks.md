@@ -43,7 +43,7 @@ Groups identify prerequisites. Tasks within a group are ordered. Use portable fi
 ## 7. Restricted processes (requires 1.2, 3 and 6.1)
 
 - [x] 7.1 Implement approved executable identities, typed argv, constrained working directories and controlled environments. Test literal arguments, disallowed options, directory scope and denial of general-purpose launchers.
-- [ ] 7.2 Add separate bounded output streams, exit status and host-enforced time and resource limits. Test a failing fixture, excess output and descendant cleanup after timeout or resource exhaustion.
+- [x] 7.2 Add separate bounded output streams, exit status and host-enforced time and resource limits. Test a failing fixture, excess output and descendant cleanup after timeout or resource exhaustion.
 - [ ] 7.3 Add resource inspection and permitted termination of stable process instances. Test scoped lists, termination, stale handles and management-service protection. Document the operator allowlist format.
 
 ## 8. Nix software environments (requires 1.3, 3 and 7.1)

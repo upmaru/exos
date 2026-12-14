@@ -14,7 +14,7 @@ See the [Linux bootstrap guide](docs/linux-bootstrap.md) for build, launch and r
 - [Capability dispatch](docs/capability-dispatch.md) covers registration, scoped reads, single-use approvals, admission limits and recovery after interruption.
 - [Linux host inspection](docs/system-inspection.md) covers the opt-in `system.sample` read, ExOS service health, BEAM metrics and versioned grants.
 - [Workspace files](docs/workspace.md) covers Linux root provisioning, bounded downloads, verified uploads, content search and approved file changes.
-- [Restricted processes](docs/processes.md) covers pinned Linux executables, typed operands and workspace-scoped approvals.
+- [Restricted processes](docs/processes.md) covers pinned Linux executables, workspace-scoped approvals, bounded streams and process limits.
 - [Roadmap](docs/roadmap.md) gives the order of delivery and the evidence for each milestone.
 - [Raspberry Pi MVP proposal](openspec/changes/establish-raspberry-pi-mvp/proposal.md) links the proposed contracts to the implementation checklist.
 - [macOS and Linux environments proposal](openspec/changes/support-macos-and-linux-environments/proposal.md) defines target selection, native Mac application launch and Linux workload execution.

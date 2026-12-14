@@ -8,6 +8,24 @@ defmodule ExOS.Process.Program do
   alias ExOS.Capability.Schema
   alias ExOS.Workspace.Resolver
 
+  @reasons %{
+    0 => "exited",
+    1 => "signalled",
+    2 => "timeout",
+    3 => "cpu_limit",
+    4 => "file_size_limit"
+  }
+  @stream %{"type" => "string", "maxLength" => 4096}
+  @result %{
+    "stdout_base64" => @stream,
+    "stderr_base64" => @stream,
+    "stdout_truncated" => %{"type" => "boolean"},
+    "stderr_truncated" => %{"type" => "boolean"},
+    "exit_status" => %{"type" => "integer"},
+    "signal" => %{"type" => "integer"},
+    "reason" => %{"type" => "string", "maxLength" => 16}
+  }
+
   @fields %{
     "workspace" => %{"type" => "string", "maxLength" => 128},
     "sha256" => %{"type" => "string", "maxLength" => 64},
@@ -42,15 +60,17 @@ defmodule ExOS.Process.Program do
 
     %{
       operation_id: id,
-      contract_version: "1",
+      contract_version: "2",
       description: "Run the approved #{name} program in a workspace directory.",
       usage:
         "Supply the granted workspace and lowercase SHA-256, a relative directory (. for root), " <>
           "and the named operands. Argument order is #{order}. " <>
           "Use nonnegative integers. Text cannot start with - or contain NUL. " <>
-          "Requires single-use approval. Returns successful stdout as Base64 (at most 3072 bytes).",
+          "Requires single-use approval. Limits are 2 s elapsed, 1 s CPU (2 s hard), 128 MiB address space, " <>
+          "64 file descriptors and 1 MiB per file. Returns up to 3072 bytes per stream as Base64. " <>
+          "Check reason and exit_status (0 for success, -1 for signal termination).",
       input_schema: schema(fields),
-      result_schema: schema(%{"stdout_base64" => %{"type" => "string", "maxLength" => 4096}}),
+      result_schema: schema(@result),
       resource_fields: ["workspace", "sha256"],
       permissions: [id],
       effects: :destructive,
@@ -91,7 +111,7 @@ defmodule ExOS.Process.Program do
          {:ok, argv} <- arguments(program.argv, input),
          payload = IO.iodata_to_binary([digest, path, 0, argv]),
          {:ok, bytes} <- Resolver.run_program(input["workspace"], input["directory"], payload) do
-      {:ok, %{"stdout_base64" => Base.encode64(bytes)}}
+      decode(bytes)
     else
       {:error, code} when code in [:not_found, :failed] -> {:error, code}
       _ -> {:error, :unavailable}
@@ -99,6 +119,24 @@ defmodule ExOS.Process.Program do
   end
 
   def execute(_, _, _), do: {:error, :unavailable}
+
+  # The helper frames the two binary prefixes separately from the wait status.
+  defp decode(<<reason, code, flags, size::16, out::binary-size(size), err::binary>>)
+       when is_map_key(@reasons, reason) and flags in 0..3 and size <= 3072 and
+              byte_size(err) <= 3072 do
+    {:ok,
+     %{
+       "reason" => Map.fetch!(@reasons, reason),
+       "exit_status" => if(reason == 0, do: code, else: -1),
+       "signal" => if(reason == 0, do: 0, else: code),
+       "stdout_truncated" => flags in [1, 3],
+       "stderr_truncated" => flags in [2, 3],
+       "stdout_base64" => Base.encode64(out),
+       "stderr_base64" => Base.encode64(err)
+     }}
+  end
+
+  defp decode(_), do: {:error, :failed}
 
   defp arguments(template, input) do
     Enum.reduce_while(template, {:ok, []}, fn item, {:ok, acc} ->
