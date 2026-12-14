@@ -9,7 +9,6 @@ defmodule ExOS.Catalog do
   alias ExOS.Capability.{Budget, Policy, Registry}
   alias ExOS.Catalog.Document
   alias ExOS.Dispatcher
-  alias Tama.Dex
 
   @max_results 10
   @max_bytes 65_536
@@ -47,7 +46,7 @@ defmodule ExOS.Catalog do
   @impl true
   def init(:ok) do
     # The linked index and the corresponding snapshot share one lifetime.
-    with {:ok, index} <- Dex.Index.start_link(path: :memory) do
+    with {:ok, index} <- TamaDEX.Index.start_link(path: :memory) do
       {:ok, %{index: index, revision: nil, descriptors: []}}
     end
   end
@@ -68,12 +67,12 @@ defmodule ExOS.Catalog do
   defp refresh(state, :unchanged), do: {:ok, state}
 
   defp refresh(state, {revision, []}) do
-    :ok = Dex.unload(state.index, "exos")
+    :ok = TamaDEX.unload(state.index, "exos")
     {:ok, %{state | revision: revision, descriptors: []}}
   end
 
   defp refresh(state, {revision, descriptors}) do
-    case Dex.load(state.index, Document.build(descriptors), cassette: "exos", timeout: 3_000) do
+    case TamaDEX.load(state.index, Document.build(descriptors), cassette: "exos", timeout: 3_000) do
       {:ok, _} -> {:ok, %{state | revision: revision, descriptors: descriptors}}
       {:error, _} -> :error
     end
@@ -118,7 +117,7 @@ defmodule ExOS.Catalog do
 
   defp matches(index, query, scopes, limit) do
     if Capability.operation_id?(query) do
-      case Dex.describe(index, "exos", Document.index_id(query), scopes: scopes) do
+      case TamaDEX.describe(index, "exos", Document.index_id(query), scopes: scopes) do
         {:ok, hit} -> {:ok, [hit], false}
         {:error, :not_found} -> {:ok, [], false}
         {:error, _} -> {:error, :catalog_unavailable}
@@ -129,7 +128,7 @@ defmodule ExOS.Catalog do
   end
 
   defp ranked(index, query, scopes, limit) do
-    case Dex.search(index, query, scopes: scopes, limit: limit + 1, include_schemas: false) do
+    case TamaDEX.search(index, query, scopes: scopes, limit: limit + 1, include_schemas: false) do
       {:ok, page} ->
         {:ok, Enum.take(page.results, limit), page.truncated or length(page.results) > limit}
 

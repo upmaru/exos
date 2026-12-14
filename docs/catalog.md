@@ -34,7 +34,7 @@ Each item in `results` contains the full [public contract](capability-dispatch.m
 
 ## Index choice
 
-Use **Tama Dex 0.2.0 with an in-memory SQLite FTS5 index** for live registrations. On the first request after a registry change, ExOS projects validated descriptors into a `tama-operations/2` document. Dex validates and atomically replaces the document. The current single document must fit Dex's 1,024-operation and 4 MiB limits. An empty registry clears the index. Restarting the index rebuilds it on demand.
+Use **Tama Dex 0.3.0 with an in-memory SQLite FTS5 index** for live registrations. On the first request after a registry change, ExOS projects validated descriptors into a `tama-operations/2` document. Dex validates and atomically replaces the document. The current single document must fit Dex's 1,024-operation and 4 MiB limits. An empty registry clears the index. Restarting the index rebuilds it on demand.
 
 A private Dex scope per operation lets ExOS apply live grants before ranking, even when two operations share the same permissions. Only ExOS derives these scope tokens. Hyphenated IDs use a dotless internal key to satisfy the Dex grammar. The original ID remains searchable and is always returned to the gateway. Executable modules, grants and caller-specific results stay out of the index.
 
@@ -42,7 +42,7 @@ Run `mix run --no-start bench/catalog.exs` to repeat the [comparison](../bench/c
 
 | Dex storage | Load | Median lookup | p95 lookup |
 | --- | ---: | ---: | ---: |
-| In memory | 14.474 ms | 672 µs | 744 µs |
-| SQLite file | 14.503 ms | 660 µs | 742 µs |
+| In memory | 16.060 ms | 707 µs | 791 µs |
+| SQLite file | 16.477 ms | 718 µs | 806 µs |
 
 Both returned the same ordered IDs. The small measured difference leaves lifecycle as the deciding factor. Live registrations start empty on each boot, so an in-memory index avoids retaining withdrawn documents across restarts. Revisit file-backed storage for persistent provider cassettes and measure on the physical Pi during qualification.
