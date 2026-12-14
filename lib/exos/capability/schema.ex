@@ -1,6 +1,6 @@
 defmodule ExOS.Capability.Schema do
   @moduledoc """
-  Closed JSON Schema objects. Only results may include bounded arrays of strings.
+  Closed JSON Schema objects. Only results may include bounded arrays of strings or integers.
   Reject unsupported keywords at registration so none can be silently ignored.
   """
 
@@ -29,18 +29,17 @@ defmodule ExOS.Capability.Schema do
       supported?(schema, side)
   end
 
-  defp supported?(
-         %{
-           "type" => "array",
-           "maxItems" => max,
-           "items" => %{"type" => "string", "maxLength" => length} = item
-         } = schema,
-         :result
-       ) do
-    map_size(schema) == 3 and map_size(item) == 2 and max in 1..32 and length in 1..255
+  defp supported?(%{"type" => "array", "maxItems" => max, "items" => item} = schema, :result) do
+    map_size(schema) == 3 and max in 1..32 and array_item?(item)
   end
 
   defp supported?(schema, _), do: scalar?(schema)
+
+  defp array_item?(%{"type" => "string", "maxLength" => max} = item),
+    do: max in 1..255 and scalar?(item)
+
+  defp array_item?(%{"type" => "integer"} = item), do: scalar?(item)
+  defp array_item?(_), do: false
 
   defp scalar?(%{"type" => "string", "maxLength" => max} = schema),
     do: map_size(schema) == 2 and max in 1..4096

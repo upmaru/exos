@@ -6,8 +6,8 @@ defmodule ExOS.WorkspaceTest do
   alias ExOS.Workspace.Resolver
 
   @moduletag :tmp_dir
-  @reads ~w(workspace.list workspace.metadata workspace.read)
-  @writes ~w(workspace.write workspace.mkdir workspace.chmod)
+  @reads ~w(workspace.list workspace.metadata workspace.read workspace.search)
+  @writes ~w(workspace.write workspace.mkdir workspace.chmod workspace.copy workspace.move workspace.delete)
   @caller %{gateway: "local", principal: "worker", target: "pi", scopes: @reads ++ @writes}
   @reader %{@caller | scopes: @reads}
   @owner %{@caller | principal: "owner", scopes: ["approvals.decide"]}
@@ -71,6 +71,31 @@ defmodule ExOS.WorkspaceTest do
     end
   end
 
+  test "search requires a separate grant and returns only bounded integer arrays" do
+    assert {:ok, %{results: [search]}} = Catalog.search(@reader, %{"query" => "workspace.search"})
+    schema = search.result_schema
+    assert Schema.valid?(schema, :result)
+    refute Schema.valid?(schema)
+    refute Schema.valid?(put_in(schema, ["properties", "offsets", "items", "min"], 0), :result)
+    refute Schema.valid?(put_in(schema, ["properties", "offsets", "maxItems"], 33), :result)
+    valid = %{"path" => "notes", "offsets" => [0, 42], "truncated" => false}
+    assert Schema.accepts?(schema, valid)
+
+    for invalid <- [[nil], ["1"], [true], [1.5], List.duplicate(0, 33)] do
+      refute Schema.accepts?(schema, %{valid | "offsets" => invalid})
+    end
+
+    reader = %{@reader | scopes: ["workspace.read"]}
+
+    assert {:error, %{code: :unavailable}} =
+             Dispatcher.dispatch(
+               reader,
+               "workspace.search",
+               "1",
+               input("notes", %{"query" => "x"})
+             )
+  end
+
   test "read-only scopes and host grants independently deny all mutations", %{root: root} do
     file = Path.join(root, "notes")
     File.write!(file, "original")
@@ -82,7 +107,10 @@ defmodule ExOS.WorkspaceTest do
       for {id, args} <- [
             {"workspace.write", input("notes", %{"content_base64" => "QQ=="})},
             {"workspace.chmod", input("notes", %{"mode" => "0400"})},
-            {"workspace.mkdir", input("other")}
+            {"workspace.mkdir", input("other")},
+            {"workspace.copy", input("notes", %{"destination" => "other"})},
+            {"workspace.move", input("notes", %{"destination" => "other"})},
+            {"workspace.delete", input("notes")}
           ] do
         assert {:error, %{code: :unavailable}} = Dispatcher.dry_run(caller, id, "1", args)
         assert {:error, %{code: :unavailable}} = Dispatcher.dispatch(caller, id, "1", args)
@@ -121,6 +149,151 @@ defmodule ExOS.WorkspaceTest do
 
     defp write(path, bytes),
       do: change("write", path, %{"content_base64" => Base.encode64(bytes)})
+
+    defp search(path, query) do
+      Dispatcher.dispatch(@reader, "workspace.search", "1", input(path, %{"query" => query}))
+    end
+
+    test "copy, move, search and approved deletion preserve the original", ctx do
+      bytes = <<0, 255>> <> "hello λ hello"
+      encoded = Base.encode64(bytes)
+      assert {:ok, _} = change("mkdir", "src")
+      assert {:ok, _} = write("src/original", bytes)
+
+      assert {:ok, %{result: %{"path" => "src/original", "destination" => "copy"}}} =
+               change("copy", "src/original", %{"destination" => "copy"})
+
+      copy = Path.join(ctx.root, "copy")
+      assert File.read!(copy) == bytes
+      inode = File.stat!(copy).inode
+
+      assert {:ok, %{result: %{"path" => "copy", "destination" => "src/moved"}}} =
+               change("move", "copy", %{"destination" => "src/moved"})
+
+      refute File.exists?(copy)
+      assert File.stat!(Path.join(ctx.root, "src/moved")).inode == inode
+
+      assert {:ok,
+              %{result: %{"path" => "src/moved", "offsets" => [2, 11], "truncated" => false}}} =
+               search("src/moved", "hello")
+
+      id = "workspace.delete"
+      args = input("src/moved")
+      assert {:error, %{code: :approval_required}} = Dispatcher.dispatch(@caller, id, "1", args)
+      assert {:ok, %{result: plan}} = Dispatcher.dry_run(@caller, id, "1", args)
+      assert plan.input == args
+      assert plan.operation_id == id
+      assert plan.effects == "destructive"
+      assert {:ok, %{result: %{"content_base64" => ^encoded}}} = read("read", "src/moved")
+      assert {:ok, :approve} = Approvals.decide(@owner, plan, :approve)
+
+      assert {:error, %{code: :approval_required}} =
+               Dispatcher.dispatch(@caller, id, "1", input("src/original"), plan.approval_id)
+
+      assert {:ok, %{result: %{"deleted" => true, "path" => "src/moved"}}} =
+               Dispatcher.dispatch(@caller, id, "1", args, plan.approval_id)
+
+      assert {:error, %{code: :not_found}} = read("read", "src/moved")
+      assert {:ok, %{result: %{"content_base64" => ^encoded}}} = read("read", "src/original")
+      assert {:ok, _} = write("src/moved", "new occupant")
+
+      assert {:error, %{code: :approval_required}} =
+               Dispatcher.dispatch(@caller, id, "1", args, plan.approval_id)
+
+      assert File.read!(Path.join(ctx.root, "src/moved")) == "new occupant"
+    end
+
+    test "search bounds matches and bytes independently and never returns snippets", ctx do
+      file = Path.join(ctx.root, "notes")
+      File.write!(file, String.duplicate("aa", 32))
+      assert {:ok, %{result: %{"offsets" => exact, "truncated" => false}}} = search("notes", "aa")
+      assert exact == Enum.to_list(0..62//2)
+      File.write!(file, "aa", [:append])
+      assert {:ok, %{result: %{"offsets" => ^exact, "truncated" => true}}} = search("notes", "aa")
+
+      File.write!(file, String.duplicate("a", 3071) <> ".")
+      assert {:ok, %{result: %{"offsets" => [3071], "truncated" => false}}} = search("notes", ".")
+      File.write!(file, "private", [:append])
+      assert {:ok, %{result: result}} = search("notes", ".private")
+      assert result == %{"offsets" => [], "truncated" => true, "path" => "notes"}
+      assert {:error, %{code: :unavailable}} = search("notes", "")
+      assert {:error, %{code: :unavailable}} = search("notes", String.duplicate("λ", 128))
+      assert {:error, %{code: :invalid_input}} = search("notes", String.duplicate("a", 256))
+      assert {:error, %{code: :unavailable}} = search(".", "private")
+
+      assert {:error, %{code: :unavailable}} =
+               change("copy", "notes", %{"destination" => "partial"})
+
+      refute File.exists?(Path.join(ctx.root, "partial"))
+    end
+
+    test "both move endpoints are bound to the approval and cannot replace files", ctx do
+      for name <- ["a", "b"], do: File.write!(Path.join(ctx.root, name), name)
+      id = "workspace.move"
+      args = input("a", %{"destination" => "new"})
+      approval = approve(id, args)
+
+      for changed <- [
+            %{args | "path" => "b"},
+            %{args | "destination" => "different"},
+            %{args | "workspace" => "other"}
+          ] do
+        assert {:error, %{code: :approval_required}} =
+                 Dispatcher.dispatch(@caller, id, "1", changed, approval)
+      end
+
+      for action <- ["copy", "move"], dest <- ["a", "b", "./new", "new" <> <<0>> <> "bad"] do
+        assert {:error, %{code: :unavailable}} = change(action, "a", %{"destination" => dest})
+      end
+
+      for name <- ["a", "b"], do: assert(File.read!(Path.join(ctx.root, name)) == name)
+      refute File.exists?(Path.join(ctx.root, "different"))
+      assert {:ok, _} = Dispatcher.dispatch(@caller, id, "1", args, approval)
+      assert File.read!(Path.join(ctx.root, "new")) == "a"
+    end
+
+    test "source and destination redirection after preview leave outside files untouched", ctx do
+      sentinel = Path.join(ctx.tmp_dir, "token")
+      File.write!(sentinel, "protected")
+      File.write!(Path.join(ctx.root, "token"), "inside")
+      dir = Path.join(ctx.root, "dir")
+      File.mkdir!(dir)
+      File.write!(Path.join(dir, "token"), "before")
+      source = input("dir/token", %{"destination" => "moved"})
+      destination = input("token", %{"destination" => "dir/new"})
+      id = "workspace.move"
+      from = approve(id, source)
+      to = approve(id, destination)
+      File.rename!(dir, dir <> "-saved")
+      File.ln_s!(ctx.tmp_dir, dir)
+      File.ln_s!(sentinel, Path.join(ctx.root, "link"))
+      assert {:error, %{code: :unavailable}} = Dispatcher.dispatch(@caller, id, "1", source, from)
+
+      assert {:error, %{code: :unavailable}} =
+               Dispatcher.dispatch(@caller, id, "1", destination, to)
+
+      for path <- ["../token", sentinel, "dir/token", "link", "dir-saved"] do
+        assert {:error, %{code: :unavailable}} = search(path, "protected")
+        assert {:error, %{code: :unavailable}} = change("delete", path)
+
+        for action <- ["copy", "move"] do
+          assert {:error, %{code: :unavailable}} =
+                   change(action, path, %{"destination" => "moved"})
+
+          assert {:error, %{code: :unavailable}} =
+                   change(action, "token", %{"destination" => path})
+        end
+      end
+
+      assert {:error, %{code: :unavailable}} =
+               change("copy", "token", %{"destination" => "dir/new"})
+
+      assert File.read!(sentinel) == "protected"
+      assert File.read!(Path.join(ctx.root, "token")) == "inside"
+      assert File.read!(Path.join(ctx.root, "dir-saved/token")) == "before"
+      refute File.exists?(Path.join(ctx.tmp_dir, "new"))
+      refute File.exists?(Path.join(ctx.root, "moved"))
+    end
 
     test "approved operations round trip binary data and owner-only modes", %{root: root} do
       assert {:ok, %{result: %{"created" => true}}} = change("mkdir", "src")

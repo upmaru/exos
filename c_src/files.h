@@ -66,23 +66,31 @@ static int list_entries(const struct object *obj) {
     return reply(data, used);
 }
 
-static int read_file(const struct object *obj) {
+static int read_bytes(const struct object *obj, char *data, size_t *used) {
     if (obj->kind != REGULAR)
         return DENIED;
     int fd = reopen_object(obj, O_RDONLY);
     if (fd < 0)
         return failure();
-    unsigned char data[FILE_LIMIT + 1];
-    size_t used = 0;
-    while (used < sizeof(data)) {
-        ssize_t n = read(fd, data + used, sizeof(data) - used);
+    *used = 0;
+    while (*used < FILE_LIMIT + 1) {
+        ssize_t n = read(fd, data + *used, FILE_LIMIT + 1 - *used);
         if (n < 0)
             return failure();
         if (!n)
-            return reply(data, used);
-        used += n;
+            break;
+        *used += n;
     }
-    return LIMIT;
+    return 0;
+}
+
+static int read_file(const struct object *obj) {
+    char data[FILE_LIMIT + 1];
+    size_t used;
+    int status = read_bytes(obj, data, &used);
+    if (status)
+        return status;
+    return used > FILE_LIMIT ? LIMIT : reply(data, used);
 }
 
 static int write_file(int root, const char *path, const struct object *obj,
@@ -141,7 +149,9 @@ static int change_mode(const struct object *obj, const char *bytes, size_t lengt
     return reply("ok", 2);
 }
 
-static int operate(int root, char op, char *path, const char *payload, size_t length) {
+#include "actions.h"
+
+static int operate(int root, char op, char *path, char *payload, size_t length) {
     struct object obj = {0};
     if (!*path || (!strcmp(path, ".") && op != 'L' && op != 'S'))
         return DENIED;
@@ -149,6 +159,14 @@ static int operate(int root, char op, char *path, const char *payload, size_t le
         return failure();
 
     switch (op) {
+    case 'P':
+    case 'M':
+        if (length < 2 || memchr(payload, 0, length) != payload + length - 1)
+            return DENIED;
+        return op == 'P' ? copy_file(root, &obj, payload)
+                         : change_entry(root, path, &obj, payload);
+    case 'X': return change_entry(root, path, &obj, NULL);
+    case 'F': return search_file(&obj, payload, length);
     case 'L': return list_entries(&obj);
     case 'R': return read_file(&obj);
     case 'W': return write_file(root, path, &obj, payload, length);
