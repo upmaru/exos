@@ -26,5 +26,5 @@ None in main specs. It extends `POST /executions` from upmaru/exos#10 without ch
 ## Impact
 
 - **Prerequisites:** upmaru/exos#10 (`POST /executions`), upmaru/exos#11 (provider plans and receipts), upmaru/exos#5 (`exos-incus`) upmaru/exos#9 (journal) and upmaru/exos#7 (governed command access).
-- **Gateways:** After kritama/tama-dex#7 ships, upgrade `:tama_dex` to `~> 0.3.0` and migrate the catalogue, index and gateway references from `Tama.Dex` to `TamaDEX`. Macus forwards a batch as one request (`add-batch-execute` in Macus). The local agent gateway forwards it the same way.
+- **Gateways:** [ExOS #33](https://github.com/upmaru/exos/pull/33) migrated the catalogue and index to TamaDEX 0.3.0. [Macus #94](https://github.com/upmaru/macus/pull/94) migrated its adapters and MCP wrappers. This proposal adds signed batch intake and provider execution. Both the instance gateway and Macus #87 must verify support before forwarding a batch as one request.
 - **No change** to single calls, policy semantics or the router.

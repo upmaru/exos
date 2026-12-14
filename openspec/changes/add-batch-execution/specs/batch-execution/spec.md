@@ -10,6 +10,13 @@ Lets a gateway submit several operations in one request, with the same validatio
 
 `POST /executions` SHALL accept `steps`, an array of 1 to 32 operation calls, and `on_error` of `stop` (default) or `continue`. A batch with more than 32 steps SHALL be refused with `batch_too_large`. The single-call form SHALL remain unchanged. Gateways SHALL send explicit `on_error` for a batch, including one step. Bind one stable `dispatch_id`, unique ordered `step_id` values, `operation_id`, `contract_version` and `input` to the signed inline request. Reuse with different bytes SHALL conflict.
 
+Gateways SHALL verify support for the signed batch contract before submission. A gateway SHALL NOT infer support from the TamaDEX input schema or decompose an unsupported batch into local or remote single calls.
+
+#### Scenario: Gateway or target lacks batch support
+
+- **WHEN** an otherwise valid batch addresses an ExOS route without a batch adapter or compatible target
+- **THEN** the gateway returns `not_batchable` with `dispatched: false` and sends no execution request.
+
 #### Scenario: Oversize batch
 
 - **WHEN** a gateway submits 33 steps
@@ -17,7 +24,7 @@ Lets a gateway submit several operations in one request, with the same validatio
 
 ### Requirement: Validate and authorize before running
 
-ExOS SHALL validate every step's input and confirmation field and evaluate policy for every step before dispatching any. Any refusal SHALL refuse the whole batch with `batch_refused`, naming the step index and code, and SHALL run nothing. Steps resolving to different verified routing sources, including `exos` and `exos_skills`, SHALL be refused with `mixed_sources` before provider dispatch. The batch SHALL address one target and one compatible provider binding. Refusals use one-based indices.
+ExOS SHALL validate every step's input and confirmation field and evaluate policy for every step before dispatching any. A step validation or authorization failure SHALL refuse the whole batch with `batch_refused`, naming the step index and code. ExOS SHALL refuse ineligible operations with `not_batchable`. No step SHALL run on refusal. Steps resolving to different verified routing sources, including `exos` and `exos_skills`, SHALL be refused with `mixed_sources` before provider dispatch. The batch SHALL address one target and one compatible provider binding. Refusals use one-based indices.
 
 #### Scenario: One step not permitted
 

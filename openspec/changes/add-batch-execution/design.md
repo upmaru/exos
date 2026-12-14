@@ -50,14 +50,14 @@ On `approval_required`, use the existing execution and the designated pending st
 
 Keep the private execution resource and receipt stages. The gateway maps `awaiting_approval` to `approval_required`, explicit pre-dispatch refusal to an error, accepted work without a final outcome to pending and terminal step receipts by stable ID to request order. Use the existing execution ID as the batch ID. The gateway resolves cassette and routing fields locally.
 
-Use one-based indices and four mutually exclusive batch responses. On the MCP boundary:
+Use the four mutually exclusive MCP responses defined by [TamaDEX 0.3.0](https://github.com/kritama/tama-dex/blob/v0.3.0/lib/tama_dex/mcp.ex). The examples use one-based indices.
 
-- `{"approval_required":{"execution_id":"ex_42","plan_id":"plan_42","plan_digest":"sha256:…","step_id":"s1"},"dispatched":false}` pauses the entire batch. No step ran. Review the complete bound preview before deciding.
+- `{"approval_required":{"execution_id":"ex_42","plan_id":"plan_42","plan_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","step_id":"s1"},"dispatched":false}` pauses the entire batch. No step ran. Review the complete bound preview before deciding.
 - `{"error":{"kind":"batch_refused","details":{"step":2,"kind":"not_permitted"},"message":"Step refused","dispatched":false}}` is a definitive admission refusal. Preserve `batch_too_large`, `mixed_sources` and `not_batchable` as distinct kinds. Never turn a transport failure into a refusal.
 - `{"pending":{"execution_id":"ex_42"},"dispatched":true}` identifies accepted work whose effects cannot yet be excluded. Recover by status, never by starting another batch.
-- `steps` and `dispatched` carry the ordered outcomes. Preserve `execution_id` when known. Each step identifies its cassette, operation ID and routing source. Use `ok` with a result, `failed` with a validated operation error, `unknown` with a bounded error, or `not_run` without a payload. Batch `dispatched` means at least one operation ran or may have run. Single-call error semantics stay unchanged.
+- `steps` and `dispatched` carry the ordered outcomes. Preserve `execution_id` when known. Each step carries its one-based `index`, `cassette`, `operation_id`, `source` and `status`. Use `ok` with `result`, `failed` with a validated `operation_error`, `unknown` with a bounded `error`, or `not_run` without a payload. Batch `dispatched` means at least one operation ran or may have run. Single-call error semantics stay unchanged.
 
-Only the component controlling dispatch can stop the sequence. In local fallback a lost or invalid outcome stops further calls even under `continue`. ExOS also stops at an uncertain provider step and records the untouched suffix. A remote observer preserves independently validated receipts and marks every missing, invalid or ambiguous entry `unknown`. Only explicit proof of non-dispatch permits `not_run`. A short five-step reply containing receipts 1–3 leaves **both** 4 and 5 unknown. A lost whole reply leaves every step unknown. Never replay or fall back after remote submission.
+Only the component controlling dispatch can stop the sequence. If a host explicitly enables validated local fallback, a lost or invalid outcome stops further calls even under `continue`. ExOS also stops at an uncertain provider step and records the untouched suffix. A remote observer preserves independently validated receipts and marks every missing, invalid or ambiguous entry `unknown`. Only explicit proof of non-dispatch permits `not_run`. A short five-step reply containing receipts 1–3 leaves **both** 4 and 5 unknown. A lost whole reply leaves every step unknown. Never replay or fall back after remote submission.
 
 ### 4. Ordered execution, explicit outcomes
 
@@ -89,7 +89,9 @@ A `batch` entry records the batch ID, principal, step count and digest. Each ste
 
 ## Migration
 
-Gateways that never send `steps` see no change.
+The catalogue uses TamaDEX 0.3.0 as of [ExOS #33](https://github.com/upmaru/exos/pull/33). [Macus #94](https://github.com/upmaru/macus/pull/94) exposes the MCP schema and preserves single calls. Its current executors decline otherwise valid batches. Keep the existing single-call intake, including its one-step envelope without explicit `on_error`.
+
+For ExOS routes, require a batch-capable gateway adapter and a target that supports the signed batch contract. If either is missing, refuse an otherwise valid batch with `not_batchable` and `dispatched: false` before submission. Never split it into single requests or switch to a local executor. A lost reply after submission is an uncertain outcome.
 
 ## Open Questions
 
