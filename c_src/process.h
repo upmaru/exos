@@ -43,49 +43,7 @@ static int verified_binary(int fd, const char *expected) {
     return valid;
 }
 
-// Child output never shares the Port's control channel. Only small,
-// successful foreground invocations are supported at this stage.
-static int launch(int binary, char **argv) {
-    int output[2];
-    int null = open("/dev/null", O_RDWR | O_CLOEXEC);
-    if (null < 0 || pipe2(output, O_CLOEXEC) ||
-        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
-        return UNAVAILABLE;
-
-    pid_t parent = getpid();
-    pid_t child = fork();
-    if (child < 0)
-        return UNAVAILABLE;
-    if (!child) {
-        char *env[] = {"LANG=C", "LC_ALL=C", NULL};
-        if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent ||
-            dup2(null, STDIN_FILENO) < 0 || dup2(output[1], STDOUT_FILENO) < 0 ||
-            dup2(null, STDERR_FILENO) < 0 ||
-            syscall(SYS_close_range, 3U, ~0U, CLOSE_RANGE_CLOEXEC))
-            _exit(126);
-        umask(0077);
-        syscall(SYS_execveat, binary, "", argv, env, AT_EMPTY_PATH);
-        _exit(126);
-    }
-
-    close(output[1]);
-    char data[FILE_LIMIT + 1];
-    size_t used = 0;
-    while (used < sizeof(data)) {
-        ssize_t n = read(output[0], data + used, sizeof(data) - used);
-        if (n < 0)
-            return UNCERTAIN;
-        if (!n)
-            break;
-        used += n;
-    }
-    close(output[0]);
-    int status;
-    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
-        WEXITSTATUS(status) || used > FILE_LIMIT)
-        return UNCERTAIN;
-    return reply(data, used);
-}
+#include "supervisor.h"
 
 // SHA-256 (32 bytes), absolute installation path, then up to eight
 // arguments. Each string ends with NUL. argv[0] is always the pinned path.
