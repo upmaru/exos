@@ -82,6 +82,8 @@ The one-shot Port uses [Linux openat2](https://man7.org/linux/man-pages/man2/ope
 beneath one open root. It rejects symlink traversal, mount crossings, multiply
 linked regular files and special objects. For existing objects the helper checks
 the descriptor with `fstat` and reopens that descriptor via `/proc/self/fd` for I/O.
+Mode changes use the pinned descriptor through procfs without requiring read
+access, so the owner can restore permissions on an unreadable file.
 New files use exclusive creation beneath the root. Directory creation uses the
 checked parent descriptor and a single leaf name. No operation runs a shell.
 

@@ -150,6 +150,23 @@ defmodule ExOS.WorkspaceTest do
       end
     end
 
+    test "an approved chmod restores an unreadable service-owned file", %{root: root} do
+      file = Path.join(root, "private")
+      File.write!(file, "restore")
+      File.chmod!(file, 0)
+
+      # Linux CI runs unprivileged. Root may have CAP_DAC_OVERRIDE locally.
+      if File.stat!(file).uid != 0 do
+        assert {:error, :eacces} = File.read(file)
+      end
+
+      assert {:ok, %{result: %{"mode" => "0600"}}} =
+               change("chmod", "private", %{"mode" => "0600"})
+
+      assert {:ok, %{result: %{"mode" => "0600"}}} = read("metadata", "private")
+      assert File.read!(file) == "restore"
+    end
+
     test "approval binds one write to its path and bytes, which stay out of the journal", ctx do
       id = "workspace.write"
       data = Base.encode64("sensitive bytes")

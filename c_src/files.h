@@ -6,11 +6,15 @@
 #define FILE_LIMIT 3072
 #define LIST_LIMIT 32
 
-// Reopen only a descriptor pinned by resolve(). Never repeat the caller's
-// path lookup for an existing object. The helper is single-threaded.
+// The single-threaded helper holds these descriptors until exit. Never
+// repeat the caller's path lookup for an existing object.
+static void descriptor_path(const struct object *obj, char *name, size_t size) {
+    snprintf(name, size, "/proc/self/fd/%d", obj->fd);
+}
+
 static int reopen_object(const struct object *obj, int flags) {
     char name[64];
-    snprintf(name, sizeof(name), "/proc/self/fd/%d", obj->fd);
+    descriptor_path(obj, name, sizeof(name));
     int fd = open(name, flags | O_CLOEXEC | O_NONBLOCK);
     struct stat info;
     if (fd < 0 || fstat(fd, &info) < 0)
@@ -123,8 +127,16 @@ static int change_mode(const struct object *obj, const char *bytes, size_t lengt
         mode = 0700;
     else
         return DENIED;
-    int fd = reopen_object(obj, O_RDONLY);
-    if (fd < 0 || fchmod(fd, mode))
+    // chmod follows the pinned O_PATH descriptor through procfs. An
+    // owner can restore permissions even when opening for read would fail.
+    char name[64];
+    descriptor_path(obj, name, sizeof(name));
+    struct stat info;
+    if (fstat(obj->fd, &info))
+        return failure();
+    if (obj->kind == REGULAR && info.st_nlink != 1)
+        return DENIED;
+    if (chmod(name, mode))
         return failure();
     return reply("ok", 2);
 }
