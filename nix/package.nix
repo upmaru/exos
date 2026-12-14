@@ -1,4 +1,4 @@
-{ lib, beamPackages, stdenv, fetchurl, autoPatchelfHook }:
+{ lib, beamPackages, stdenv, openssl, fetchurl, autoPatchelfHook }:
 
 let
   # Match the Teals Hex package's checksum-Elixir.Teals.Native.exs.
@@ -36,7 +36,7 @@ beamPackages.mixRelease rec {
     cp ${tealsNif} "$RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH/${archive}"
   '';
   nativeBuildInputs = [ stdenv.cc autoPatchelfHook ];
-  buildInputs = [ stdenv.cc.cc.lib ];
+  buildInputs = [ stdenv.cc.cc.lib openssl ];
   # Only the external NIF needs a library search path. ERTS is already
   # linked against the libraries selected by nixpkgs.
   dontAutoPatchelf = true;

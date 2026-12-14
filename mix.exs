@@ -96,6 +96,7 @@ defmodule Mix.Tasks.Compile.Workspace do
       "c_src/workspace.c",
       "c_src/workspace.h",
       "c_src/files.h",
+      "c_src/process.h",
       "c_src/actions.h",
       "c_src/transfer.h",
       "mix.exs"
@@ -104,7 +105,7 @@ defmodule Mix.Tasks.Compile.Workspace do
     output = "priv/workspace"
 
     if :os.type() == {:unix, :linux} and Mix.Utils.stale?(inputs, [output]) do
-      args = ~w(-std=c11 -O2 -Wall -Wextra -Werror c_src/workspace.c -o) ++ [output]
+      args = ~w(-std=c11 -O2 -Wall -Wextra -Werror c_src/workspace.c -lcrypto -o) ++ [output]
 
       case System.cmd(System.get_env("CC", "cc"), args, stderr_to_stdout: true) do
         {_, 0} -> {:ok, []}
