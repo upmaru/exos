@@ -3,7 +3,6 @@
 
 defmodule CatalogComparison do
   alias ExOS.Catalog.Document
-  alias Tama.Dex
 
   @families [
     {"package.install", "Install a pinned package", "Use git as the package name.", "profile"},
@@ -37,8 +36,8 @@ defmodule CatalogComparison do
 
     try do
       # Warm profile validation and native code before comparing fresh indexes.
-      {:ok, warmup} = Dex.Index.start_link(path: :memory)
-      {:ok, _} = Dex.load(warmup, document, cassette: "exos")
+      {:ok, warmup} = TamaDEX.Index.start_link(path: :memory)
+      {:ok, _} = TamaDEX.load(warmup, document, cassette: "exos")
       GenServer.stop(warmup)
       memory = compare(:memory, document, visible)
       ^memory = compare(Path.join(dir, "dex.sqlite3"), document, visible)
@@ -79,19 +78,19 @@ defmodule CatalogComparison do
   end
 
   defp compare(path, document, visible) do
-    {:ok, index} = Dex.Index.start_link(path: path)
+    {:ok, index} = TamaDEX.Index.start_link(path: path)
 
     try do
-      {load, {:ok, _}} = :timer.tc(fn -> Dex.load(index, document, cassette: "exos") end)
+      {load, {:ok, _}} = :timer.tc(fn -> TamaDEX.load(index, document, cassette: "exos") end)
 
       search = fn
         "package.install" = query ->
-          {:ok, hit} = Dex.describe(index, "exos", query, scopes: visible)
+          {:ok, hit} = TamaDEX.describe(index, "exos", query, scopes: visible)
           [hit.operation_id]
 
         query ->
           {:ok, page} =
-            Dex.search(index, query, scopes: visible, limit: 6, include_schemas: false)
+            TamaDEX.search(index, query, scopes: visible, limit: 6, include_schemas: false)
 
           Enum.map(page.results, & &1.operation_id)
       end
