@@ -36,8 +36,17 @@ defmodule ExOS.Workspace.Resolver do
   end
 
   @doc false
+  def operate(workspace, path, op, destination)
+      when op in [?P, ?M] and is_binary(path) and is_binary(destination) do
+    with {:ok, root} <- root(workspace),
+         :ok <- validate(path),
+         :ok <- validate(destination) do
+      request(:os.type(), [op, root, 0, path, 0, destination, 0])
+    end
+  end
+
   def operate(workspace, path, op, payload)
-      when op in ~c"LRWDSC" and is_binary(path) and byte_size(payload) <= 3072 do
+      when op in ~c"LRWDSCFX" and is_binary(path) and byte_size(payload) <= 3072 do
     with {:ok, root} <- root(workspace),
          :ok <- validate_operation_path(op, path) do
       request(:os.type(), [op, root, 0, path, 0, payload])

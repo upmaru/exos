@@ -15,9 +15,11 @@ defmodule ExOS.Workspace do
     "maxItems" => 32,
     "items" => %{"type" => "string", "maxLength" => 255}
   }
+  @path %{"type" => "string", "maxLength" => 4095}
+  @endpoints %{"path" => @path, "destination" => @path}
   @common %{
     "workspace" => %{"type" => "string", "maxLength" => 128},
-    "path" => %{"type" => "string", "maxLength" => 4095}
+    "path" => @path
   }
 
   @operations [
@@ -29,6 +31,23 @@ defmodule ExOS.Workspace do
     {ExOS.Workspace.Metadata, :metadata, ?S, "Inspect a workspace file or directory.",
      "Use . for the root. Mode is four octal digits. Size is in bytes.", %{},
      %{"type" => %{"type" => "string", "maxLength" => 9}, "mode" => @mode, "bytes" => @integer}},
+    {ExOS.Workspace.Search, :search, ?F, "Find literal text in a workspace file.",
+     "Supply a nonempty query of up to 255 UTF-8 bytes. Search the first 3072 bytes. Returns up to 32 non-overlapping zero-based byte offsets and a truncation flag.",
+     %{"query" => %{"type" => "string", "maxLength" => 255}},
+     %{
+       "path" => @path,
+       "offsets" => %{"type" => "array", "maxItems" => 32, "items" => @integer},
+       "truncated" => @boolean
+     }},
+    {ExOS.Workspace.Copy, :copy, ?P, "Copy a regular file within a workspace.",
+     "Use path for the source (up to 3072 bytes) and destination for a new relative name. The parent must exist.",
+     %{"destination" => @path}, @endpoints},
+    {ExOS.Workspace.Move, :move, ?M, "Move a regular file within a workspace.",
+     "Use path for the source and destination for a new relative name. The parent must exist.",
+     %{"destination" => @path}, @endpoints},
+    {ExOS.Workspace.Delete, :delete, ?X, "Delete one regular file from a workspace.",
+     "Preview the exact path before approval. Directories and links are refused.", %{},
+     %{"path" => @path, "deleted" => @boolean}},
     {ExOS.Workspace.Write, :write, ?W, "Create or overwrite a regular workspace file.",
      "Supply at most 3072 bytes as standard padded Base64. Existing contents are replaced.",
      %{"content_base64" => @string}, %{"bytes" => @integer}},
@@ -60,7 +79,7 @@ defmodule ExOS.Workspace do
   @doc false
   def descriptor({action, description, usage, extra, result}) do
     id = "workspace.#{action}"
-    read? = action in [:list, :read, :metadata]
+    read? = action in [:list, :read, :metadata, :search]
     approval = if read?, do: "", else: " Requires single-use approval for the exact input."
 
     %{
@@ -93,7 +112,7 @@ defmodule ExOS.Workspace do
   def execute(op, %{"workspace" => id, "path" => path} = input) do
     with {:ok, data} <- payload(op, input),
          {:ok, reply} <- Resolver.operate(id, path, op, data) do
-      decode(op, reply, data)
+      decode(op, reply, input, data)
     else
       {:error, reason} when reason in [:denied, :invalid_path] -> {:error, :unavailable}
       error -> error
@@ -109,8 +128,24 @@ defmodule ExOS.Workspace do
     end
   end
 
+  defp payload(op, %{"destination" => destination}) when op in [?P, ?M], do: {:ok, destination}
+  defp payload(?F, %{"query" => query}) when byte_size(query) in 1..255, do: {:ok, query}
+  defp payload(?F, _), do: {:error, :unavailable}
   defp payload(?C, %{"mode" => mode}), do: {:ok, mode}
   defp payload(_, _), do: {:ok, ""}
+
+  defp decode(op, "ok", input, _) when op in [?P, ?M],
+    do: {:ok, Map.take(input, ["path", "destination"])}
+
+  defp decode(?X, "ok", input, _), do: {:ok, %{"path" => input["path"], "deleted" => true}}
+
+  defp decode(?F, <<flag, hits::binary>>, input, _)
+       when flag in [0, 1] and rem(byte_size(hits), 2) == 0 do
+    offsets = for <<offset::16 <- hits>>, do: offset
+    {:ok, %{"path" => input["path"], "offsets" => offsets, "truncated" => flag == 1}}
+  end
+
+  defp decode(op, reply, _, data), do: decode(op, reply, data)
 
   defp decode(?L, <<truncated, names::binary>>, _) do
     entries = :binary.split(names, <<0>>, [:global, :trim])

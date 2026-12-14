@@ -92,7 +92,14 @@ defmodule Mix.Tasks.Compile.Workspace do
 
   @impl true
   def run(_) do
-    inputs = ["c_src/workspace.c", "c_src/workspace.h", "c_src/files.h", "mix.exs"]
+    inputs = [
+      "c_src/workspace.c",
+      "c_src/workspace.h",
+      "c_src/files.h",
+      "c_src/actions.h",
+      "mix.exs"
+    ]
+
     output = "priv/workspace"
 
     if :os.type() == {:unix, :linux} and Mix.Utils.stale?(inputs, [output]) do

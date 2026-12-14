@@ -1,8 +1,8 @@
 # Workspace files
 
-Linux hosts can opt into six version 1 capabilities. ExOS starts with no registrations,
+Linux hosts can opt into ten version 1 capabilities. ExOS starts with no registrations,
 workspace roots or grants. A trusted host adapter registers the desired modules
-through `ExOS.Capability.Registry.register/1`. `ExOS.Workspace.modules/0` lists all six.
+through `ExOS.Capability.Registry.register/1`. `ExOS.Workspace.modules/0` lists all ten.
 Grant each operation separately using its ID as its permission and the workspace ID
 as its only resource. The caller's authenticated scopes must also include that ID.
 
@@ -36,7 +36,7 @@ ExOS.Dispatcher.dispatch(caller, "workspace.read", "1", input)
 ```
 
 The [dispatcher](capability-dispatch.md) checks the exact principal, target,
-operation, version and workspace. For writes, directory creation and mode changes,
+operation, version and workspace. For all mutations, including copies,
 use `dry_run/4`, a separate approver's `Approvals.decide/3` and `dispatch/5` with the
 single-use approval ID. The approver sees the complete input, including any file
 bytes encoded in Base64. The journal records metadata and a plan digest. Preview
@@ -54,6 +54,10 @@ components are invalid. A single `.` selects the root for list and metadata only
 | `workspace.list` | `List` | Returns up to 32 immediate names in `entries`, sorted within the returned subset. `truncated` indicates additional names. Names can include links or special files. Listing never follows them. |
 | `workspace.read` | `Read` | Returns a complete regular file of 0–3072 bytes in `content_base64`. No partial reads. |
 | `workspace.metadata` | `Metadata` | Returns `type` (`regular` or `directory`), four octal digits in `mode` and the filesystem's size in `bytes`. Directory size excludes child contents. |
+| `workspace.search` | `Search` | Pass a literal `query` of 1–255 UTF-8 bytes. Returns `path`, zero-based byte `offsets` and `truncated`. |
+| `workspace.copy` | `Copy` | Copy one regular file of up to 3072 bytes from `path` to a new `destination`. Returns both paths. The copy starts with mode 0600 subject to the service umask. |
+| `workspace.move` | `Move` | Rename a regular file from `path` to a new `destination`. Returns both paths. The file keeps its contents and mode. |
+| `workspace.delete` | `Delete` | Remove one regular file. Returns `path` and `deleted: true`. Directories and links are refused. |
 | `workspace.write` | `Write` | Pass standard padded `content_base64` of up to 4096 characters (3072 bytes decoded). Creates a regular file with mode 0600 or overwrites an existing regular file in place. Returns `bytes` written. |
 | `workspace.mkdir` | `Mkdir` | Creates one absent directory with mode 0700 under an existing parent. Returns `created: true`. |
 | `workspace.chmod` | `Chmod` | Pass and receive `mode` as a string. Allowed values are `0400` and `0600` for files, `0500` and `0700` for directories. |
@@ -63,12 +67,40 @@ bounded, in-place operations. They provide no rollback or atomic replacement.
 A failed write can leave partial content. Streaming and interrupted upload
 recovery are separate work.
 
+## Copy, move, search and delete
+
+Both endpoints use one granted workspace. The destination must be a relative
+path under an existing directory. Its leaf must be absent. An existing file,
+including the source itself, is never overwritten. The approval covers both
+names. Copy reads the complete source within its byte limit before creating
+the new file. Move renames the entry without transferring the file contents.
+
+Search examines one regular file. It finds literal, case-sensitive,
+non-overlapping matches in the first 3072 bytes and returns at most 32 offsets.
+The helper reads one extra byte to detect longer files. `truncated` is true
+when the file extends beyond that prefix or another match would exceed the
+result limit. No matching text is returned. Grant `workspace.search` only to
+principals allowed to learn whether specified content occurs in the file.
+
+For example, a trusted adapter can preview deletion of a copy. Register
+`ExOS.Workspace.Delete` and configure the caller and a separate approver as
+described in [capability dispatch](capability-dispatch.md). Pass the complete
+plan to that approver privately. Only run the last two calls after approval.
+
+```elixir
+input = %{"workspace" => "project", "path" => "src/copy"}
+{:ok, %{result: plan}} = ExOS.Dispatcher.dry_run(caller, "workspace.delete", "1", input)
+
+{:ok, :approve} = ExOS.Capability.Approvals.decide(approver, plan, :approve)
+ExOS.Dispatcher.dispatch(caller, "workspace.delete", "1", input, plan.approval_id)
+```
+
 ## Failure outcomes
 
 | Dispatcher code | Meaning |
 | --- | --- |
 | `invalid_input` | Missing or unknown field, wrong type or schema length exceeded. |
-| `unavailable` | Missing grant or binding, unsupported host, unsafe path, unsupported object or mode, invalid Base64, non-UTF-8 listing, creation conflict or OS refusal. |
+| `unavailable` | Missing grant or binding, unsupported host, unsafe path, unsupported object or mode, invalid Base64, oversized copy, invalid query, non-UTF-8 listing, creation conflict or OS refusal. |
 | `not_found` | Missing source or missing parent. |
 | `limit_exceeded` | Read exceeds 3072 bytes or a dispatcher budget was exhausted. |
 | `approval_required` | Missing, expired, changed or reused approval. |
@@ -86,6 +118,15 @@ Mode changes use the pinned descriptor through procfs without requiring read
 access, so the owner can restore permissions on an unreadable file.
 New files use exclusive creation beneath the root. Directory creation uses the
 checked parent descriptor and a single leaf name. No operation runs a shell.
+
+Move and deletion act on single names relative to pinned parent directories.
+They never follow a final symlink. The helper checks the source identity before
+changing the directory entry. Move uses `RENAME_NOREPLACE` and checks the new
+name against the pinned source. Delete verifies the pinned file lost its link.
+These checks and the directory change are separate system calls. If a concurrent
+writer prevents confirmation after the change, the result is `indeterminate`.
+An approval selects a workspace path at execution time. It does not preserve
+the file version that existed during preview.
 
 `ExOS.Workspace.Resolver.resolve/3` remains an inspection API. Its device and inode
 numbers describe that lookup only. Never use a prior lookup to authorize another
