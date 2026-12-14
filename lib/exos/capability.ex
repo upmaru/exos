@@ -12,7 +12,8 @@ defmodule ExOS.Capability do
           target: String.t(),
           correlation_id: ExOS.UUIDv7.t()
         }
-  @type failure :: :not_found | :unavailable | :limit_exceeded | :failed
+  @type failure ::
+          :not_found | :unavailable | :limit_exceeded | :failed | :incomplete | :transfer_limit
   @type descriptor :: %{
           optional(:usage) => String.t(),
           operation_id: String.t(),
@@ -30,6 +31,11 @@ defmodule ExOS.Capability do
         }
   @callback descriptor() :: descriptor()
   @callback execute(context(), map()) :: {:ok, map()} | {:error, failure()}
+
+  @doc "Consume a trusted local stream and confirm admission again before publication."
+  @callback execute_stream(context(), map(), Enumerable.t(), (-> boolean())) ::
+              {:ok, map()} | {:error, failure()}
+  @optional_callbacks execute_stream: 4
 
   @doc false
   def valid?(%{usage: text} = descriptor) do
@@ -53,7 +59,10 @@ defmodule ExOS.Capability do
     effects?(descriptor) and metadata?(id, version, description) and
       Schema.valid?(input) and Schema.valid?(result, :result) and
       resource_fields?(input, fields) and permissions?(permissions) and
-      unique_list?(codes, &(&1 in [:not_found, :unavailable, :limit_exceeded, :failed]))
+      unique_list?(
+        codes,
+        &(&1 in [:not_found, :unavailable, :limit_exceeded, :failed, :incomplete, :transfer_limit])
+      )
   end
 
   def valid?(_), do: false

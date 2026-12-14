@@ -56,6 +56,17 @@ defmodule ExOS.Dispatcher do
     attempt(caller, operation_id, version, input, {:execute, approval_id})
   end
 
+  @doc """
+  Run an approved mutation with a lazy binary source supplied by a trusted
+  adapter. Only the manifest enters the preview. The handler must verify the
+  source against it and check the live permit before committing.
+  """
+  @spec dispatch_stream(caller(), String.t(), String.t(), map(), UUIDv7.t(), Enumerable.t()) ::
+          outcome()
+  def dispatch_stream(caller, operation_id, version, input, approval_id, chunks) do
+    attempt(caller, operation_id, version, input, {:stream, approval_id, chunks})
+  end
+
   @doc false
   # Only the creator of a durable receipt enters here. No caller-supplied
   # approval is accepted on this path.
@@ -119,8 +130,27 @@ defmodule ExOS.Dispatcher do
 
   defp perform(:preview, _, _, _, _, _, _), do: {:rejected, :unavailable}
 
+  defp perform({:stream, id, chunks}, caller, context, descriptor, module, input, nil) do
+    if descriptor.effects == :destructive and function_exported?(module, :execute_stream, 4) do
+      execute(id, caller, context, descriptor, module, input, nil, {self(), chunks})
+    else
+      {:rejected, :unavailable}
+    end
+  end
+
   defp perform({:execute, approval_id}, caller, context, descriptor, module, input, receipt) do
-    job = fn permit -> invoke(caller, context, descriptor, module, input, permit, receipt) end
+    if descriptor.effects == :destructive and function_exported?(module, :execute_stream, 4) do
+      {:rejected, :invalid_input}
+    else
+      execute(approval_id, caller, context, descriptor, module, input, receipt, nil)
+    end
+  end
+
+  defp execute(approval_id, caller, context, descriptor, module, input, receipt, stream) do
+    job = fn permit ->
+      invoke(caller, context, descriptor, module, input, permit, receipt, stream)
+    end
+
     admission = if receipt, do: Map.put(context, :execution_id, receipt.id), else: context
 
     Budget.reserve(context, fn lease, limits ->
@@ -214,12 +244,22 @@ defmodule ExOS.Dispatcher do
 
   # Policy and registration can change while the intent is waiting for SQLite.
   # Never run a replacement binding under an earlier binding's intent.
-  defp invoke(caller, context, descriptor, module, input, permit, receipt) do
+  defp invoke(caller, context, descriptor, module, input, permit, receipt, stream) do
     with {:ok, ^descriptor, ^module} <-
            authorize(caller, descriptor.operation_id, descriptor.contract_version, input),
          true <- is_nil(permit) or Approvals.valid_permit?(permit, context, descriptor, input),
          :ok <- check_receipt(receipt) do
-      validate_result(module.execute(context, input), descriptor)
+      result =
+        case stream do
+          nil ->
+            module.execute(context, input)
+
+          {owner, chunks} ->
+            current? = stream_check(owner, caller, context, descriptor, module, input, permit)
+            module.execute_stream(context, input, chunks, current?)
+        end
+
+      validate_result(result, descriptor)
     else
       false -> {:error, :approval_required}
       _ -> :revoked
@@ -227,6 +267,16 @@ defmodule ExOS.Dispatcher do
   catch
     # Keep adapter exceptions, exit reasons and private values out of task reports.
     _, _ -> {:error, :failed}
+  end
+
+  defp stream_check(owner, caller, context, descriptor, module, input, permit) do
+    fn ->
+      match?(
+        {:ok, ^descriptor, ^module},
+        authorize(caller, descriptor.operation_id, descriptor.contract_version, input)
+      ) and
+        Approvals.valid_permit?(permit, context, descriptor, input) and Process.alive?(owner)
+    end
   end
 
   defp check_receipt(nil), do: :ok

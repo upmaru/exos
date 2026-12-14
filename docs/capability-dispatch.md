@@ -18,7 +18,7 @@ Implement `ExOS.Capability` and call `ExOS.Capability.Registry.register(MyRead)`
 | `permissions` | One or more distinct scope names. All are required. |
 | `resource_fields` | Distinct names of required string inputs that select resources. Use `[]` explicitly for a resource-independent read. |
 | `effects`, `idempotent`, `approval`, `rollback` | Reads require `:read_only`, `true`, `:none` and `:not_applicable`. Destructive operations require `:destructive`, `false`, `:required` and `:unsupported`. |
-| `failure_codes` | A nonempty list of distinct handler failures drawn from `:not_found`, `:unavailable`, `:limit_exceeded` and `:failed`. |
+| `failure_codes` | A nonempty list of distinct handler failures drawn from `:not_found`, `:unavailable`, `:limit_exceeded`, `:failed`, `:incomplete` and `:transfer_limit`. |
 
 Both schemas use string keys, with exactly `type: "object"`, `properties`, `required` and `additionalProperties: false`. List up to 32 properties. Each property declares a boolean, integer or string type. Strings also require `maxLength` from 1 through 4096 Unicode code points. Integers must fit the ExOS canonical JSON range of ±(2⁵³ − 1). Result schemas can also declare arrays of strings or integers. Use `type: "array"`, `maxItems` from 1 through 32 and an `items` schema of either `{"type": "integer"}` or a string with `maxLength` from 1 through 255. [Workspace operations](workspace.md) use arrays for directory names and search offsets. Unsupported keywords, other nested values and undeclared fields are rejected. For example, the fixture accepts this input schema.
 
@@ -32,6 +32,16 @@ Both schemas use string keys, with exactly `type: "object"`, `properties`, `requ
 ```
 
 Registration returns `:ok`, `{:error, :invalid_capability}` or `{:error, :duplicate_operation}`. A rejected registration leaves the current binding intact. `Registry.withdraw(operation_id)` removes a binding for subsequent lookups. Already admitted reads may finish. Re-register trusted modules after a registry restart. Registration declares behavior and cannot sandbox code in the host VM.
+
+### Approved binary input
+
+A destructive handler that implements `execute_stream/4` receives the trusted
+context, approved manifest, lazy binary source and a function to recheck
+authorization. The adapter uses `ExOS.Dispatcher.dispatch_stream/6`. The handler
+must verify all bytes against the manifest and call the check immediately
+before publication. See [stream a file](workspace.md#stream-a-file).
+Only report `:incomplete` or `:transfer_limit` for known pre-publication failures.
+Use `:failed` when effects are uncertain so the journal records `:indeterminate`.
 
 ## Call from an adapter
 
