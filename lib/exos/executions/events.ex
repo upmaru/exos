@@ -25,6 +25,13 @@ defmodule ExOS.Executions.Events do
   def allowed?(_, _), do: false
 
   def page(a, topic, cursor) do
+    {:ok, page} = Repo.transaction(fn -> snapshot(a, topic, cursor) end, mode: :deferred)
+    page
+  rescue
+    _ -> :error
+  end
+
+  defp snapshot(a, topic, cursor) do
     if allowed?(a, topic) do
       latest = Repo.aggregate(Entry, :max, :sequence) || 0
       last = min(cursor + @window, latest)
@@ -37,8 +44,6 @@ defmodule ExOS.Executions.Events do
     else
       :error
     end
-  rescue
-    _ -> :error
   end
 
   defp verified_owner?(a, id) do

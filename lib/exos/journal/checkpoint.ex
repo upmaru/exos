@@ -11,8 +11,22 @@ defmodule ExOS.Journal.Checkpoint do
   @domain "exos-journal-checkpoint/1" <> <<0>>
   @genesis String.duplicate("0", 64)
 
-  def issue(host, key) do
+  # Verify only the new suffix on a deferred read connection. The signer
+  # keeps its own last committed proof in memory and restarts from genesis.
+  def issue(host, key, previous \\ nil) do
+    with {:ok, public} <- MLDSA65.public_key(key),
+         {:ok, n, hash} <- anchor(host, public, previous),
+         {:ok, tip} <- Journal.verified_tip({n, hash}) do
+      commit(host, key, tip)
+    end
+  rescue
+    _ -> {:error, :journal_unavailable}
+  end
+
+  defp commit(host, key, tip) do
     Writer.run(fn ->
+      Journal.catch_up!(tip)
+
       attrs = %{
         kind: "journal",
         target: host,
@@ -20,8 +34,7 @@ defmodule ExOS.Journal.Checkpoint do
         metadata: %{"event" => "checkpoint"}
       }
 
-      with {:ok, _} <- Journal.verify_chain(),
-           {:ok, e} <- Journal.append_in_transaction(attrs, System.system_time(:millisecond)) do
+      with {:ok, e} <- Journal.append_in_transaction(attrs, System.system_time(:millisecond)) do
         sign_and_store(host, key, e)
       end
     end)

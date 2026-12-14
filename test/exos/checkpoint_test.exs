@@ -1,7 +1,7 @@
 defmodule ExOS.CheckpointTest do
   use ExOS.DataCase
   alias ExOS.Journal
-  alias ExOS.Journal.{Checkpoint, Entry}
+  alias ExOS.Journal.{Checkpoint, Entry, Writer}
   alias Teals.MLDSA65
 
   setup do
@@ -96,6 +96,32 @@ defmodule ExOS.CheckpointTest do
 
     assert {:error, :divergent_history} =
              Checkpoint.advance(host_id(), pub, second, replacement, [])
+  end
+
+  test "a checkpoint covers racing appends with bounded work inside the writer", %{
+    second: cp,
+    key: key
+  } do
+    {:ok, tip} = Journal.verified_tip({cp["sequence"], cp["entry_hash"]})
+    for _ <- 1..64, do: Journal.append(%{kind: "journal"})
+    assert {:ok, {67, _}} = Writer.run(fn -> {:ok, Journal.catch_up!(tip)} end)
+    assert {:ok, _} = Journal.append(%{kind: "journal"})
+    assert {:error, :journal_unavailable} = Writer.run(fn -> {:ok, Journal.catch_up!(tip)} end)
+    assert {:ok, %{"sequence" => 69}} = Checkpoint.issue(host_id(), key, cp)
+  end
+
+  test "a corrupt suffix or a changed anchor never receives a new signature", %{
+    key: key,
+    second: cp
+  } do
+    {:ok, _} = Journal.append(%{kind: "journal"})
+    Repo.query!("DROP TRIGGER journal_entries_no_update")
+
+    for sequence <- [4, 3] do
+      Repo.query!("UPDATE journal_entries SET target = 'other' WHERE sequence = ?", [sequence])
+      assert {:error, {:broken_at, ^sequence}} = Checkpoint.issue(host_id(), key, cp)
+      assert Repo.aggregate(Entry, :count) == 4
+    end
   end
 
   test "failed signing cannot leave an issuance entry" do

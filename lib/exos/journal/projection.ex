@@ -37,9 +37,19 @@ defmodule ExOS.Journal.Projection do
   end
 
   def checked(schema, id) do
-    stored = Repo.get(schema, id)
-    verify!(stored, load(schema, id))
-    stored
+    # Stream joins may run outside the writer. Pin the receipt and its
+    # history to one WAL snapshot. Nested calls reuse the writer transaction.
+    {:ok, record} =
+      Repo.transaction(
+        fn ->
+          stored = Repo.get(schema, id)
+          verify!(stored, load(schema, id))
+          stored
+        end,
+        mode: :deferred
+      )
+
+    record
   end
 
   def dispatch(gateway, dispatch_id) do

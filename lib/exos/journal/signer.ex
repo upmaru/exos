@@ -29,7 +29,7 @@ defmodule ExOS.Journal.Signer do
       path ->
         with {:ok, der} <- File.read(path), {:ok, key} <- MLDSA65.load_key(der) do
           schedule()
-          {:ok, key}
+          {:ok, {key, nil}}
         else
           _ -> {:stop, :invalid_checkpoint_key}
         end
@@ -37,28 +37,26 @@ defmodule ExOS.Journal.Signer do
   end
 
   @impl true
-  def handle_call({:issue, host}, _from, key) do
-    {:reply, sign(key, host), key}
+  def handle_call({:issue, host}, _from, state) do
+    {reply, next} = sign(state, host)
+    {:reply, reply, next}
   end
 
   @impl true
-  def handle_info(:tick, key) do
-    case sign(key, :periodic) do
-      {:ok, _} -> :ok
-      _ -> Logger.warning("Journal checkpoint unavailable")
-    end
-
+  def handle_info(:tick, state) do
+    {result, next} = sign(state, :periodic)
+    if match?({:error, _}, result), do: Logger.warning("Journal checkpoint unavailable")
     schedule()
-    {:noreply, key}
+    {:noreply, next}
   end
 
-  defp sign(key, target) do
+  defp sign({key, previous} = state, target) do
     with {:ok, seed} <- Keys.current(),
          true <- target in [:periodic, seed.host_id],
-         {:ok, proof} <- Checkpoint.issue(seed.host_id, key) do
-      {:ok, proof}
+         {:ok, proof} <- Checkpoint.issue(seed.host_id, key, previous) do
+      {{:ok, proof}, {key, proof}}
     else
-      _ -> {:error, :journal_unavailable}
+      _ -> {{:error, :journal_unavailable}, state}
     end
   end
 

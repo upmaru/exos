@@ -187,12 +187,39 @@ defmodule ExOS.Journal do
   @doc "Recomputes every entry's hash and link. Returns the last sequence or the first bad one."
   @spec verify_chain() :: {:ok, non_neg_integer()} | {:error, {:broken_at, pos_integer()}}
   def verify_chain do
-    Repo.transaction(fn ->
-      case verify_entries() do
-        {:ok, n} -> n
-        {:error, reason} -> Repo.rollback(reason)
-      end
-    end)
+    with {:ok, {sequence, _}} <- verified_tip({0, @genesis}), do: {:ok, sequence}
+  end
+
+  @doc false
+  def verified_tip({sequence, hash}) do
+    Repo.transaction(
+      fn ->
+        entries = from(e in Entry, where: e.sequence > ^sequence, order_by: e.sequence)
+        verify_segment(Repo.stream(entries, max_rows: 256), sequence, hash)
+      end,
+      mode: :deferred,
+      timeout: :infinity
+    )
+  end
+
+  # A signer can race ordinary appends between its read snapshot and the
+  # writer lock. Bound that catch-up and refuse if we cannot reach the tip.
+  @doc false
+  def catch_up!({sequence, hash}) do
+    entries =
+      Repo.all(from e in Entry, where: e.sequence > ^sequence, order_by: e.sequence, limit: 65)
+
+    if length(entries) > 64, do: Repo.rollback(:journal_unavailable)
+    verify_segment(entries, sequence, hash)
+  end
+
+  defp check_anchor!(0, @genesis), do: :ok
+
+  defp check_anchor!(sequence, hash) do
+    entry = Repo.get(Entry, sequence)
+
+    unless entry && entry.entry_hash == hash && valid?(entry),
+      do: Repo.rollback({:broken_at, sequence})
   end
 
   @doc false
@@ -208,22 +235,16 @@ defmodule ExOS.Journal do
     Replay.upgrade!(fn attrs -> insert_entry(attrs, now()) end)
   end
 
-  defp verify_entries do
-    Entry
-    |> order_by(asc: :sequence)
-    |> Repo.stream(max_rows: 256)
-    |> Enum.reduce_while({:ok, 0, @genesis}, fn entry, {:ok, sequence, previous} ->
-      if entry.sequence == sequence + 1 and entry.previous_hash == previous and
-           valid?(entry) do
-        {:cont, {:ok, entry.sequence, entry.entry_hash}}
+  defp verify_segment(entries, sequence, hash) do
+    check_anchor!(sequence, hash)
+
+    Enum.reduce(entries, {sequence, hash}, fn entry, {last, previous} ->
+      if entry.sequence == last + 1 and entry.previous_hash == previous and valid?(entry) do
+        {entry.sequence, entry.entry_hash}
       else
-        {:halt, {:error, {:broken_at, entry.sequence}}}
+        Repo.rollback({:broken_at, entry.sequence})
       end
     end)
-    |> case do
-      {:ok, sequence, _} -> {:ok, sequence}
-      error -> error
-    end
   end
 
   @doc "Decodes an entry's metadata."

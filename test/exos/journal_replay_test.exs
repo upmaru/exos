@@ -2,8 +2,8 @@ defmodule ExOS.JournalReplayTest do
   use ExOS.DataCase
 
   alias ExOS.Capability.Approval
-  alias ExOS.Executions.Execution
-  alias ExOS.{Journal, UUIDv7}
+  alias ExOS.{Executions, Journal, UUIDv7}
+  alias ExOS.Executions.{Events, Execution}
   alias ExOS.Journal.{Entry, Replay, Writer}
 
   @actor %{target: "host", principal: "owner", gateway: "gateway"}
@@ -79,6 +79,102 @@ defmodule ExOS.JournalReplayTest do
       {:ok, :bound}
     end)
   end
+
+  @tag :tmp_dir
+  test "a stream snapshot survives a committed transition between its receipt and history queries",
+       %{tmp_dir: dir} do
+    {receipt, _} = legacy()
+    {:ok, :bound} = upgrade()
+    records = Repo.all(from e in Entry, order_by: e.sequence)
+
+    transition =
+      append("execution_not_submitted", %{
+        "execution_id" => receipt.id,
+        "step_id" => "step",
+        "deadline" => 300
+      })
+
+    tables =
+      Repo.query!(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name IN ('executions','journal_entries')"
+      ).rows
+
+    path = Path.join(dir, "snapshots.db")
+
+    disk =
+      start_supervised!(
+        {Repo,
+         name: __MODULE__.Disk,
+         database: path,
+         pool: DBConnection.ConnectionPool,
+         pool_size: 2,
+         journal_mode: :wal}
+      )
+
+    prior = Application.fetch_env(:exos, Executions)
+    Application.put_env(:exos, Executions, %{{"gateway", "owner", "host"} => %{read_own: true}})
+
+    on_exit(fn ->
+      File.rm(path)
+
+      case prior do
+        {:ok, config} -> Application.put_env(:exos, Executions, config)
+        :error -> Application.delete_env(:exos, Executions)
+      end
+    end)
+
+    Repo.put_dynamic_repo(disk)
+    for [ddl] <- tables, do: Repo.query!(ddl)
+    Enum.each(records, &Repo.insert!/1)
+    Repo.insert!(receipt)
+    a = Map.merge(@actor, %{api_version: "1", generation: nil, scopes: ["executions.read"]})
+    topic = "executions:" <> receipt.id
+    parent = self()
+
+    reader =
+      Task.async(fn ->
+        Repo.put_dynamic_repo(disk)
+
+        :ok =
+          :telemetry.attach(
+            __MODULE__,
+            Repo.config()[:telemetry_prefix] ++ [:query],
+            &__MODULE__.pause_read/4,
+            {self(), parent}
+          )
+
+        Events.page(a, topic, 0)
+      end)
+
+    on_exit(fn -> :telemetry.detach(__MODULE__) end)
+    assert_receive :read_receipt, 2_000
+
+    {:ok, _} =
+      Repo.transaction(fn ->
+        Repo.insert!(transition)
+
+        Repo.update_all(Execution,
+          set: [stage: "not_submitted", journal_sequence: transition.sequence]
+        )
+      end)
+
+    send(reader.pid, :resume)
+    assert {:ok, [%{stage: "recorded"}], 5, false} = Task.await(reader)
+    assert {:ok, [%{stage: "not_submitted"}], 6, false} = Events.page(a, topic, 5)
+  end
+
+  def pause_read(_, _, %{source: "executions"}, {pid, parent}) when pid == self() do
+    :telemetry.detach(__MODULE__)
+    send(parent, :read_receipt)
+
+    receive do
+      :resume -> :ok
+    after
+      4000 -> :timeout
+    end
+  end
+
+  def pause_read(_, _, _, _), do: :ok
 
   test "one upgrade binds both missing values without changing any prior bytes" do
     {execution, approval} = legacy()
