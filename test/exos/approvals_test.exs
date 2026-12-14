@@ -3,7 +3,7 @@ defmodule ExOS.ApprovalsTest do
 
   alias ExOS.Capability.{Approval, Approvals, Audit, Registry, Runtime}
   alias ExOS.{Dispatcher, Journal}
-  alias ExOS.Journal.Entry
+  alias ExOS.Journal.{Entry, Replay}
 
   defmodule Delete do
     @behaviour ExOS.Capability
@@ -162,6 +162,24 @@ defmodule ExOS.ApprovalsTest do
     assert request.metadata["plan_sha256"] == intent.metadata["plan_sha256"]
     for event <- Repo.all(Entry), do: refute(event.metadata =~ "private-name")
     assert {:ok, 6} = Journal.verify_chain()
+  end
+
+  test "rebuilding an approval preserves its original time, actor and single use" do
+    id = approved()
+    assert {:ok, _} = execute(id)
+    assert_received {:called, _, _}
+    record = Repo.get!(Approval, id)
+
+    assert Journal.metadata(Repo.get!(Entry, record.request_sequence))["issued_at"] ==
+             record.issued_at
+
+    Repo.update_all(Approval, set: [intent_sequence: nil])
+    assert {:error, %{code: :journal_unavailable}} = execute(id)
+    Repo.delete_all(Approval)
+    assert {:ok, _} = Replay.rebuild()
+    assert Repo.get!(Approval, id) == record
+    assert {:error, %{code: :approval_required}} = execute(id)
+    refute_received {:called, _, _}
   end
 
   test "missing approval, asserted flags, self-approval and ungranted approvers have no effect" do

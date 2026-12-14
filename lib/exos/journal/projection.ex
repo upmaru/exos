@@ -1,0 +1,225 @@
+defmodule ExOS.Journal.Projection do
+  @moduledoc """
+  Reconstruct a single-step receipt or local approval from its ordered events.
+  Both normal reads and offline recovery use the same checks. A binding may
+  supply only the field missing from an older event, exactly once.
+  """
+  import Ecto.Query
+
+  alias ExOS.Capability.Approval
+  alias ExOS.Executions.Execution
+  alias ExOS.{Journal, Repo}
+  alias ExOS.Journal.Entry
+
+  @execution ~w(execution_recorded receipt_bound capability_intent capability_denied capability_outcome execution_not_submitted)
+  @approval ~w(approval_requested approval_bound approval_decided approval_expired capability_intent)
+
+  def load(Execution, id) do
+    from(e in Entry,
+      where: fragment("json_extract(?, '$.execution_id')", e.metadata) == ^id,
+      where: e.kind in @execution,
+      order_by: e.sequence,
+      limit: 5
+    )
+    |> Repo.all()
+    |> project(Execution)
+  end
+
+  def load(Approval, id) do
+    from(e in Entry,
+      where: fragment("json_extract(?, '$.approval_id')", e.metadata) == ^id,
+      where: e.kind in @approval,
+      order_by: e.sequence,
+      limit: 5
+    )
+    |> Repo.all()
+    |> project(Approval)
+  end
+
+  def checked(schema, id) do
+    stored = Repo.get(schema, id)
+    verify!(stored, load(schema, id))
+    stored
+  end
+
+  def dispatch(gateway, dispatch_id) do
+    bound =
+      from(e in Entry,
+        where: e.gateway == ^gateway,
+        where: fragment("? IN ('execution_recorded', 'receipt_bound')", e.kind),
+        where: fragment("json_extract(?, '$.dispatch_id')", e.metadata) == ^dispatch_id
+      )
+
+    record = Repo.get_by(Execution, gateway: gateway, dispatch_id: dispatch_id)
+
+    case {Repo.one(bound), record} do
+      {nil, nil} ->
+        nil
+
+      {%Entry{} = entry, %Execution{id: id}} ->
+        %{"execution_id" => ^id} = Journal.metadata(entry)
+        verify!(record, load(Execution, id))
+        record
+
+      _ ->
+        invalid!()
+    end
+  end
+
+  def verify!(nil, nil), do: :ok
+
+  def verify!(%schema{} = stored, %schema{} = derived) do
+    fields = schema.__schema__(:fields)
+    ensure!(Map.take(stored, fields) == Map.take(derived, fields))
+  end
+
+  def verify!(_, _), do: invalid!()
+
+  defp project([], _), do: nil
+
+  defp project([initial | rest] = entries, schema) do
+    ensure!(length(entries) < 5)
+    Enum.each(entries, &verify_hash!/1)
+    {bindings, events} = Enum.split_with(rest, &(&1.kind in ["receipt_bound", "approval_bound"]))
+    record = initial(schema, initial, Journal.metadata(initial), bindings)
+
+    Enum.reduce(events, record, fn event, current ->
+      advance(current, initial, event, Journal.metadata(event))
+    end)
+  end
+
+  defp initial(Execution, %{kind: "execution_recorded"} = entry, m, bindings) do
+    dispatch = field(entry, m, "dispatch_id", bindings)
+    ensure!(is_binary(dispatch) and Regex.match?(~r/\A[A-Za-z0-9._:-]{1,128}\z/, dispatch))
+    admission = Repo.get!(Entry, m["admission_sequence"])
+    verify_hash!(admission)
+    ensure!(admission.sequence < entry.sequence and admission.kind == "routed_request")
+    same_actor!(admission, entry)
+
+    %{"method" => "POST", "route" => "context:executions", "body" => %{"sha256" => digest}} =
+      Journal.metadata(admission)
+
+    ensure!(is_binary(digest) and digest == m["request_sha256"])
+
+    %Execution{
+      id: m["execution_id"],
+      step_id: m["step_id"],
+      operation_id: m["operation_id"],
+      contract_version: m["contract_version"],
+      dispatch_id: dispatch,
+      request_sha256: digest,
+      deadline: m["deadline"],
+      journal_sequence: entry.sequence,
+      principal: entry.principal,
+      gateway: entry.gateway,
+      target: entry.target
+    }
+  end
+
+  defp initial(Approval, %{kind: "approval_requested"} = entry, m, bindings) do
+    issued = field(entry, m, "issued_at", bindings)
+
+    ensure!(
+      is_integer(issued) and issued <= entry.recorded_at and entry.recorded_at < m["expires_at"]
+    )
+
+    %Approval{
+      id: m["approval_id"],
+      plan_sha256: m["plan_sha256"],
+      issued_at: issued,
+      expires_at: m["expires_at"],
+      request_sequence: entry.sequence
+    }
+  end
+
+  defp field(_, m, key, []) when is_map_key(m, key), do: Map.fetch!(m, key)
+
+  defp field(entry, m, key, [binding]) when not is_map_key(m, key) do
+    same_actor!(entry, binding)
+    b = Journal.metadata(binding)
+    ensure!(b["source_sequence"] == entry.sequence)
+
+    case key do
+      "dispatch_id" ->
+        ensure!(
+          binding.kind == "receipt_bound" and b["request_sha256"] == m["request_sha256"] and
+            b["step_id"] == m["step_id"]
+        )
+
+      "issued_at" ->
+        ensure!(binding.kind == "approval_bound" and b["plan_sha256"] == m["plan_sha256"])
+    end
+
+    Map.fetch!(b, key)
+  end
+
+  defp advance(%Execution{} = record, initial, entry, m) do
+    same_actor!(initial, entry)
+    ensure!(Map.get(m, "step_id", record.step_id) == record.step_id)
+    {stage, code} = execution_state(record, entry.kind, m)
+    %{record | stage: stage, outcome_code: code, journal_sequence: entry.sequence}
+  end
+
+  defp advance(%Approval{} = record, initial, entry, m) do
+    ensure!(
+      entry.target == initial.target and is_nil(record.expiry_sequence) and
+        is_nil(record.intent_sequence)
+    )
+
+    approval_state(record, initial, entry, m)
+  end
+
+  defp execution_state(%{stage: "recorded"} = r, "execution_not_submitted", m) do
+    ensure!(r.deadline == m["deadline"])
+    {"not_submitted", nil}
+  end
+
+  defp execution_state(%{stage: "recorded"}, "capability_denied", %{"code" => code}),
+    do: {"denied", code}
+
+  defp execution_state(%{stage: "recorded"} = r, "capability_intent", m) do
+    ensure!(m["operation_id"] == r.operation_id and m["contract_version"] == r.contract_version)
+    {"running", nil}
+  end
+
+  defp execution_state(%{stage: "running", journal_sequence: seq}, "capability_outcome", %{
+         "intent_sequence" => seq,
+         "code" => code
+       }) do
+    {Execution.outcome_stage(code), if(code == "revoked", do: "unavailable", else: code)}
+  end
+
+  defp approval_state(%{decision: nil} = r, initial, %{kind: "approval_decided"} = e, m) do
+    ensure!(m["request_sequence"] == r.request_sequence and m["plan_sha256"] == r.plan_sha256)
+    ensure!(e.principal != initial.principal and m["decision"] in ["approve", "deny"])
+
+    %{
+      r
+      | decision: m["decision"],
+        decision_sequence: e.sequence,
+        approver_gateway: e.gateway,
+        approver_principal: e.principal
+    }
+  end
+
+  defp approval_state(%{decision: decision} = r, _, %{kind: "approval_expired"} = e, m)
+       when decision != "deny" do
+    ensure!(m["request_sequence"] == r.request_sequence and m["expires_at"] == r.expires_at)
+    %{r | expiry_sequence: e.sequence}
+  end
+
+  defp approval_state(%{decision: "approve"} = r, initial, %{kind: "capability_intent"} = e, m) do
+    same_actor!(initial, e)
+    ensure!(m["plan_sha256"] == r.plan_sha256 and m["decision_sequence"] == r.decision_sequence)
+    %{r | intent_sequence: e.sequence}
+  end
+
+  defp verify_hash!(entry), do: ensure!(Journal.valid?(entry))
+
+  defp same_actor!(a, b),
+    do: ensure!(a.gateway == b.gateway and a.principal == b.principal and a.target == b.target)
+
+  defp ensure!(true), do: :ok
+  defp ensure!(_), do: invalid!()
+  defp invalid!, do: raise("journal projection mismatch")
+end

@@ -4,9 +4,10 @@ defmodule ExOS.Capability.Runtime do
   require Logger
 
   alias ExOS.Capability.{Audit, Budget, Registry}
+  alias ExOS.Journal.Replay
 
   def start_link(_) do
-    with :ok <- Audit.reconcile() do
+    with {:ok, _} <- Replay.verify(), :ok <- Audit.reconcile() do
       Supervisor.start_link(__MODULE__, :ok, name: __MODULE__)
     end
   end

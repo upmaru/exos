@@ -14,8 +14,8 @@ defmodule ExOS.Journal do
   deletes. Appends fail closed: any failure is `:journal_unavailable`.
 
   Entries include routed requests, refusals, execution receipts and capability
-  intents, denials and outcomes. Sealed content,
-  checkpoints, read routes and retention follow #9 tasks 2.2, 3.1, 5.1 and 5.2.
+  intents, denials and outcomes. The metadata API uses the same document
+  as the checkpoint verifier. Sealed content and retention are separate.
 
   Appends go through `ExOS.Journal.Writer`, which checks caller liveness and
   deadlines. The write functions accept its options: `:writer` (the server),
@@ -25,7 +25,7 @@ defmodule ExOS.Journal do
   import Ecto.Query
 
   alias ExOS.{Assertion, CanonicalJSON, Principal, Repo}
-  alias ExOS.Journal.{AssertionUse, Entry, Writer}
+  alias ExOS.Journal.{AssertionUse, Entry, Replay, Writer}
 
   @genesis String.duplicate("0", 64)
   @domain "exos-journal/1" <> <<0>>
@@ -187,12 +187,34 @@ defmodule ExOS.Journal do
   @doc "Recomputes every entry's hash and link. Returns the last sequence or the first bad one."
   @spec verify_chain() :: {:ok, non_neg_integer()} | {:error, {:broken_at, pos_integer()}}
   def verify_chain do
+    Repo.transaction(fn ->
+      case verify_entries() do
+        {:ok, n} -> n
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
+  @doc false
+  def valid?(entry) do
+    match?({:ok, _}, CanonicalJSON.decode_canonical(entry.metadata)) and
+      entry.entry_hash == hash(entry)
+  end
+
+  @doc false
+  def bind_legacy! do
+    true = Repo.in_transaction?()
+    nil = Process.whereis(Writer)
+    Replay.upgrade!(fn attrs -> insert_entry(attrs, now()) end)
+  end
+
+  defp verify_entries do
     Entry
     |> order_by(asc: :sequence)
-    |> Repo.all()
+    |> Repo.stream(max_rows: 256)
     |> Enum.reduce_while({:ok, 0, @genesis}, fn entry, {:ok, sequence, previous} ->
       if entry.sequence == sequence + 1 and entry.previous_hash == previous and
-           entry.entry_hash == hash(entry) do
+           valid?(entry) do
         {:cont, {:ok, entry.sequence, entry.entry_hash}}
       else
         {:halt, {:error, {:broken_at, entry.sequence}}}
@@ -209,21 +231,24 @@ defmodule ExOS.Journal do
   def metadata(%Entry{metadata: metadata}), do: Jason.decode!(metadata)
 
   @doc false
-  def hash(%Entry{} = entry) do
-    document =
-      %{
-        "sequence" => entry.sequence,
-        "recorded_at" => entry.recorded_at,
-        "kind" => entry.kind,
-        "target" => entry.target,
-        "principal" => entry.principal,
-        "gateway" => entry.gateway,
-        "metadata" => Jason.decode!(entry.metadata),
-        "content_sha256" => entry.content_sha256,
-        "previous_hash" => entry.previous_hash
-      }
-      |> Map.reject(fn {_, value} -> is_nil(value) end)
+  def hash(%Entry{} = entry), do: document_hash(document(entry))
 
+  def document(%Entry{} = entry) do
+    %{
+      "sequence" => entry.sequence,
+      "recorded_at" => entry.recorded_at,
+      "kind" => entry.kind,
+      "target" => entry.target,
+      "principal" => entry.principal,
+      "gateway" => entry.gateway,
+      "metadata" => Jason.decode!(entry.metadata),
+      "content_sha256" => entry.content_sha256,
+      "previous_hash" => entry.previous_hash
+    }
+    |> Map.reject(fn {_, value} -> is_nil(value) end)
+  end
+
+  def document_hash(document) do
     :crypto.hash(:sha256, @domain <> CanonicalJSON.encode!(document))
     |> Base.encode16(case: :lower)
   end
@@ -253,7 +278,14 @@ defmodule ExOS.Journal do
         previous_hash: previous_hash
       }
 
-      Repo.insert(%{entry | entry_hash: hash(entry)})
+      persisted = %{entry | entry_hash: hash(entry)}
+
+      with {:ok, inserted} <- Repo.insert(persisted) do
+        # An SQLite BEFORE INSERT trigger can silently ignore a write.
+        # Never return a receipt or signature for a missing journal row.
+        ^inserted = Repo.get!(Entry, sequence)
+        {:ok, inserted}
+      end
     end
   end
 

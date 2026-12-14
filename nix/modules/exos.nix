@@ -7,6 +7,13 @@ in
   options.services.exos = {
     enable = lib.mkEnableOption "the ExOS management runtime";
 
+    checkpointKeyFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/var/lib/exos-seed/checkpoint.der";
+      description = "Absolute path to the provisioned ML-DSA-65 host signing key outside the Nix store.";
+    };
+
     seedFile = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
       default = null;
@@ -57,7 +64,8 @@ in
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateTmp = true;
-        LoadCredential = lib.optional (cfg.seedFile != null) "seed.json:${cfg.seedFile}";
+        LoadCredential = lib.optional (cfg.seedFile != null) "seed.json:${cfg.seedFile}"
+          ++ lib.optional (cfg.checkpointKeyFile != null) "checkpoint.der:${cfg.checkpointKeyFile}";
       };
     };
   };

@@ -7,6 +7,7 @@ defmodule ExOS.Executions do
   alias ExOS.Admission.Admitted
   alias ExOS.{Capability, Dispatcher, Journal, Repo, UUIDv7}
   alias ExOS.Executions.{Execution, Submission}
+  alias ExOS.Journal.Projection
 
   def submit(%Admitted{assertion: assertion} = admission, body) do
     with {:ok, step} <- Submission.parse(body),
@@ -61,12 +62,10 @@ defmodule ExOS.Executions do
     with :ok <- can_read(assertion, grants(assertion)),
          :ok <- check_clock(now),
          %Execution{} = execution <-
-           Repo.get_by(Execution,
-             id: id,
-             gateway: assertion.gateway,
-             target: assertion.target,
-             principal: assertion.principal
-           ) do
+           Projection.checked(Execution, id),
+         true <-
+           execution.gateway == assertion.gateway and execution.target == assertion.target and
+             execution.principal == assertion.principal do
       current(execution, now)
     else
       {:error, _} = error -> error
@@ -103,7 +102,7 @@ defmodule ExOS.Executions do
 
     with :ok <- can_read(a, grants),
          :ok <- check_clock(now) do
-      case Repo.get_by(Execution, gateway: a.gateway, dispatch_id: step.dispatch_id) do
+      case Projection.dispatch(a.gateway, step.dispatch_id) do
         nil -> create(a, sequence, step, grants, now)
         execution -> recover(execution, a, now)
       end
@@ -183,6 +182,7 @@ defmodule ExOS.Executions do
       metadata: %{
         "execution_id" => id,
         "admission_sequence" => sequence,
+        "dispatch_id" => step.dispatch_id,
         "step_id" => step.step_id,
         "operation_id" => step.operation_id,
         "contract_version" => step.contract_version,
@@ -192,22 +192,8 @@ defmodule ExOS.Executions do
     }
 
     case Journal.append_in_transaction(attrs, now) do
-      {:ok, entry} ->
-        execution = %Execution{
-          id: id,
-          gateway: a.gateway,
-          principal: a.principal,
-          target: a.target,
-          dispatch_id: step.dispatch_id,
-          request_sha256: a.body.sha256,
-          step_id: step.step_id,
-          operation_id: step.operation_id,
-          contract_version: step.contract_version,
-          deadline: a.deadline,
-          journal_sequence: entry.sequence
-        }
-
-        receipt = Repo.insert!(execution)
+      {:ok, _} ->
+        receipt = Repo.insert!(Projection.load(Execution, id))
 
         if Capability.operation_id?(step.operation_id),
           do: {:ok, {:dispatch, receipt}},
