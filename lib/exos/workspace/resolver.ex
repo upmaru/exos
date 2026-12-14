@@ -24,10 +24,30 @@ defmodule ExOS.Workspace.Resolver do
   def resolve(workspace, source, destination) do
     with {:ok, root} <- root(workspace),
          :ok <- validate(source),
-         :ok <- validate(destination) do
-      inspect_objects(:os.type(), [root, 0, source || "", 0, destination || "", 0])
+         :ok <- validate(destination),
+         {:ok, <<from::binary-size(17), to::binary-size(17)>>} <-
+           request(:os.type(), [?I, root, 0, source || "", 0, destination || "", 0]) do
+      {:ok, %{source: object(from), destination: object(to)}}
+    else
+      {:ok, _} -> {:error, :unavailable}
+      {:error, :failed} -> {:error, :unavailable}
+      error -> error
     end
   end
+
+  @doc false
+  def operate(workspace, path, op, payload)
+      when op in ~c"LRWDSC" and is_binary(path) and byte_size(payload) <= 3072 do
+    with {:ok, root} <- root(workspace),
+         :ok <- validate_operation_path(op, path) do
+      request(:os.type(), [op, root, 0, path, 0, payload])
+    end
+  end
+
+  def operate(_, _, _, _), do: {:error, :invalid_path}
+
+  defp validate_operation_path(op, ".") when op in [?L, ?S], do: :ok
+  defp validate_operation_path(_, path), do: validate(path)
 
   defp root(workspace) do
     with true <- is_binary(workspace),
@@ -55,7 +75,7 @@ defmodule ExOS.Workspace.Resolver do
 
   defp validate(_), do: {:error, :invalid_path}
 
-  defp inspect_objects({:unix, :linux}, request) do
+  defp request({:unix, :linux}, request) do
     executable = Application.app_dir(:exos, "priv/workspace")
     port = Port.open({:spawn_executable, executable}, [:binary, :exit_status, {:packet, 2}])
 
@@ -66,18 +86,17 @@ defmodule ExOS.Workspace.Resolver do
       if Port.info(port), do: Port.close(port)
     end
   rescue
-    ErlangError -> {:error, :unavailable}
-    ArgumentError -> {:error, :unavailable}
+    _ in [ErlangError, ArgumentError] -> {:error, :failed}
   end
 
-  defp inspect_objects(_, _), do: {:error, :unavailable}
+  defp request(_, _), do: {:error, :unavailable}
 
   defp receive_result(port, result) do
     receive do
-      {^port, {:data, <<from::binary-size(17), to::binary-size(17)>>}} when is_nil(result) ->
-        receive_result(port, %{source: object(from), destination: object(to)})
+      {^port, {:data, <<0, data::binary>>}} when is_nil(result) ->
+        receive_result(port, data)
 
-      {^port, {:exit_status, 0}} when is_map(result) ->
+      {^port, {:exit_status, 0}} when is_binary(result) ->
         {:ok, result}
 
       {^port, {:exit_status, 2}} ->
@@ -86,10 +105,16 @@ defmodule ExOS.Workspace.Resolver do
       {^port, {:exit_status, 3}} ->
         {:error, :denied}
 
-      {^port, {:exit_status, _}} ->
+      {^port, {:exit_status, 4}} ->
         {:error, :unavailable}
+
+      {^port, {:exit_status, 5}} ->
+        {:error, :limit_exceeded}
+
+      {^port, {:exit_status, _}} ->
+        {:error, :failed}
     after
-      4_000 -> {:error, :unavailable}
+      4_000 -> {:error, :failed}
     end
   end
 
