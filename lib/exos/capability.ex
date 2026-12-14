@@ -51,7 +51,7 @@ defmodule ExOS.Capability do
       )
       when map_size(descriptor) == 12 do
     effects?(descriptor) and metadata?(id, version, description) and
-      Schema.valid?(input) and Schema.valid?(result) and
+      Schema.valid?(input) and Schema.valid?(result, :result) and
       resource_fields?(input, fields) and permissions?(permissions) and
       unique_list?(codes, &(&1 in [:not_found, :unavailable, :limit_exceeded, :failed]))
   end

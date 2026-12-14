@@ -4,15 +4,26 @@
 #include <stdint.h>
 #include <stdio.h>
 
-// One packet per process. All descriptors die with the request, including
-// on error. No paths, diagnostics or file contents go back to the caller.
+enum status { NOT_FOUND = 2, DENIED, UNAVAILABLE, LIMIT, UNCERTAIN };
+
 static int failure(void) {
     switch (errno) {
-    case ENOENT: case ENOTDIR: return 2;
-    case ELOOP: case EXDEV: case EAGAIN: case EACCES: case EPERM: return 3;
-    default: return 4;
+    case ENOENT: case ENOTDIR: return NOT_FOUND;
+    case ELOOP: case EXDEV: case EAGAIN: case EACCES: case EPERM: case EEXIST: return DENIED;
+    default: return UNAVAILABLE;
     }
 }
+
+// Include a success tag so an empty regular file still produces a packet.
+static int reply(const void *bytes, size_t length) {
+    uint16_t size = htobe16(length + 1);
+    if (fwrite(&size, sizeof(size), 1, stdout) != 1 || putchar(0) == EOF ||
+        fwrite(bytes, 1, length, stdout) != length || fflush(stdout))
+        return UNCERTAIN;
+    return 0;
+}
+
+#include "files.h"
 
 static void encode(unsigned char *p, const struct object *object) {
     uint64_t device = htobe64(object->info.st_dev);
@@ -22,34 +33,44 @@ static void encode(unsigned char *p, const struct object *object) {
     memcpy(p + 9, &inode, 8);
 }
 
+// One bounded packet per process. NULs delimit the root and relative paths.
+// Everything after the final delimiter is binary data, never a path.
 int main(void) {
     alarm(3);
     uint16_t size;
-    char request[3 * 4096];
+    char request[1 + 3 * 4096];
     if (fread(&size, sizeof(size), 1, stdin) != 1)
-        return 4;
+        return UNAVAILABLE;
     size_t length = be16toh(size);
-    if (length < 3 || length > sizeof(request) ||
-        fread(request, length, 1, stdin) != 1 || request[length - 1] != '\0')
-        return 4;
+    if (length < 4 || length > sizeof(request) ||
+        fread(request, length, 1, stdin) != 1)
+        return UNAVAILABLE;
 
     char *end = request + length;
-    char *source = request + strlen(request) + 1;
-    if (source >= end)
-        return 4;
-    char *destination = source + strlen(source) + 1;
-    if (destination >= end || destination + strlen(destination) + 1 != end)
-        return 4;
+    char *base = request + 1;
+    char *source = memchr(base, 0, end - base);
+    if (!source)
+        return DENIED;
+    source++;
+    char *rest = memchr(source, 0, end - source);
+    if (!rest)
+        return DENIED;
+    rest++;
 
-    int root = workspace_root(request);
+    int root = workspace_root(base);
     if (root < 0)
         return failure();
+    if (request[0] != 'I')
+        return operate(root, request[0], source, rest, end - rest);
+
+    if (rest == end || memchr(rest, 0, end - rest) != end - 1)
+        return DENIED;
     struct object from = {0}, to = {0};
-    if (resolve(root, source, 0, &from) || resolve(root, destination, 1, &to))
+    if (resolve(root, source, 0, &from) || resolve(root, rest, 1, &to))
         return failure();
 
-    unsigned char reply[36] = {0, 34};
-    encode(reply + 2, &from);
-    encode(reply + 19, &to);
-    return fwrite(reply, sizeof(reply), 1, stdout) == 1 ? 0 : 4;
+    unsigned char data[34];
+    encode(data, &from);
+    encode(data + 17, &to);
+    return reply(data, sizeof(data));
 }

@@ -20,7 +20,7 @@ Implement `ExOS.Capability` and call `ExOS.Capability.Registry.register(MyRead)`
 | `effects`, `idempotent`, `approval`, `rollback` | Reads require `:read_only`, `true`, `:none` and `:not_applicable`. Destructive operations require `:destructive`, `false`, `:required` and `:unsupported`. |
 | `failure_codes` | A nonempty list of distinct handler failures drawn from `:not_found`, `:unavailable`, `:limit_exceeded` and `:failed`. |
 
-Both schemas use string keys, with exactly `type: "object"`, `properties`, `required` and `additionalProperties: false`. List up to 32 properties. Each property declares a boolean, integer or string type. Strings also require `maxLength` from 1 through 4096 Unicode code points. Integers must fit the ExOS canonical JSON range of ±(2⁵³ − 1). Unsupported keywords, nested values and undeclared fields are rejected. For example, the fixture accepts this input schema.
+Both schemas use string keys, with exactly `type: "object"`, `properties`, `required` and `additionalProperties: false`. List up to 32 properties. Each property declares a boolean, integer or string type. Strings also require `maxLength` from 1 through 4096 Unicode code points. Integers must fit the ExOS canonical JSON range of ±(2⁵³ − 1). Only result schemas also accept arrays of strings. Use `type: "array"`, `maxItems` from 1 through 32 and an `items` string schema with `maxLength` from 1 through 255. The [workspace listing](workspace.md) uses this form. Unsupported keywords, other nested values and undeclared fields are rejected. For example, the fixture accepts this input schema.
 
 ```json
 {

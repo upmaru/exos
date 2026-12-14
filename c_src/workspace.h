@@ -46,6 +46,8 @@ static int resolve(int root, char *path, int destination, struct object *out) {
         if (slash)
             *slash = '\0';
         fd = beneath(root, slash ? path : ".", O_DIRECTORY);
+        if (slash)
+            *slash = '/';
         if (fd < 0)
             return -1;
 
