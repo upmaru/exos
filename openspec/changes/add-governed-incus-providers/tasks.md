@@ -1,6 +1,6 @@
 # Tasks
 
-Start after the ExOS MVP qualifies authenticated discovery and execution, scoped policy, approvals, audit and recovery, and after `record-system-operations` supplies persistent storage and operation history. The Macus, Opsmaru, `opsmaru-incus` and Tama Dex tasks require changes in their owning repositories. Record installed and hardware evidence separately from fixture results. Qualify tasks 2.2 to 2.4 together against a scripted Incus backend that records each native request and counts submissions.
+Start after the ExOS MVP qualifies authenticated discovery and execution, scoped policy, approvals, audit and recovery, and verify [operation history and recovery](design.md#operation-history-and-recovery) against the owning checklists. Implement the provider projections alongside the execution journal. Qualify recovery before enabling governed create. The Macus, Opsmaru, `opsmaru-incus` and Tama Dex tasks require changes in their owning repositories. Record installed and hardware evidence separately from fixture results. Qualify tasks 2.2 to 2.4 together against a scripted Incus backend that records each native request and counts submissions.
 
 ## 1. Deployment policy
 

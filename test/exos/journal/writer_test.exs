@@ -34,8 +34,8 @@ defmodule ExOS.Journal.WriterTest do
 
   defp admit(id, opts) do
     Journal.admit(
-      %{gateway: "macus", assertion_id: id, expires_at: now() + 60_000},
-      %{kind: "routed_request", gateway: "macus", principal: "owner"},
+      %ExOS.Assertion{gateway: "macus", id: id, deadline: now() + 60_000, principal: "owner"},
+      %{},
       Keyword.put(opts, :writer, @writer)
     )
   end
