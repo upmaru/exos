@@ -140,6 +140,8 @@ defmodule ExOS.Capability.Audit do
               :unavailable,
               :limit_exceeded,
               :failed,
+              :incomplete,
+              :transfer_limit,
               :indeterminate,
               :approval_required
             ],

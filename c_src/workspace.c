@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-enum status { NOT_FOUND = 2, DENIED, UNAVAILABLE, LIMIT, UNCERTAIN };
+enum status { NOT_FOUND = 2, DENIED, UNAVAILABLE, LIMIT, UNCERTAIN, INCOMPLETE };
 
 static int failure(void) {
     switch (errno) {
@@ -33,7 +33,7 @@ static void encode(unsigned char *p, const struct object *object) {
     memcpy(p + 9, &inode, 8);
 }
 
-// One bounded packet per process. NULs delimit the root and relative paths.
+// One bounded request header per process. Upload bodies follow in frames. NULs delimit the root and relative paths.
 // Everything after the final delimiter is binary data, never a path.
 int main(void) {
     alarm(3);

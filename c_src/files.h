@@ -150,15 +150,18 @@ static int change_mode(const struct object *obj, const char *bytes, size_t lengt
 }
 
 #include "actions.h"
+#include "transfer.h"
 
 static int operate(int root, char op, char *path, char *payload, size_t length) {
     struct object obj = {0};
     if (!*path || (!strcmp(path, ".") && op != 'L' && op != 'S'))
         return DENIED;
-    if (resolve(root, path, op == 'W' || op == 'D', &obj))
+    if (resolve(root, path, op == 'W' || op == 'D' || op == 'U', &obj))
         return failure();
 
     switch (op) {
+    case 'B': return download(&obj, payload, length);
+    case 'U': return upload(root, path, &obj, payload, length);
     case 'P':
     case 'M':
         if (length < 2 || memchr(payload, 0, length) != payload + length - 1)

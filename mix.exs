@@ -97,6 +97,7 @@ defmodule Mix.Tasks.Compile.Workspace do
       "c_src/workspace.h",
       "c_src/files.h",
       "c_src/actions.h",
+      "c_src/transfer.h",
       "mix.exs"
     ]
 

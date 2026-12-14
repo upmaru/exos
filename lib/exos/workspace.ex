@@ -28,6 +28,15 @@ defmodule ExOS.Workspace do
      %{"entries" => @names, "truncated" => @boolean}},
     {ExOS.Workspace.Read, :read, ?R, "Read a workspace file as Base64.",
      "Requires a regular file of at most 3072 bytes.", %{}, %{"content_base64" => @string}},
+    {ExOS.Workspace.Download, :download, ?B, "Read a bounded byte range of a workspace file.",
+     "Supply a zero-based offset and a limit of 1 to 3072 bytes. Decode content_base64 and continue at next_offset until eof.",
+     %{"offset" => @integer, "limit" => @integer},
+     %{
+       "content_base64" => @string,
+       "next_offset" => @integer,
+       "eof" => @boolean,
+       "truncated" => @boolean
+     }},
     {ExOS.Workspace.Metadata, :metadata, ?S, "Inspect a workspace file or directory.",
      "Use . for the root. Mode is four octal digits. Size is in bytes.", %{},
      %{"type" => %{"type" => "string", "maxLength" => 9}, "mode" => @mode, "bytes" => @integer}},
@@ -58,7 +67,7 @@ defmodule ExOS.Workspace do
      %{"mode" => @mode}, %{"mode" => @mode}}
   ]
 
-  def modules, do: Enum.map(@operations, &elem(&1, 0))
+  def modules, do: [ExOS.Workspace.Upload | Enum.map(@operations, &elem(&1, 0))]
 
   for {module, action, op, description, usage, extra, result} <- @operations do
     defmodule module do
@@ -79,7 +88,7 @@ defmodule ExOS.Workspace do
   @doc false
   def descriptor({action, description, usage, extra, result}) do
     id = "workspace.#{action}"
-    read? = action in [:list, :read, :metadata, :search]
+    read? = action in [:list, :read, :download, :metadata, :search]
     approval = if read?, do: "", else: " Requires single-use approval for the exact input."
 
     %{
@@ -119,6 +128,12 @@ defmodule ExOS.Workspace do
     end
   end
 
+  defp payload(?B, %{"offset" => offset, "limit" => limit})
+       when offset >= 0 and limit in 1..3072 and offset + limit <= 9_007_199_254_740_991,
+       do: {:ok, <<offset::64, limit::16>>}
+
+  defp payload(?B, _), do: {:error, :limit_exceeded}
+
   defp payload(?W, %{"content_base64" => text}) do
     with {:ok, bytes} <- Base.decode64(text),
          ^text <- Base.encode64(bytes) do
@@ -133,6 +148,16 @@ defmodule ExOS.Workspace do
   defp payload(?F, _), do: {:error, :unavailable}
   defp payload(?C, %{"mode" => mode}), do: {:ok, mode}
   defp payload(_, _), do: {:ok, ""}
+
+  defp decode(?B, <<more, bytes::binary>>, input, _) when more in [0, 1] do
+    {:ok,
+     %{
+       "content_base64" => Base.encode64(bytes),
+       "next_offset" => input["offset"] + byte_size(bytes),
+       "eof" => more == 0,
+       "truncated" => more == 1
+     }}
+  end
 
   defp decode(op, "ok", input, _) when op in [?P, ?M],
     do: {:ok, Map.take(input, ["path", "destination"])}
