@@ -31,6 +31,7 @@ defmodule ExOS.MixProject do
       {:phoenix_ecto, "~> 4.7"},
       {:ecto_sql, "~> 3.13"},
       {:ecto_sqlite3, "~> 0.22"},
+      {:eventful, "~> 3.4"},
       {:bandit, "~> 1.8"},
       {:tama_dex, "~> 0.3.0"},
       {:teals, "~> 0.3.0"},

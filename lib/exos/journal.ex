@@ -24,9 +24,8 @@ defmodule ExOS.Journal do
 
   import Ecto.Query
 
-  alias ExOS.CanonicalJSON
+  alias ExOS.{Assertion, CanonicalJSON, Principal, Repo}
   alias ExOS.Journal.{AssertionUse, Entry, Writer}
-  alias ExOS.Repo
 
   @genesis String.duplicate("0", 64)
   @domain "exos-journal/1" <> <<0>>
@@ -84,20 +83,31 @@ defmodule ExOS.Journal do
   A second claim of the same `(gateway, assertion ID)` is `:assertion_replayed` and
   leaves nothing behind. Expired claims are pruned in the same transaction.
   """
-  @spec admit(
-          %{gateway: String.t(), assertion_id: String.t(), expires_at: integer()},
-          attrs(),
-          keyword()
-        ) ::
+  @spec admit(Assertion.t(), map(), keyword()) ::
           {:ok, Entry.t()}
           | {:error, :assertion_replayed | :clock_unreliable | :journal_unavailable}
-  def admit(claim, attrs, opts \\ []) do
+  def admit(%Assertion{} = assertion, metadata, opts) do
     now = Keyword.get_lazy(opts, :now, &now/0)
     skew = Keyword.get(opts, :skew_ms, 30_000)
+
+    claim = %{
+      gateway: assertion.gateway,
+      assertion_id: assertion.id,
+      expires_at: assertion.deadline + skew
+    }
+
+    attrs = %{
+      kind: "routed_request",
+      principal: assertion.principal,
+      target: assertion.target,
+      gateway: assertion.gateway,
+      metadata: metadata
+    }
 
     fn ->
       with :ok <- prune_claims(now, skew),
            :ok <- unclaimed(claim),
+           :ok <- remember_principal(assertion.principal),
            {:ok, entry} <- insert_entry(attrs, now),
            {:ok, _} <- claim |> Map.put(:journal_sequence, entry.sequence) |> insert_claim() do
         {:ok, entry}
@@ -105,6 +115,20 @@ defmodule ExOS.Journal do
     end
     |> Writer.run(writer_opts(opts))
     |> unavailable_unless([:assertion_replayed, :clock_unreliable])
+  end
+
+  # Called only for an authenticated request in the replay claim transaction.
+  defp remember_principal("system:exos"), do: {:error, :reserved_principal}
+
+  defp remember_principal(key) do
+    case Repo.get_by(Principal, key: key) do
+      nil ->
+        Repo.insert!(%Principal{key: key, kind: Principal.kind(key)})
+        :ok
+
+      %Principal{} ->
+        :ok
+    end
   end
 
   # Another writer job may have advanced the high-water mark since admission

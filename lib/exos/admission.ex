@@ -106,6 +106,8 @@ defmodule ExOS.Admission do
     end
   end
 
+  defp authenticated(%Assertion{principal: "system:exos"}, _, _, _), do: mismatch("principal")
+
   defp authenticated(assertion, request, mode, context) do
     with :ok <- audience(assertion, context.seed),
          :ok <- clock(context),
@@ -235,21 +237,9 @@ defmodule ExOS.Admission do
   defp finish(_, _, {:delivery, _}, _), do: {:error, Error.new(:host_not_routed)}
 
   defp finish(assertion, route, _, %{now: now, skew: skew, opts: opts}) do
-    claim = %{
-      gateway: assertion.gateway,
-      assertion_id: assertion.id,
-      expires_at: assertion.deadline + skew
-    }
+    opts = Keyword.put(journal_opts(opts, now), :skew_ms, skew)
 
-    entry = %{
-      kind: "routed_request",
-      target: assertion.target,
-      principal: assertion.principal,
-      gateway: assertion.gateway,
-      metadata: routed_metadata(assertion, route)
-    }
-
-    case Journal.admit(claim, entry, Keyword.put(journal_opts(opts, now), :skew_ms, skew)) do
+    case Journal.admit(assertion, routed_metadata(assertion, route), opts) do
       {:ok, journal_entry} ->
         {:ok,
          %Admitted{assertion: assertion, route: route, journal_sequence: journal_entry.sequence}}

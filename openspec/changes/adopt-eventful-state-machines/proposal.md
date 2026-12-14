@@ -8,7 +8,7 @@ ExOS core already keeps its state in Ecto with SQLite and records a hash-chained
 
 ## What Changes
 
-- **One rule.** Every ExOS record with a lifecycle has a `current_state` governed by an eventful transitions module, with an optimistic `lock_version`, and changes state only through `Eventful.Transit.perform/4`.
+- **One rule.** Every ExOS record with a lifecycle has a `current_state` governed by an eventful transitions module, with an optimistic `lock_version`, and changes state through `ExOS.Lifecycle.transition/3`. The journal writer runs the record’s Eventful Multi and journal append together.
 - **Principals as actors.** Eventful requires an actor. `principals` holds every principal ExOS has verified, keyed as the assertion names it: the owner (`macus-owner:<uid>` when Macus asserts its Mac user), agents (`agent:claude`), gateways, and `system:exos` for ExOS's own transitions such as expiry or a restart marking a step `unknown`.
 - **The journal commits with the transition.** A transition and its journal entry commit in one transaction, serialized through the journal writer, so the journal never misses a transition or records one that rolled back.
 - **Graphs per change.** This change lists the graphs for records in this PR's changes. Upmaru/exos#5 and #12 records adopt the same rule when they are implemented.

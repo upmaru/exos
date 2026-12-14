@@ -48,7 +48,7 @@ pkgs.testers.runNixOSTest {
     imports = [ ../modules/exos.nix ];
     services.exos.enable = true;
     services.exos.seedFile = "${gateway}/seed.json";
-    environment.systemPackages = [ pkgs.curl pkgs.iproute2 pkgs.jq ];
+    environment.systemPackages = [ pkgs.curl pkgs.iproute2 pkgs.jq pkgs.sqlite ];
   };
 
   testScript = ''
@@ -81,6 +81,17 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(admission(f"-H 'exos-assertion: {assertion}'"), "401")
         machine.succeed("jq -e '.error.code == \"assertion_replayed\"' /tmp/body")
 
+    def actors() -> str:
+        return machine.succeed(
+            "sqlite3 -readonly /var/lib/exos/exos.db "
+            '"SELECT key, kind, id FROM principals ORDER BY key"'
+        ).strip()
+
+    with subtest("Admission records the owner alongside the system principal"):
+        identities = actors()
+        t.assertEqual([row.split("|")[:2] for row in identities.splitlines()],
+                      [["owner", "owner"], ["system:exos", "system"]])
+
     def beam_pid() -> str:
         pid = machine.succeed("systemctl show exos -p MainPID --value").strip()
         machine.succeed(f"test \"$(cat /proc/{pid}/comm)\" = beam.smp")
@@ -94,6 +105,7 @@ pkgs.testers.runNixOSTest {
         # Count the version line of the release, not the systemd job line for the unit.
         machine.wait_until_succeeds("journalctl -b -u exos | grep -c 'Starting ExOS [0-9]' | grep -x 2")
         assert beam_pid() != original
+        t.assertEqual(actors(), identities)
         machine.wait_until_succeeds(f"curl -s --unix-socket {socket} http://localhost/admission")
         t.assertEqual(admission(f"-H 'exos-assertion: {assertion}'"), "401")
         machine.succeed("jq -e '.error.code == \"assertion_replayed\"' /tmp/body")
