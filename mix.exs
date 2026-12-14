@@ -4,6 +4,7 @@ defmodule ExOS.MixProject do
   def project do
     [
       app: :exos,
+      compilers: [:workspace] ++ Mix.compilers(),
       version: "0.1.0-dev",
       elixir: "~> 1.19",
       elixirc_paths: elixirc_paths(Mix.env()),
@@ -84,4 +85,28 @@ defmodule ExOS.MixProject do
       _ -> Mix.raise("Invalid migration filename #{file}. Use mix ecto.gen.migration <name>.")
     end
   end
+end
+
+defmodule Mix.Tasks.Compile.Workspace do
+  use Mix.Task.Compiler
+
+  @impl true
+  def run(_) do
+    inputs = ["c_src/workspace.c", "c_src/workspace.h", "mix.exs"]
+    output = "priv/workspace"
+
+    if :os.type() == {:unix, :linux} and Mix.Utils.stale?(inputs, [output]) do
+      args = ~w(-std=c11 -O2 -Wall -Wextra -Werror c_src/workspace.c -o) ++ [output]
+
+      case System.cmd(System.get_env("CC", "cc"), args, stderr_to_stdout: true) do
+        {_, 0} -> {:ok, []}
+        {message, _} -> Mix.raise(message)
+      end
+    else
+      {:noop, []}
+    end
+  end
+
+  @impl true
+  def clean, do: File.rm("priv/workspace")
 end

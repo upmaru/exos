@@ -7,3 +7,6 @@
 !lib/**
 !priv/
 !priv/**
+priv/workspace
+!c_src/
+!c_src/**
