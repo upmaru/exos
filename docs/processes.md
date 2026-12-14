@@ -83,6 +83,10 @@ Policy and schema checks precede approval. The binding rechecks the pin,
 operands and directory on execution, so an invalid request can consume an
 approval without launching.
 
+The deadline and wait status are independent. If a program exits just as
+the helper enforces the timeout, `reason` remains `timeout` and the result
+preserves its actual exit code with signal 0.
+
 A failed setup or exec returns `unavailable`. A program that actually exits
 with status 126 returns `exited` and 126. The outer dispatch budget still
 applies to the encoded response and the entire operation. If the worker

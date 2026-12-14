@@ -111,7 +111,7 @@ defmodule ExOS.Process.Program do
          {:ok, argv} <- arguments(program.argv, input),
          payload = IO.iodata_to_binary([digest, path, 0, argv]),
          {:ok, bytes} <- Resolver.run_program(input["workspace"], input["directory"], payload) do
-      decode(bytes)
+      decode_result(bytes)
     else
       {:error, code} when code in [:not_found, :failed] -> {:error, code}
       _ -> {:error, :unavailable}
@@ -121,14 +121,18 @@ defmodule ExOS.Process.Program do
   def execute(_, _, _), do: {:error, :unavailable}
 
   # The helper frames the two binary prefixes separately from the wait status.
-  defp decode(<<reason, code, flags, size::16, out::binary-size(size), err::binary>>)
-       when is_map_key(@reasons, reason) and flags in 0..3 and size <= 3072 and
-              byte_size(err) <= 3072 do
+  @doc false
+  def decode_result(
+        <<reason, code, signal, flags, size::16, out::binary-size(size), err::binary>>
+      )
+      when is_map_key(@reasons, reason) and flags in 0..3 and signal in 0..64 and
+             (signal == 0 or code == 0) and size <= 3072 and
+             byte_size(err) <= 3072 do
     {:ok,
      %{
        "reason" => Map.fetch!(@reasons, reason),
-       "exit_status" => if(reason == 0, do: code, else: -1),
-       "signal" => if(reason == 0, do: 0, else: code),
+       "exit_status" => if(signal == 0, do: code, else: -1),
+       "signal" => signal,
        "stdout_truncated" => flags in [1, 3],
        "stderr_truncated" => flags in [2, 3],
        "stdout_base64" => Base.encode64(out),
@@ -136,7 +140,7 @@ defmodule ExOS.Process.Program do
      }}
   end
 
-  defp decode(_), do: {:error, :failed}
+  def decode_result(_), do: {:error, :failed}
 
   defp arguments(template, input) do
     Enum.reduce_while(template, {:ok, []}, fn item, {:ok, acc} ->

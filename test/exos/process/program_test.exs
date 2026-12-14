@@ -71,6 +71,16 @@ defmodule ExOS.Process.ProgramTest do
 
   defp run_approved(input), do: Dispatcher.dispatch(@caller, @op, "2", input, approve(input))
 
+  test "a deadline can race a normal exit without converting the code into a signal" do
+    assert {:ok, %{"reason" => "timeout", "exit_status" => 126, "signal" => 0}} =
+             Program.decode_result(<<2, 126, 0, 0, 0::16>>)
+
+    assert {:ok, %{"reason" => "timeout", "exit_status" => -1, "signal" => 9}} =
+             Program.decode_result(<<2, 0, 9, 0, 0::16>>)
+
+    assert {:error, :failed} = Program.decode_result(<<2, 126, 9, 0, 0::16>>)
+  end
+
   test "typed, closed inputs and both resources are required even to request approval" do
     input = install(Reporter, "/opt/exos-argv", String.duplicate("a", 64)) |> Map.put("count", 3)
 
@@ -227,13 +237,14 @@ defmodule ExOS.Process.ProgramTest do
         end
       end
 
-      test "reaps the whole detached tree before returning on exit, file limit and timeout",
+      test "reaps the whole detached tree before returning on exit, resource limits and timeout",
            ctx do
         {_, input} = fixture(ctx.tmp_dir)
 
         for {mode, reason, status, signal} <- [
               {"exit", "exited", 0, 0},
               {"file", "file_size_limit", -1, 25},
+              {"cpu", "cpu_limit", -1, 24},
               {"timeout", "timeout", -1, 9}
             ] do
           assert {:ok, %{result: result}} =

@@ -151,15 +151,18 @@ static int report(enum outcome reason, int status, struct stream *out, struct st
         if (capture(err))
             return UNCERTAIN;
 
-    unsigned char packet[5 + 2 * STREAM_LIMIT];
+    // An observed deadline and the eventual wait status are independent.
+    // A leader may exit normally between the deadline check and SIGKILL.
+    unsigned char packet[6 + 2 * STREAM_LIMIT];
     packet[0] = reason;
-    packet[1] = WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status);
-    packet[2] = out->truncated | (err->truncated << 1);
+    packet[1] = WIFEXITED(status) ? WEXITSTATUS(status) : 0;
+    packet[2] = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+    packet[3] = out->truncated | (err->truncated << 1);
     uint16_t length = htobe16(out->used);
-    memcpy(packet + 3, &length, sizeof(length));
-    memcpy(packet + 5, out->bytes, out->used);
-    memcpy(packet + 5 + out->used, err->bytes, err->used);
-    return reply(packet, 5 + out->used + err->used);
+    memcpy(packet + 4, &length, sizeof(length));
+    memcpy(packet + 6, out->bytes, out->used);
+    memcpy(packet + 6 + out->used, err->bytes, err->used);
+    return reply(packet, 6 + out->used + err->used);
 }
 
 static int launch(int binary, char **argv) {

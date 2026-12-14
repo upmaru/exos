@@ -49,7 +49,10 @@ static int tree(const char *mode) {
         return 1;
     printf("%d %d %d\n", getpid(), child, descendant);
     fflush(stdout);
-    if (!strcmp(mode, "cancel")) {
+    if (!strcmp(mode, "cpu")) {
+        // Consume actual CPU time until the kernel enforces RLIMIT_CPU.
+        for (;;) {}
+    } else if (!strcmp(mode, "cancel")) {
         int fd = open("pids", O_CREAT | O_EXCL | O_WRONLY, 0600);
         if (fd < 0 || dprintf(fd, "%d %d %d", getpid(), child, descendant) < 0)
             return 1;
