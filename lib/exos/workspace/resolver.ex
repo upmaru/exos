@@ -55,7 +55,18 @@ defmodule ExOS.Workspace.Resolver do
 
   def operate(_, _, _, _), do: {:error, :invalid_path}
 
-  defp validate_operation_path(op, ".") when op in [?L, ?S], do: :ok
+  @doc false
+  def run_program(workspace, directory, payload)
+      when is_binary(directory) and byte_size(payload) <= 4096 do
+    with {:ok, root} <- root(workspace),
+         :ok <- validate_operation_path(?E, directory) do
+      request(:os.type(), [?E, root, 0, directory, 0, payload])
+    end
+  end
+
+  def run_program(_, _, _), do: {:error, :invalid_path}
+
+  defp validate_operation_path(op, ".") when op in [?L, ?S, ?E], do: :ok
   defp validate_operation_path(_, path), do: validate(path)
 
   defp root(workspace) do

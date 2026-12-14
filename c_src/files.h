@@ -149,17 +149,19 @@ static int change_mode(const struct object *obj, const char *bytes, size_t lengt
     return reply("ok", 2);
 }
 
+#include "process.h"
 #include "actions.h"
 #include "transfer.h"
 
 static int operate(int root, char op, char *path, char *payload, size_t length) {
     struct object obj = {0};
-    if (!*path || (!strcmp(path, ".") && op != 'L' && op != 'S'))
+    if (!*path || (!strcmp(path, ".") && op != 'L' && op != 'S' && op != 'E'))
         return DENIED;
     if (resolve(root, path, op == 'W' || op == 'D' || op == 'U', &obj))
         return failure();
 
     switch (op) {
+    case 'E': return run_program(&obj, payload, length);
     case 'B': return download(&obj, payload, length);
     case 'U': return upload(root, path, &obj, payload, length);
     case 'P':
