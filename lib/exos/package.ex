@@ -1,7 +1,7 @@
 defmodule ExOS.Package do
   @moduledoc """
-  Read-only package discovery against a trusted host snapshot. The host supplies
-  the locked Nix index and current profile together. Requests never evaluate Nix.
+  Pinned discovery and profile-scoped selection. Only the operator supplies
+  catalogs and filesystem bindings. Requests never evaluate Nix.
   """
 
   alias ExOS.CanonicalJSON
@@ -51,20 +51,29 @@ defmodule ExOS.Package do
     key = {target, profile}
 
     with %{^key => snapshot} <- Application.get_env(:exos, __MODULE__, %{}),
-         %{index: json, system: system, generation: generation, installed: installed} <- snapshot,
-         %{pin: %{"rev" => rev, "narHash" => hash}} <- snapshot,
-         true <- system in ["aarch64-linux", "x86_64-linux"],
-         true <- is_binary(json) and byte_size(json) <= 65_536,
-         {:ok, %{"system" => ^system, "rev" => ^rev, "narHash" => ^hash, "packages" => packages}} <-
-           CanonicalJSON.decode_canonical(json),
-         true <- valid_source?(rev, hash) and valid_packages?(packages),
-         true <- valid_generation?(generation, installed, packages) do
-      source = %{"profile" => profile, "system" => system, "revision" => rev, "nar_hash" => hash}
-      {:ok, %{source: source, packages: packages, generation: generation, installed: installed}}
+         {:ok, source, packages} <- catalog(snapshot),
+         {:ok, current} <- current(snapshot, key, packages) do
+      source = Map.put(source, "profile", profile)
+      {:ok, Map.merge(current, %{source: source, packages: packages})}
     else
       _ -> {:error, :unavailable}
     end
   end
+
+  @doc false
+  def catalog(%{index: json, system: system, pin: %{"rev" => rev, "narHash" => hash}}) do
+    with true <- system in ["aarch64-linux", "x86_64-linux"],
+         true <- is_binary(json) and byte_size(json) <= 65_536,
+         {:ok, %{"system" => ^system, "rev" => ^rev, "narHash" => ^hash, "packages" => packages}} <-
+           CanonicalJSON.decode_canonical(json),
+         true <- valid_source?(rev, hash) and valid_packages?(packages) do
+      {:ok, %{"system" => system, "revision" => rev, "nar_hash" => hash}, packages}
+    else
+      _ -> :error
+    end
+  end
+
+  def catalog(_), do: :error
 
   defp valid_source?(rev, "sha256-" <> digest) when is_binary(rev) do
     Regex.match?(~r/\A[0-9a-f]{40}\z/, rev) and
@@ -86,13 +95,18 @@ defmodule ExOS.Package do
 
   defp valid_packages?(_), do: false
 
-  # 8.1 previews an install within one pin. The host provides membership at that pin.
-  defp valid_generation?(generation, installed, packages)
+  defp current(%{state: state}, key, packages),
+    do: __MODULE__.Profile.current(state, key, packages)
+
+  # An operator may expose a metadata-only snapshot without an activation binding.
+  defp current(%{generation: generation, installed: installed}, _key, packages)
        when byte_size(generation) in 1..128 and is_list(installed) and length(installed) <= 32 do
-    String.valid?(generation) and Enum.all?(installed, &Map.has_key?(packages, &1))
+    if String.valid?(generation) and Enum.all?(installed, &Map.has_key?(packages, &1)) do
+      {:ok, %{generation: generation, installed: installed}}
+    end
   end
 
-  defp valid_generation?(_, _, _), do: false
+  defp current(_, _, _), do: :error
 
   @doc false
   def resolve(context, %{"name" => name, "revision" => revision} = input) do

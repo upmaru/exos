@@ -24,18 +24,23 @@ defmodule ExOS.Package.Plan do
   @impl true
   def execute(context, input) do
     with {:ok, snapshot, selection, _description} <- Package.resolve(context, input) do
-      installed = selection["name"] in snapshot.installed
-
-      plan =
-        Map.merge(selection, %{
-          "target" => context.target,
-          "base_generation" => snapshot.generation,
-          "change" => if(installed, do: "unchanged", else: "install"),
-          "approval_required" => not installed
-        })
-
-      digest = :crypto.hash(:sha256, CanonicalJSON.encode!(plan)) |> Base.encode16(case: :lower)
-      {:ok, Map.put(plan, "plan_sha256", digest)}
+      {:ok, build(context, snapshot, selection)}
     end
+  end
+
+  @doc false
+  def build(context, snapshot, selection) do
+    installed = selection["name"] in snapshot.installed
+
+    plan =
+      Map.merge(selection, %{
+        "target" => context.target,
+        "base_generation" => snapshot.generation,
+        "change" => if(installed, do: "unchanged", else: "install"),
+        "approval_required" => not installed
+      })
+
+    digest = :crypto.hash(:sha256, CanonicalJSON.encode!(plan)) |> Base.encode16(case: :lower)
+    Map.put(plan, "plan_sha256", digest)
   end
 end

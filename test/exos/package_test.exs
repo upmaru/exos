@@ -2,15 +2,16 @@ defmodule ExOS.PackageTest do
   use ExOS.DataCase
 
   alias ExOS.{CanonicalJSON, Dispatcher, Package}
-  alias ExOS.Capability.Registry
-  alias ExOS.Package.{Metadata, Plan, Search}
+  alias ExOS.Capability.{Approvals, Registry}
+  alias ExOS.Package.{Install, Metadata, Plan, Profile, Search}
 
-  @operations [Search, Metadata, Plan]
+  @reads [Search, Metadata, Plan, Package.List]
+  @operations [Install | @reads]
   @caller %{
     gateway: "local",
     target: "vm",
     principal: "agent",
-    scopes: ~w(package.search package.metadata package.plan)
+    scopes: ~w(package.search package.metadata package.plan package.install package.list)
   }
   @key {"vm", "dev"}
   @pin %{"rev" => String.duplicate("a", 40), "narHash" => "sha256-" <> Base.encode64(<<0::256>>)}
@@ -32,7 +33,8 @@ defmodule ExOS.PackageTest do
 
   setup do
     previous =
-      for module <- [Dispatcher, Package], do: {module, Application.fetch_env(:exos, module)}
+      for module <- [Dispatcher, Package, Approvals],
+          do: {module, Application.fetch_env(:exos, module)}
 
     on_exit(fn ->
       for module <- @operations, do: Registry.withdraw(module.descriptor().operation_id)
@@ -81,7 +83,7 @@ defmodule ExOS.PackageTest do
 
     assert byte_size(plan["plan_sha256"]) == 64
     assert Application.fetch_env!(:exos, Package) == %{@key => @snapshot}
-    assert Enum.all?(@operations, &(&1.descriptor().effects == :read_only))
+    assert Enum.all?(@reads, &(&1.descriptor().effects == :read_only))
   end
 
   test "membership and the active generation affect the preview" do
@@ -154,6 +156,128 @@ defmodule ExOS.PackageTest do
       assert {:error, %{code: :unavailable}} = search("")
     end
   end
+
+  @owner %{@caller | principal: "owner", scopes: ["approvals.decide"]}
+
+  describe "live profiles" do
+    @describetag :tmp_dir
+    setup %{tmp_dir: parent} do
+      on_exit(fn -> File.rm_rf!(parent) end)
+      File.chmod!(parent, 0o700)
+      bundle = Path.join(parent, "bundle")
+      for name <- ["git", "jq"], do: File.mkdir_p!(Path.join([bundle, "packages", name]))
+      File.write!(Path.join(bundle, "index.json"), @snapshot.index)
+      {:ok, dev} = Profile.provision(parent, @key, bundle, @snapshot.system, @pin)
+      {:ok, prod} = Profile.provision(parent, {"vm", "prod"}, bundle, @snapshot.system, @pin)
+      Application.put_env(:exos, Package, %{@key => dev, {"vm", "prod"} => prod})
+
+      Application.put_env(:exos, Approvals, %{
+        {"local", "owner", "vm", "package.install", "1"} => [
+          %{permissions: @owner.scopes, resources: %{"profile" => "dev"}}
+        ]
+      })
+
+      %{dev: dev, prod: prod, bundle: bundle}
+    end
+
+    test "install requires an exact approval and preserves previous selections", %{
+      dev: dev,
+      prod: prod,
+      tmp_dir: parent
+    } do
+      before = File.read_link!(Path.join(prod.state.root, "current"))
+      {input, id} = approved(@input)
+      assert {:ok, %{result: %{"packages" => []}}} = dispatch("list", %{"profile" => "dev"})
+      assert {:error, %{code: :approval_required}} = dispatch("install", input)
+      assert {:error, %{code: :approval_required}} = install(%{input | "name" => "jq"}, id)
+
+      assert {:ok, %{result: %{"generation" => first, "version" => "2.54.0"}}} =
+               install(input, id)
+
+      assert {:error, %{code: :approval_required}} = install(input, id)
+
+      assert {:ok, %{result: %{"change" => "unchanged", "base_generation" => ^first}}} =
+               dispatch("plan", @input)
+
+      {input, id} = approved(%{@input | "name" => "jq"})
+      assert {:ok, %{result: %{"generation" => second}}} = install(input, id)
+      refute first == second
+      assert {:ok, ^dev} = Profile.provision(parent, @key, dev.state.bundle, dev.system, dev.pin)
+
+      assert {:ok,
+              %{result: %{"packages" => ["git=2.54.0", "jq=1.8.2"], "generation" => ^second}}} =
+               dispatch("list", %{"profile" => "dev"})
+
+      assert File.read_link!(Path.join(prod.state.root, "current")) == before
+    end
+
+    test "neither profile paths nor unassigned resources can be supplied", %{prod: prod} do
+      {input, id} = approved(@input)
+
+      for profile <- ["prod", "../prod", "host", "guest", "core", "extension"] do
+        assert {:error, %{code: :unavailable}} = dispatch("list", %{"profile" => profile})
+
+        assert {:error, %{code: :unavailable}} =
+                 Dispatcher.dry_run(@caller, "package.install", "1", %{
+                   input
+                   | "profile" => profile
+                 })
+
+        assert {:error, %{code: :approval_required}} =
+                 install(%{input | "profile" => profile}, id)
+      end
+
+      assert {:error, %{code: :invalid_input}} =
+               dispatch("install", Map.put(input, "root", prod.state.root))
+
+      configure(prod)
+      assert {:error, %{code: :unavailable}} = dispatch("list", %{"profile" => "dev"})
+      assert {:error, %{code: :unavailable}} = install(input, id)
+    end
+
+    test "rejects stale plans and a missing pinned output leaves the prior selection intact", %{
+      bundle: bundle
+    } do
+      {stale, first} = approved(@input)
+      {jq, second} = approved(%{@input | "name" => "jq"})
+      assert {:ok, _} = install(jq, second)
+      assert {:error, %{code: :unavailable}} = install(stale, first)
+      {git, third} = approved(@input)
+      File.rmdir!(Path.join(bundle, "packages/git"))
+      assert {:error, %{code: :unavailable}} = install(git, third)
+
+      assert {:ok, %{result: %{"packages" => ["jq=1.8.2"]}}} =
+               dispatch("list", %{"profile" => "dev"})
+    end
+
+    test "a stale or redirected current pointer cannot escape the assigned root", %{
+      dev: dev,
+      prod: prod
+    } do
+      {input, id} = approved(@input)
+      current = Path.join(dev.state.root, "current")
+      File.rm!(current)
+      File.ln_s!(Path.join(prod.state.root, "current"), current)
+      assert {:error, %{code: :unavailable}} = dispatch("list", %{"profile" => "dev"})
+      assert {:error, %{code: :unavailable}} = install(input, id)
+    end
+
+    test "metadata-only snapshots cannot activate" do
+      configure(@snapshot)
+      {input, id} = approved(@input)
+      assert {:error, %{code: :unavailable}} = install(input, id)
+    end
+  end
+
+  defp approved(selection) do
+    assert {:ok, %{result: plan}} = dispatch("plan", selection)
+    input = Map.put(selection, "plan_sha256", plan["plan_sha256"])
+    assert {:ok, %{result: preview}} = Dispatcher.dry_run(@caller, "package.install", "1", input)
+    assert {:ok, :approve} = Approvals.decide(@owner, preview, :approve)
+    {input, preview.approval_id}
+  end
+
+  defp install(input, id), do: Dispatcher.dispatch(@caller, "package.install", "1", input, id)
 
   defp search(query), do: dispatch("search", %{"profile" => "dev", "query" => query})
 
