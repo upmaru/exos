@@ -169,7 +169,7 @@ Run `nix build -L --no-update-lock-file .#checks.x86_64-linux.service` on a Linu
 
 The operator stops `exos.service`, verifies that its socket has gone away and checks that the agent cannot read the credential, replace its directory entry or write policy. The operator starts the service again, verifies preserved journal identities and submits a fresh signed request. On a managed VM, provision a separate administrative console before enabling mutations. The generic VM's automatic observer login has no administrative privileges.
 
-The same service check runs the [VM agent workflow preflight](vm-agent-workflow.md) with an isolated release and a disposable signing key. External agent qualification remains a separate step.
+The same service check runs the [two-tool OpenCode workflow](vm-agent-workflow.md) with an isolated release and a disposable gateway key. The CLI, scripted model and standalone MCP gateway run on the test driver outside the guest. A [redacted transcript](vm-agent-workflow.md#redacted-transcript) records the verified results.
 
 ## Bootstrap evidence
 

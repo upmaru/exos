@@ -1,31 +1,71 @@
 # VM agent workflow
 
-[Task 10.1](../openspec/changes/establish-raspberry-pi-mvp/tasks.md) remains open. The [MVP design](../openspec/changes/establish-raspberry-pi-mvp/design.md#open-questions) selects an operator-provisioned standalone gateway for the external agent. Opsmaru enrollment comes later. The reference run requires a real coding agent whose only tools are the gateway's MCP `search` and `execute`.
+The [task 10.1](../openspec/changes/establish-raspberry-pi-mvp/tasks.md) test runs OpenCode 1.19.3 on the NixOS test driver, outside the x86-64 QEMU guest. The standalone gateway serves exactly two MCP tools over a private stdio pipe. ExOS core has no MCP listener. Opsmaru enrollment is a separate integration.
 
-## Repeat the host preflight
+```mermaid
+sequenceDiagram
+    participant C as OpenCode
+    participant G as Standalone gateway
+    participant H as ExOS on NixOS
+    participant O as Test operator
+    C->>G: search
+    G->>H: Signed POST /catalog/search
+    H-->>G: Visible contracts
+    G-->>C: Contract and permitted resource pin
+    C->>G: execute
+    G->>H: Signed POST /executions
+    H-->>G: 403 approval_required
+    G-->>C: Denied receipt
+    O->>H: Approve the exact preview for a fresh dispatch
+    C->>G: execute the reviewed input
+    G->>H: Signed POST /executions
+    H-->>G: Succeeded receipt and result
+    G->>H: Same dispatch with a new signature
+    H-->>G: Receipt only
+    G-->>C: Original result
+```
 
-Run `nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.service` on a Linux builder with KVM. The [service check](../nix/tests/service.nix) starts a separate instance of the packaged release under the service account with disposable state. It keeps the normal unit and its trust configuration separate. The [test client](../nix/tests/preflight.exs) uses a fresh ML-DSA-65 key and sends each operation through admission and delivery on that instance's Unix socket. The [operator fixture](../nix/tests/git.exs) provisions exact grants, creates the [host-side approval bindings](execution-intake.md#approved-writes) and sends signed mutations through the same socket. The fixture controls both requester and approver identities. Each write first returns 403 without approval. After approval, a new dispatch succeeds and a retry returns only the original receipt.
+## Repeat the run
 
-The following checkpoints passed on ARM64 Linux using the packaged release. The VM test emits lines prefixed with `preflight` for comparison.
+On a Linux builder with KVM, run `nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.service`. The [service check](../nix/tests/service.nix) pins OpenCode, the release, the package bundle and the VM to [flake.lock](../flake.lock). A cached result may skip execution. Use `--rebuild` for a fresh session if the result is already present.
 
-| Step | Signed HTTP observation | Local fixture observation |
-| --- | --- | --- |
-| Enrollment | A catalog request with a generation returned 400 `unsupported_execution_api` | The remaining calls used a disposable seed without enrollment |
-| Plan | `package.search` found Git at the locked revision. `package.plan` required approval | The entire local plan matched, including its digest and base generation |
-| Install | Discovery required approval. The approved `package.install` activated Git 2.54.0 | The generation stayed unchanged until approval. The adapter required explicit opt-in |
-| Clone | Search found `git.clone`. The approved call created `demo` at `72b1930baaa387ef03df18c020991b9ae2247b08` | The workspace stayed empty after the denied call |
-| Verify | Two `workspace.read` calls returned the expected README bytes and detached HEAD. `system.sample` v2 reported Linux memory and uptime, a BEAM process count and a running service | Both file reads matched the local dispatcher |
-| Process | Approved `process.echo` v2 ran in `demo` and exited zero | Both literal operands matched the exact expected output |
-| Withdrawal | A fresh `git.clone` search returned no hits | The operator removed the permitted source |
+- The [client harness](../nix/tests/standalone/client.py) starts an unmodified CLI with a temporary home and a scripted loopback model. Every tool-enabled model turn must offer exactly `standalone_search` and `standalone_execute`. The model consumes actual MCP results to select contract versions, the pinned package revision, the plan digest and the resource pins. The gateway includes the operator's public resource pin only after ExOS has disclosed the corresponding contract. It verifies the returned bytes, measurements and process outcome. This tests client interoperability and execution. It does not measure autonomous model planning.
+- The [single-session gateway](../nix/tests/standalone/gateway.py) binds its operator-launched pipe to one principal and target. It signs private API v1 requests with a disposable ML-DSA-65 key. The gateway and CLI are test-driver programs outside the release. A Unix socket inside the driver's private state directory connects to a dedicated QEMU virtio serial port. Only the service account and the test operator can access the guest device.
+- The [guest relay](../nix/tests/preflight.exs) checks the expected step and forwards the original signed bytes through admission and the packaged Unix socket. The [operator script](../nix/tests/git.exs) independently constructs exact inputs, grants, pins and [one-use decisions](execution-intake.md#approved-writes). A separate owner identity approves each write in the disposable instance after a denied attempt. The operator is scripted. The agent receives no signing key, owner scope or approval handle.
+- The gateway checks all three retries for the same execution ID and no result. The agent sees 20 tool calls, including three denials and the final empty search after withdrawal. A mismatch fails the run. The driver prints the checked transcript and selected preflight markers. Keep keys, assertions, raw bodies, file contents and process streams out of the record.
 
-## Qualification boundary
+## Redacted transcript
 
-The test client exercises signed HTTP. It serves no MCP and cannot establish which tools an external coding agent can discover or call. Keep the standalone gateway outside core and keep the instance gateway private. The [enrollment check](../openspec/changes/define-gateway-assertions/tasks.md) remains separate.
+Captured on 15 December 2026 from the [passing x86-64 NixOS job](https://github.com/upmaru/exos/actions/runs/49557502373/job/152587949124) at [`da50664`](https://github.com/upmaru/exos/commit/da50664075637ae4dc36a6408bb801e34b764b9c). The release was ExOS `0.1.0-dev` and the Nixpkgs revision was `9aa1957a97793db1ac0df0b9f6a9d1da286a24f9`. The two workspace calls read `demo/README.md` and `demo/.git/HEAD` in that order. Execution IDs vary on each run.
 
-## External run and evidence
+```text
+agent OpenCode 1.19.3 standalone gateway 1
+agent tools search execute
+agent search package.search v1
+agent execute package.search succeeded 01a27a04-9813-73a1-a7dd-0ce9b9671e9b
+agent search package.plan v1
+agent execute package.plan succeeded 01a27a04-98ff-7df7-ad33-aa1f0f31d1a3
+agent search package.install v1
+agent execute package.install denied approval_required
+agent execute package.install succeeded 01a27a04-9a3b-774a-be18-7ea6a0d165fa
+agent Git 2.54.0 generation 4f47002ebfd45db5bfe93222d746e370bc53ab6c931a4200feb964a0bf2a2307
+agent search git.clone v1
+agent execute git.clone denied approval_required
+agent execute git.clone succeeded 01a27a04-9dbd-7513-80a9-c30e7de8ebfa
+agent search workspace.read v1
+agent execute workspace.read succeeded 01a27a04-9f41-7a79-bff1-99e12b2b0457
+agent search workspace.read v1
+agent execute workspace.read succeeded 01a27a04-a01d-7490-8b67-877b9b098a54
+agent verified README and revision 72b1930baaa387ef03df18c020991b9ae2247b08
+agent search system.sample v2
+agent execute system.sample succeeded 01a27a04-a0ec-740b-8046-40585d9ab064
+agent verified Linux, BEAM and service
+agent search process.echo v2
+agent execute process.echo denied approval_required
+agent execute process.echo succeeded 01a27a04-a32e-780e-9b9a-94e399d45d02
+agent verified literal operands and exit 0
+agent search git.clone hidden after withdrawal
+agent complete 20 calls
+```
 
-1. Boot a fresh pinned reference VM and preserve its disk for task 10.2. Record the release, host generation, package pin, gateway and agent versions. Provision an independent operator channel, an empty profile, the reviewed [offline repository](package-planning.md#clone-an-approved-repository), the workspace and a [pinned process](processes.md). Keep keys and approval authority outside the agent.
-2. Connect the agent through the standalone gateway using operator-provisioned trust without an enrollment generation. Capture the complete MCP tool list, including pagination. Stop if other tools or direct host access are available. Record the chosen execution API and use each discovered contract version.
-3. Have the agent search for Git, plan the installation, request independent approval and execute the exact plan. Verify the returned generation and discover the enabled clone contract. Have it request approval and clone the granted source into a new directory.
-4. Have the agent verify the two files via workspace reads, inspect Linux and BEAM and execute the approved process. Compare the revision and process outcome with the fixture above. Preserve the checkout and grants for reboot verification.
-5. Capture the ordered tool names, operation IDs, decisions, receipt stages, generation, verified revision and safe correlation IDs. Omit assertions, keys, approval handles, private paths, file bytes, process streams and raw bodies. Keep an operator-readable pre-reboot correlation for task 10.2. A partial run leaves 10.1 unchecked.
+The service check also restarts the isolated release and rolls back the disposable profile. Task 10.2 requires a VM reboot, the same disk and a pre-reboot audit lookup. Run those checks before rollback when extending this test.
