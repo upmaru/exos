@@ -5,6 +5,7 @@ defmodule ExOS.Package do
   """
 
   alias ExOS.CanonicalJSON
+  alias ExOS.Package.{Activation, Profile}
 
   @doc false
   def descriptor(id, description, parameters, results) do
@@ -47,7 +48,19 @@ defmodule ExOS.Package do
 
   @doc false
   def exclusive(context, profile, fun) do
-    lock = {{__MODULE__, context.target, profile}, self()}
+    locked({context.target, profile}, fn ->
+      with {:ok, %{state: state} = current} <- snapshot(context, %{"profile" => profile}),
+           :ok <- Activation.reconcile(state.root, current.generation) do
+        fun.(current)
+      else
+        _ -> {:error, :unavailable}
+      end
+    end)
+  end
+
+  @doc false
+  def locked({target, profile}, fun) do
+    lock = {{__MODULE__, target, profile}, self()}
 
     case :global.trans(lock, fun, [node()], 0) do
       :aborted -> {:error, :unavailable}
@@ -75,7 +88,7 @@ defmodule ExOS.Package do
     key = {target, profile}
 
     case Application.get_env(:exos, __MODULE__, %{}) do
-      %{^key => %{state: state}} -> __MODULE__.Profile.current(state, key)
+      %{^key => %{state: state}} -> Profile.current(state, key)
       %{^key => config} -> static(config, profile)
       _ -> {:error, :unavailable}
     end
@@ -137,9 +150,13 @@ defmodule ExOS.Package do
   defp current(_, _), do: :error
 
   @doc false
-  def resolve(context, %{"name" => name, "revision" => revision} = input) do
-    with {:ok, snapshot} <- snapshot(context, input),
-         %{"revision" => ^revision} <- snapshot.source,
+  def resolve(context, input) do
+    with {:ok, snapshot} <- snapshot(context, input), do: resolve_in(snapshot, input)
+  end
+
+  @doc false
+  def resolve_in(snapshot, %{"name" => name, "revision" => revision}) do
+    with %{"revision" => ^revision} <- snapshot.source,
          {:ok, metadata} <- Map.fetch(snapshot.packages, name) do
       selection = Map.merge(snapshot.source, %{"name" => name, "version" => metadata["version"]})
       {:ok, snapshot, selection, metadata["description"]}

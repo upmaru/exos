@@ -12,6 +12,7 @@ defmodule ExOS.Package.Install do
       Package.selection(),
       %{
         "generation" => Package.string(128),
+        "change" => Package.string(9),
         "name" => Package.string(64),
         "version" => Package.string(128)
       }
@@ -20,18 +21,35 @@ defmodule ExOS.Package.Install do
 
   @impl true
   def execute(context, %{"profile" => profile} = input) do
-    Package.exclusive(context, profile, fn -> install(context, input) end)
+    Package.exclusive(context, profile, fn current ->
+      with {:ok, _, selection, _} <- Package.resolve_in(current, input),
+           {:ok, change, id} <- apply_plan(context, current, selection, input["plan_sha256"]) do
+        {:ok, Map.merge(selection, %{"generation" => id, "change" => change})}
+      end
+    end)
   end
 
-  defp install(context, %{"plan_sha256" => digest, "name" => name} = input) do
-    with {:ok, %{state: _} = snapshot, selection, _} <- Package.resolve(context, input),
-         %{"plan_sha256" => ^digest, "change" => "install"} <-
-           Plan.build(context, snapshot, selection),
-         {:ok, generation} <- Profile.install(snapshot, name) do
-      {:ok, Map.put(selection, "generation", generation)}
-    else
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, :unavailable}
+  defp apply_plan(context, current, selection, digest) do
+    case Plan.build(context, current, selection) do
+      %{"change" => "install", "plan_sha256" => ^digest} ->
+        with {:ok, id} <- Profile.install(current, selection["name"], context.correlation_id),
+             do: {:ok, "install", id}
+
+      %{"change" => "unchanged", "plan_sha256" => ^digest} ->
+        {:ok, "unchanged", current.generation}
+
+      %{"change" => "unchanged"} ->
+        # A retry can carry the original install digest. Prove that adding
+        # just this package at this pin yields the observed generation.
+        with {:ok, prior} <- Profile.prior_install(current, selection["name"]),
+             %{"plan_sha256" => ^digest} <- Plan.build(context, prior, selection) do
+          {:ok, "unchanged", current.generation}
+        else
+          _ -> {:error, :unavailable}
+        end
+
+      _ ->
+        {:error, :unavailable}
     end
   end
 end

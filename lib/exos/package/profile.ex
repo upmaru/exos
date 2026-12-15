@@ -5,6 +5,7 @@ defmodule ExOS.Package.Profile do
   """
 
   alias ExOS.{CanonicalJSON, Package}
+  alias ExOS.Package.Activation
 
   @enforce_keys [:key, :root, :bundle]
   defstruct @enforce_keys ++ [catalogs: %{}]
@@ -19,8 +20,7 @@ defmodule ExOS.Package.Profile do
     with true <- private?(parent) and is_list(alternatives) and length(alternatives) < 32,
          {:ok, catalogs} <- catalogs([{bundle, pin} | alternatives], system, profile),
          state = %__MODULE__{key: key, root: root, bundle: bundle, catalogs: catalogs},
-         :ok <- initialize(state),
-         {:ok, _} <- current(state, key) do
+         :ok <- Package.locked(key, fn -> reopen(state) end) do
       {:ok, %{state: state, system: system, pin: pin}}
     else
       _ -> {:error, :unavailable}
@@ -48,12 +48,21 @@ defmodule ExOS.Package.Profile do
     end)
   end
 
+  defp reopen(state) do
+    with :ok <- initialize(state),
+         {:ok, snapshot} <- current(state, state.key) do
+      Activation.reconcile(state.root, snapshot.generation)
+    end
+  end
+
   defp initialize(state) do
     case File.mkdir(state.root) do
       :ok ->
+        empty = generation(state, [])
+
         with :ok <- File.chmod(state.root, 0o700),
-             {:ok, _} <- activate(state, []) do
-          :ok
+             :ok <- File.mkdir(Path.join(state.root, empty)) do
+          File.ln_s(empty, Path.join(state.root, "current"))
         end
 
       {:error, :eexist} ->
@@ -76,7 +85,8 @@ defmodule ExOS.Package.Profile do
 
   def current(_, _), do: {:error, :unavailable}
 
-  defp retained(state, id) do
+  @doc false
+  def retained(state, id) do
     with true <- valid_id?(id),
          path = Path.join(state.root, id),
          true <- directory?(path),
@@ -134,7 +144,12 @@ defmodule ExOS.Package.Profile do
     end
   end
 
-  def change(snapshot, "rollback", id), do: retained(snapshot.state, id)
+  def change(snapshot, "rollback", id) do
+    if Activation.visible?(snapshot.state.root, id),
+      do: retained(snapshot.state, id),
+      else: {:error, :unavailable}
+  end
+
   def change(_, _, _), do: {:error, :unavailable}
 
   @doc false
@@ -145,6 +160,7 @@ defmodule ExOS.Package.Profile do
           entries
           |> Enum.filter(&(&1 > cursor and valid_id?(&1)))
           |> Enum.sort()
+          |> Stream.filter(&Activation.visible?(state.root, &1))
           |> Stream.filter(&match?({:ok, _}, retained(state, &1)))
           |> Enum.take(32)
 
@@ -161,62 +177,53 @@ defmodule ExOS.Package.Profile do
   end
 
   @doc false
-  def install(%{state: state, installed: installed, packages: packages}, name)
-      when is_map_key(packages, name) do
-    activate(state, Enum.sort([name | installed]))
+  def prior_install(snapshot, name) do
+    names = List.delete(snapshot.installed, name)
+    retained(snapshot.state, generation(snapshot.state, names))
   end
 
   @doc false
-  def commit("rollback", snapshot), do: publish(snapshot.state, snapshot.generation)
-  def commit(_, snapshot), do: activate(snapshot.state, snapshot.installed)
+  def install(snapshot, name, correlation) do
+    names = Enum.sort([name | snapshot.installed])
+    catalog = snapshot.state.catalogs[snapshot.pin]
 
-  # Retained selections may recur, including the empty generation after removal.
-  # Never overwrite a retained directory or follow an unexpected link.
-  defp activate(state, names) do
-    id = generation(state, names)
-    path = Path.join(state.root, id)
+    with {:ok, next} <- selection(snapshot.state, snapshot.pin, catalog, names) do
+      commit(snapshot, next, correlation)
+    end
+  end
 
+  @doc false
+  def commit(current, next, correlation) do
+    root = next.state.root
+    path = Path.join(root, next.generation)
+
+    with {:ok, kind} <- destination(next, path) do
+      prepare = &prepare(kind, next, path, &1)
+      Activation.run(current.generation, next, kind, correlation, prepare)
+    end
+  end
+
+  defp destination(next, path) do
     case File.lstat(path) do
       {:error, :enoent} ->
-        with :ok <- build(state, path, names), do: publish(state, id)
+        {:ok, :new}
 
       {:ok, %{type: :directory}} ->
-        with {:ok, _} <- retained(state, id), do: publish(state, id)
+        with {:ok, _} <- retained(next.state, next.generation), do: {:ok, :retained}
 
       _ ->
         {:error, :unavailable}
     end
   end
 
-  defp build(state, path, names) do
-    staging = Path.join(state.root, "staging-" <> token())
+  defp prepare(:retained, _, _, _), do: :ok
 
-    with true <- Enum.all?(names, &File.dir?(output(state, &1))),
-         :ok <- File.mkdir(staging),
-         true <- Enum.all?(names, &link(state, staging, &1)),
-         :ok <- File.rename(staging, path) do
-      :ok
-    else
-      _ ->
-        File.rm_rf(staging)
-        {:error, :unavailable}
+  defp prepare(:new, next, path, staging) do
+    with :ok <- File.mkdir(staging),
+         true <- Enum.all?(next.installed, &link(next.state, staging, &1)) do
+      File.rename(staging, path)
     end
   end
-
-  defp publish(state, id) do
-    next = Path.join(state.root, "next-" <> token())
-
-    with :ok <- File.ln_s(id, next),
-         :ok <- File.rename(next, Path.join(state.root, "current")) do
-      {:ok, id}
-    else
-      _ ->
-        File.rm(next)
-        {:error, :unavailable}
-    end
-  end
-
-  defp token, do: Base.encode16(:crypto.strong_rand_bytes(16))
 
   defp link(state, path, name) do
     File.ln_s(output(state, name), Path.join(path, name)) == :ok

@@ -2,7 +2,7 @@ defmodule ExOS.PackageTest do
   use ExOS.DataCase
 
   alias ExOS.{CanonicalJSON, Dispatcher, Package}
-  alias ExOS.Capability.{Approvals, Registry}
+  alias ExOS.Capability.{Approvals, Audit, Registry}
   alias ExOS.Package.{Install, Metadata, Plan, Profile, Search}
 
   @reads [Search, Metadata, Plan, Package.List, Package.Preview, Package.Generations]
@@ -34,7 +34,7 @@ defmodule ExOS.PackageTest do
 
   setup do
     previous =
-      for module <- [Dispatcher, Package, Approvals],
+      for module <- [Dispatcher, Package, Approvals, Audit],
           do: {module, Application.fetch_env(:exos, module)}
 
     on_exit(fn ->
@@ -179,6 +179,7 @@ defmodule ExOS.PackageTest do
         end
 
       Application.put_env(:exos, Approvals, approvals)
+      Application.put_env(:exos, Audit, %{{"local", "owner", "vm"} => ["journal.read"]})
 
       %{dev: dev, prod: prod, bundle: bundle}
     end
@@ -247,7 +248,14 @@ defmodule ExOS.PackageTest do
       assert {:error, %{code: :unavailable}} = install(stale, first)
       {git, third} = approved(@input)
       File.rmdir!(Path.join(bundle, "packages/git"))
-      assert {:error, %{code: :unavailable}} = install(git, third)
+      assert {:error, %{code: :unavailable, correlation_id: correlation}} = install(git, third)
+
+      assert {:ok, [intent, outcome]} =
+               Audit.lookup(%{@owner | scopes: ["journal.read"]}, correlation)
+
+      assert intent.metadata["approval_id"] == third
+      assert outcome.metadata["code"] == "unavailable"
+      assert outcome.metadata["intent_sequence"] == intent.sequence
 
       assert {:ok, %{result: %{"packages" => ["jq=1.8.2"]}}} =
                dispatch("list", %{"profile" => "dev"})
@@ -431,6 +439,142 @@ defmodule ExOS.PackageTest do
       assert history() == before
     end
 
+    test "a competing writer cannot overwrite a plan while readers see complete generations" do
+      git = install_git()
+      {jq, add} = approved(%{@input | "name" => "jq"})
+      {remove, drop} = authorize_change("remove", "name", "git")
+      before = history()
+      pause_activation([:prepared, :published])
+      writer = Task.async(fn -> install(jq, add) end)
+
+      assert_receive {:prepared, worker}, 2_000
+      assert history() == before
+
+      assert {:ok, %{result: %{"generation" => ^git, "packages" => ["git=2.54.0"]}}} =
+               dispatch("list", %{"profile" => "dev"})
+
+      assert {:error, %{code: :unavailable}} =
+               Dispatcher.dispatch(@caller, "package.remove", "1", remove, drop)
+
+      send(worker, :resume)
+
+      assert_receive {:published, ^worker}, 2_000
+
+      assert {:ok, %{result: %{"generation" => both, "packages" => ["git=2.54.0", "jq=1.8.2"]}}} =
+               dispatch("list", %{"profile" => "dev"})
+
+      refute both == git
+      send(worker, :resume)
+      assert {:ok, %{result: %{"generation" => ^both}}} = Task.await(writer)
+      assert history()["generation"] == both
+    end
+
+    test "retries verify the original or current plan without publishing again", %{dev: dev} do
+      {input, id} = approved(@input)
+
+      assert {:ok, %{result: %{"change" => "install", "generation" => first}}} =
+               install(input, id)
+
+      before = history()
+      link = Path.join(dev.state.root, "current")
+      inode = File.lstat!(link).inode
+      assert {:error, %{code: :approval_required}} = install(input, id)
+
+      {unchanged, fresh} = approved(@input)
+
+      for {request, approval} <- [{input, approve_install(input)}, {unchanged, fresh}] do
+        assert {:ok, %{result: %{"change" => "unchanged", "generation" => ^first}}} =
+                 install(request, approval)
+      end
+
+      wrong = %{input | "plan_sha256" => String.duplicate("0", 64)}
+      assert {:error, %{code: :unavailable}} = install(wrong, approve_install(wrong))
+      assert history() == before
+      assert File.lstat!(link).inode == inode
+    end
+
+    test "losing a realized output after staging cannot publish a broken profile", ctx do
+      before = history()
+      {input, id} = approved(@input)
+      pause_activation([:prepared])
+      writer = Task.async(fn -> install(input, id) end)
+      assert_receive {:prepared, worker}, 2_000
+      File.rmdir!(Path.join(ctx.bundle, "packages/git"))
+      send(worker, :resume)
+      assert {:error, %{code: :unavailable}} = Task.await(writer)
+      assert history() == before
+
+      assert Enum.sort(File.ls!(ctx.dev.state.root)) ==
+               Enum.sort(["current" | before["generations"]])
+    end
+
+    test "a killed worker leaves no unpublished selection for the next writer", %{dev: dev} do
+      {input, id} = approved(@input)
+      before = history()
+      hook = pause_activation([:prepared])
+      writer = Task.async(fn -> install(input, id) end)
+      assert_receive {:prepared, worker}, 2_000
+      Process.exit(worker, :kill)
+      assert {:error, %{code: :indeterminate}} = Task.await(writer)
+      :telemetry.detach(hook)
+
+      assert history() == before
+      assert {:ok, _} = File.read_link(Path.join(dev.state.root, "pending"))
+      {jq, approval} = approved(%{@input | "name" => "jq"})
+      assert {:ok, _} = install(jq, approval)
+
+      assert {:ok, %{result: %{"packages" => ["jq=1.8.2"]}}} =
+               dispatch("list", %{"profile" => "dev"})
+
+      assert length(history()["generations"]) == 2
+
+      assert Enum.sort(File.ls!(dev.state.root)) ==
+               Enum.sort(["current" | history()["generations"]])
+    end
+
+    test "aborting a rollback preserves the retained target across reopen", ctx do
+      git = install_git()
+      change("remove", "name", "git")
+      before = history()
+      {input, id} = authorize_change("rollback", "generation", git)
+      hook = pause_activation([:prepared])
+
+      writer =
+        Task.async(fn -> Dispatcher.dispatch(@caller, "package.rollback", "1", input, id) end)
+
+      assert_receive {:prepared, worker}, 2_000
+      Process.exit(worker, :kill)
+      assert {:error, %{code: :indeterminate}} = Task.await(writer)
+      :telemetry.detach(hook)
+      assert {:ok, _} = Profile.provision(ctx.tmp_dir, @key, ctx.bundle, @snapshot.system, @pin)
+      assert history() == before
+      assert %{"generation" => ^git} = change("rollback", "generation", git)
+    end
+
+    test "malformed or contradictory pending state blocks reopening and activation", ctx do
+      git = install_git()
+      marker = Path.join(ctx.dev.state.root, "pending")
+
+      pending =
+        Enum.join(
+          [String.duplicate("a", 64), String.duplicate("b", 64), "new", ExOS.UUIDv7.generate()],
+          ":"
+        )
+
+      for value <- ["../../outside", pending] do
+        File.ln_s!(value, marker)
+
+        assert {:error, :unavailable} =
+                 Profile.provision(ctx.tmp_dir, @key, ctx.bundle, @snapshot.system, @pin)
+
+        {input, id} = approved(%{@input | "name" => "jq"})
+        assert {:error, %{code: :unavailable}} = install(input, id)
+        assert File.read_link!(marker) == value
+        assert File.read_link!(Path.join(ctx.dev.state.root, "current")) == git
+        File.rm!(marker)
+      end
+    end
+
     test "metadata-only snapshots cannot activate" do
       configure(@snapshot)
       {input, id} = approved(@input)
@@ -512,9 +656,29 @@ defmodule ExOS.PackageTest do
   defp approved(selection) do
     assert {:ok, %{result: plan}} = dispatch("plan", selection)
     input = Map.put(selection, "plan_sha256", plan["plan_sha256"])
+    {input, approve_install(input)}
+  end
+
+  defp approve_install(input) do
     assert {:ok, %{result: preview}} = Dispatcher.dry_run(@caller, "package.install", "1", input)
     assert {:ok, :approve} = Approvals.decide(@owner, preview, :approve)
-    {input, preview.approval_id}
+    preview.approval_id
+  end
+
+  defp pause_activation(phases) do
+    hook = make_ref()
+    events = for phase <- phases, do: [:exos, :package, :activation, phase]
+    :ok = :telemetry.attach_many(hook, events, &__MODULE__.pause/4, self())
+    on_exit(fn -> :telemetry.detach(hook) end)
+    hook
+  end
+
+  def pause(event, _, _, test) do
+    send(test, {List.last(event), self()})
+
+    receive do
+      :resume -> :ok
+    end
   end
 
   defp install(input, id), do: Dispatcher.dispatch(@caller, "package.install", "1", input, id)
