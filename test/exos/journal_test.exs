@@ -40,8 +40,21 @@ defmodule ExOS.JournalTest do
     end
 
     assert_raise Exqlite.Error, ~r/append-only/, fn ->
+      Repo.query!("INSERT OR REPLACE INTO journal_entries SELECT * FROM journal_entries")
+    end
+
+    assert_raise Exqlite.Error, ~r/append-only/, fn ->
       Repo.query!("DELETE FROM journal_entries")
     end
+  end
+
+  test "a silently ignored append is unavailable" do
+    Repo.query!(
+      "CREATE TRIGGER ignore_write BEFORE INSERT ON journal_entries BEGIN SELECT RAISE(IGNORE); END"
+    )
+
+    assert {:error, :journal_unavailable} = Journal.append(%{kind: "refusal"})
+    assert {:ok, 0} = Journal.verify_chain()
   end
 
   test "a rewritten entry breaks the chain" do

@@ -8,6 +8,7 @@ defmodule ExOS.Capability.Approvals do
 
   alias ExOS.{CanonicalJSON, Journal, Repo, UUIDv7}
   alias ExOS.Capability.{Approval, Audit, Budget, Policy, Registry, Schema}
+  alias ExOS.Journal.Projection
 
   @max_ttl_ms 300_000
   @required {:error, :approval_required}
@@ -30,7 +31,7 @@ defmodule ExOS.Capability.Approvals do
 
   defp save_preview(context, plan, descriptor, module, now) do
     hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
-    metadata = metadata(plan, hash)
+    metadata = Map.put(metadata(plan, hash), "issued_at", now)
     saved = Journal.Writer.run(fn -> store_request(context, metadata, now) end)
     with {:ok, _} <- saved, do: {:ok, plan}
   end
@@ -93,7 +94,8 @@ defmodule ExOS.Capability.Approvals do
   defp reviewable?(_, _, _), do: false
 
   defp record_decision(approver, descriptor, input, id, hash, decision) do
-    with %Approval{decision: nil, plan_sha256: ^hash} = approval <- Repo.get(Approval, id),
+    with %Approval{decision: nil, plan_sha256: ^hash} = approval <-
+           Projection.checked(Approval, id),
          true <- Policy.can_decide?(approver, descriptor, input),
          {:active, now} <- check_expiry(approval, approver, descriptor) do
       metadata = %{
@@ -141,7 +143,7 @@ defmodule ExOS.Capability.Approvals do
   def consume(_, _, _, _, _), do: @required
 
   defp admit(context, descriptor, resources, id, hash) do
-    with %Approval{intent_sequence: nil} = approval <- Repo.get(Approval, id),
+    with %Approval{intent_sequence: nil} = approval <- Projection.checked(Approval, id),
          true <- bind_expiry(hash, approval.expires_at) == approval.plan_sha256,
          true <- Policy.requester_granted?(context, descriptor, resources),
          {:active, now} <- check_expiry(approval, context, descriptor),

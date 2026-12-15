@@ -8,7 +8,7 @@ defmodule ExOS.Executions.Events do
 
   alias ExOS.Executions
   alias ExOS.Executions.Execution
-  alias ExOS.Journal.Entry
+  alias ExOS.Journal.{Entry, Projection}
   alias ExOS.Repo
 
   @window 64
@@ -17,7 +17,7 @@ defmodule ExOS.Executions.Events do
   def allowed?(a, "activity:" <> target), do: target == a.target and Executions.readable?(a)
 
   def allowed?(a, "executions:" <> id) do
-    Executions.readable?(a) and Repo.exists?(owned(a, id))
+    Executions.readable?(a) and verified_owner?(a, id)
   rescue
     _ -> false
   end
@@ -25,6 +25,13 @@ defmodule ExOS.Executions.Events do
   def allowed?(_, _), do: false
 
   def page(a, topic, cursor) do
+    {:ok, page} = Repo.transaction(fn -> snapshot(a, topic, cursor) end, mode: :deferred)
+    page
+  rescue
+    _ -> :error
+  end
+
+  defp snapshot(a, topic, cursor) do
     if allowed?(a, topic) do
       latest = Repo.aggregate(Entry, :max, :sequence) || 0
       last = min(cursor + @window, latest)
@@ -37,8 +44,17 @@ defmodule ExOS.Executions.Events do
     else
       :error
     end
-  rescue
-    _ -> :error
+  end
+
+  defp verified_owner?(a, id) do
+    case Projection.checked(Execution, id) do
+      nil ->
+        false
+
+      record ->
+        record.gateway == a.gateway and record.principal == a.principal and
+          record.target == a.target
+    end
   end
 
   defp owned(a, id) do
@@ -66,6 +82,7 @@ defmodule ExOS.Executions.Events do
     )
     |> Repo.all()
     |> Enum.map(fn {sequence, id, kind, code} ->
+      true = verified_owner?(a, id)
       %{sequence: sequence, execution_id: id, stage: stage(kind, code)}
     end)
   end

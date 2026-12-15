@@ -5,7 +5,9 @@ Build with or before the governed operations of `add-governed-incus-providers`, 
 ## 1. Storage
 
 - [ ] 1.1 Qualify the existing supervised Ecto repository on `ecto_sqlite3` and its migrations. Measure append throughput with full synchronous commits, crash recovery after power loss and database growth on a Raspberry Pi SD card and on the Macus appliance.
-- [ ] 1.2 Extend the append-only journal and the execution, step, approval and receipt projections, updated in one transaction per entry. Journal the dispatch binding for new and existing receipts without rewriting prior entries. Verify replay from genesis or a verified retention snapshot rebuilds identical projections and that no code path updates or deletes entries outside retention.
+- [x] 1.2 Extend the append-only journal and the execution, step, approval and receipt projections, updated in one transaction per entry. Journal the dispatch binding for new and existing receipts without rewriting prior entries. Verify replay from genesis or a verified retention snapshot rebuilds identical projections and that no code path updates or deletes entries outside retention.
+
+See [single-step replay evidence and remaining integration work](implementation.md).
 
 ## 2. Entries and content
 

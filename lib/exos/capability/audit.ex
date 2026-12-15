@@ -11,7 +11,7 @@ defmodule ExOS.Capability.Audit do
   alias ExOS.Capability.Policy
   alias ExOS.Executions.Execution
   alias ExOS.Journal
-  alias ExOS.Journal.Entry
+  alias ExOS.Journal.{Entry, Projection}
   alias ExOS.{Repo, UUIDv7}
 
   @kinds ~w(capability_denied capability_intent capability_outcome approval_requested approval_decided approval_expired)
@@ -158,11 +158,20 @@ defmodule ExOS.Capability.Audit do
   defp commit(attrs), do: Journal.append(attrs)
 
   defp append_and_project(attrs) do
+    attrs = bind_step(attrs)
+
     with {:ok, entry} <- Journal.append_in_transaction(attrs, System.os_time(:millisecond)),
          :ok <- Execution.project(entry, attrs.metadata) do
       {:ok, entry}
     end
   end
+
+  defp bind_step(%{metadata: %{"execution_id" => id}} = attrs) do
+    record = Projection.checked(Execution, id)
+    put_in(attrs, [:metadata, "step_id"], record.step_id)
+  end
+
+  defp bind_step(attrs), do: attrs
 
   defp attrs(identity, kind, metadata) do
     identity

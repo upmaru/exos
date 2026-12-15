@@ -30,6 +30,8 @@ defmodule ExOS.Web.Router do
   scope "/", ExOS.Web do
     pipe_through(:delivery)
 
+    get("/journal", JournalController, :index)
+    get("/journal/checkpoint", JournalController, :checkpoint)
     get("/catalog", CatalogController, :index)
     post("/catalog/search", CatalogController, :search)
     post("/executions", ExecutionController, :create)

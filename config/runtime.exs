@@ -23,4 +23,12 @@ if config_env() == :prod do
       end
 
   config :exos, :seed_file, seed_file
+  credential = System.get_env("CREDENTIALS_DIRECTORY")
+
+  key_path =
+    System.get_env("EXOS_CHECKPOINT_KEY_FILE") ||
+      (credential && File.exists?(Path.join(credential, "checkpoint.der")) &&
+         Path.join(credential, "checkpoint.der"))
+
+  config :exos, :checkpoint_key_file, key_path || nil
 end

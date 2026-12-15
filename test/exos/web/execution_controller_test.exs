@@ -3,10 +3,11 @@ defmodule ExOS.Web.ExecutionControllerTest do
 
   alias ExOS.{Admission, Dispatcher, Executions, GatewayReadFixture, Journal, Repo, UUIDv7}
   alias ExOS.Assertion.Headers
-  alias ExOS.Capability.{Registry, Runtime}
+  alias ExOS.Capability.{Audit, Registry, Runtime}
   alias ExOS.Executions.Execution
   alias ExOS.Gateway.Keys
-  alias ExOS.Journal.Entry
+  alias ExOS.Journal.{Checkpoint, Entry, Replay, Signer}
+  alias Teals.MLDSA65
 
   defmodule WaitingRead do
     defdelegate descriptor(), to: GatewayReadFixture
@@ -108,6 +109,68 @@ defmodule ExOS.Web.ExecutionControllerTest do
 
   defp status(key, path, extra \\ %{}) do
     delivery(key, "GET", path, "", extra) |> get(path)
+  end
+
+  describe "journal reads" do
+    setup do
+      prior = Application.fetch_env(:exos, Audit)
+      Application.put_env(:exos, Audit, %{{"macus", "owner", host_id()} => ["journal.read"]})
+
+      on_exit(fn ->
+        case prior do
+          :error -> Application.delete_env(:exos, Audit)
+          {:ok, x} -> Application.put_env(:exos, Audit, x)
+        end
+      end)
+    end
+
+    test "own pages hide other principals and operator pages require both grants", %{key: key} do
+      assert %{"execution_id" => id} = json_response(submit(key), 202)
+
+      assert %{"entries" => [%{"metadata" => %{"execution_id" => ^id}}]} =
+               json_response(status(key, "/journal"), 200)
+
+      assert %{"entries" => []} =
+               json_response(status(key, "/journal", %{"principal" => "other"}), 200)
+
+      query = %{"scopes" => ["journal.read"]}
+      assert json_response(status(key, "/journal", Map.put(query, "principal", "other")), 403)
+      assert json_response(status(key, "/journal?after=01", query), 400)
+      assert json_response(status(key, "/journal?after=1&after=0", query), 400)
+      response = status(key, "/journal?after=1", query)
+      assert get_resp_header(response, "cache-control") == ["no-store"]
+      assert %{"entries" => [%{"sequence" => 2} | _]} = json_response(response, 200)
+      refute response.resp_body =~ "private-workload-name"
+      assert json_response(status(key, "/journal/checkpoint"), 403)
+      assert json_response(status(key, "/journal/checkpoint", query), 503)
+    end
+
+    @tag :tmp_dir
+    test "a separately provisioned host signs periodic and requested checkpoints", %{
+      key: key,
+      tmp_dir: dir
+    } do
+      {:ok, handle, der} = MLDSA65.generate_key()
+      {:ok, public} = MLDSA65.public_key(handle)
+      file = Path.join(dir, "host.der")
+      on_exit(fn -> File.rm(file) end)
+      File.write!(file, der)
+      pid = start_supervised!({Signer, file: file})
+      send(pid, :tick)
+      query = %{"scopes" => ["journal.read"]}
+      cp = json_response(status(key, "/journal/checkpoint", query), 200)
+      assert cp["host"] == host_id()
+      assert cp["sequence"] == 3
+      %{"entries" => rows} = json_response(status(key, "/journal", query), 200)
+      assert :ok = Checkpoint.advance(host_id(), public, nil, cp, Enum.take(rows, 3))
+    end
+
+    test "a page scans a fixed window and never exposes another target", %{key: key} do
+      for _ <- 1..64, do: Journal.append(%{kind: "policy", target: "elsewhere"})
+
+      assert %{"after" => 64, "entries" => [], "more" => true} =
+               json_response(status(key, "/journal", %{"scopes" => ["journal.read"]}), 200)
+    end
   end
 
   describe "gateway capability dispatch" do
@@ -241,6 +304,24 @@ defmodule ExOS.Web.ExecutionControllerTest do
       assert json_response(status(key, path), 200) == metadata
       assert json_response(read(key, %{}, %{"scopes" => ["executions.read"]}), 202) == metadata
       assert json_response(read(key, %{"input" => %{}}), 409)
+      refute_received {:read, _, _}
+    end
+
+    test "a lost receipt blocks dispatch until replay restores the original result", %{key: key} do
+      assert %{"execution_id" => id} = json_response(read(key), 202)
+      assert_received {:read, _, _}
+      before = Repo.get!(Execution, id)
+      steps = Repo.query!("SELECT * FROM execution_steps").rows
+      receipts = Repo.query!("SELECT * FROM execution_receipts").rows
+      assert [[^id | _]] = steps
+      assert [[^id | _]] = receipts
+      Repo.delete_all(Execution)
+      assert json_response(read(key), 503)
+      assert {:ok, _} = Replay.rebuild()
+      assert Repo.get!(Execution, id) == before
+      assert Repo.query!("SELECT * FROM execution_steps").rows == steps
+      assert Repo.query!("SELECT * FROM execution_receipts").rows == receipts
+      assert %{"execution_id" => ^id, "stage" => "succeeded"} = json_response(read(key), 202)
       refute_received {:read, _, _}
     end
 
@@ -554,11 +635,36 @@ defmodule ExOS.Web.ExecutionControllerTest do
     assert Repo.aggregate(Execution, :count) == 0
   end
 
-  test "expiry is journaled once and redelivery never reopens the receipt", %{key: key} do
+  test "a changed owner, deadline, step or dispatch cannot authorize a read or retry", %{key: key} do
     first = submit(key)
     [path] = get_resp_header(first, "location")
+    original = Repo.one!(Execution)
+
+    assert Journal.metadata(Repo.get!(Entry, original.journal_sequence))["dispatch_id"] ==
+             "dispatch-first"
+
+    for {field, value} <- [
+          principal: "other",
+          deadline: 1,
+          step_id: "other",
+          dispatch_id: "other",
+          gateway: "other",
+          target: "other"
+        ] do
+      Repo.update_all(Execution, set: [{field, value}])
+      assert json_response(status(key, path, %{"principal" => "other"}), 503)
+      assert json_response(submit(key), 503)
+      assert {:ok, _} = Replay.rebuild()
+      assert Repo.one!(Execution) == original
+    end
+  end
+
+  test "expiry is journaled once and redelivery never reopens the receipt", %{key: key} do
+    deadline = now() + 250
+    first = submit(key, @submission, %{"deadline" => deadline})
+    [path] = get_resp_header(first, "location")
     id = json_response(first, 202)["execution_id"]
-    Repo.update_all(Execution, set: [deadline: now() - 1])
+    Process.sleep(max(deadline - now() + 1, 0))
 
     assert %{"stage" => "not_submitted", "execution_id" => ^id} =
              closed = json_response(status(key, path), 200)
@@ -570,6 +676,8 @@ defmodule ExOS.Web.ExecutionControllerTest do
              closed["journal_sequence"]
 
     assert {:ok, 5} = Journal.verify_chain()
+    assert {:ok, 5} = Replay.rebuild()
+    assert json_response(submit(key), 202) == closed
   end
 
   test "a failed receipt insert rolls back its journal entry", %{key: key} do
