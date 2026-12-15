@@ -18,6 +18,7 @@
         service = import ./nix/tests/service.nix {
           inherit (self.packages.x86_64-linux) lua53 lua54;
           packageIndex = self.packages.x86_64-linux.package-index;
+          packageBundle = self.packages.x86_64-linux.package-bundle;
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };
         vz-image = import ./nix/tests/vz-image.nix {

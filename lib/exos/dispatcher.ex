@@ -6,6 +6,7 @@ defmodule ExOS.Dispatcher do
   """
 
   alias ExOS.Capability.{Approvals, Audit, Budget, Policy, Registry, Schema}
+  alias ExOS.Package.Adapter
   alias ExOS.UUIDv7
 
   @type caller :: %{
@@ -245,6 +246,15 @@ defmodule ExOS.Dispatcher do
   # Policy and registration can change while the intent is waiting for SQLite.
   # Never run a replacement binding under an earlier binding's intent.
   defp invoke(caller, context, descriptor, module, input, permit, receipt, stream) do
+    Adapter.invoke(context, descriptor, input, fn bound ->
+      invoke_current(caller, bound, descriptor, module, input, permit, receipt, stream)
+    end)
+  catch
+    # Keep adapter exceptions, exit reasons and private values out of task reports.
+    _, _ -> {:error, :failed}
+  end
+
+  defp invoke_current(caller, context, descriptor, module, input, permit, receipt, stream) do
     with {:ok, ^descriptor, ^module} <-
            authorize(caller, descriptor.operation_id, descriptor.contract_version, input),
          true <- is_nil(permit) or Approvals.valid_permit?(permit, context, descriptor, input),
@@ -264,9 +274,6 @@ defmodule ExOS.Dispatcher do
       false -> {:error, :approval_required}
       _ -> :revoked
     end
-  catch
-    # Keep adapter exceptions, exit reasons and private values out of task reports.
-    _, _ -> {:error, :failed}
   end
 
   defp stream_check(owner, caller, context, descriptor, module, input, permit) do
@@ -303,12 +310,7 @@ defmodule ExOS.Dispatcher do
   defp asserted_approval?(_, _), do: false
 
   defp resolve(caller, id) when is_binary(id) and byte_size(id) <= 128 do
-    with {:ok, {descriptor, module}} <- Registry.resolve(id),
-         [_ | _] = bindings <- Policy.bindings(caller, descriptor) do
-      {:ok, descriptor, module, bindings}
-    else
-      _ -> {:error, :unavailable}
-    end
+    Registry.resolve_for(caller, id)
   catch
     :exit, _ -> {:error, :unavailable}
   end

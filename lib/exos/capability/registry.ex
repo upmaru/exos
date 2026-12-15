@@ -7,6 +7,8 @@ defmodule ExOS.Capability.Registry do
   use GenServer
 
   alias ExOS.Capability
+  alias ExOS.Capability.Policy
+  alias ExOS.Package.Adapter
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
 
@@ -19,12 +21,38 @@ defmodule ExOS.Capability.Registry do
   def withdraw(operation_id), do: GenServer.call(__MODULE__, {:withdraw, operation_id})
 
   @doc false
-  def resolve(operation_id), do: GenServer.call(__MODULE__, {:resolve, operation_id})
+  def resolve(operation_id), do: resolve(operation_id, nil, %{})
+
+  # Unscoped lookups cannot resolve a package-backed implementation.
+  @doc false
+  def resolve(operation_id, target, resources) do
+    with {:ok, {descriptor, _} = entry} <- definition(operation_id),
+         true <- Adapter.active?(descriptor, target, resources) do
+      {:ok, entry}
+    else
+      _ -> :error
+    end
+  end
+
+  @doc false
+  def resolve_for(caller, operation_id) do
+    with {:ok, {descriptor, module}} <- definition(operation_id),
+         [_ | _] = bindings <- Policy.bindings(caller, descriptor) do
+      {:ok, descriptor, module, bindings}
+    else
+      _ -> {:error, :unavailable}
+    end
+  end
+
+  defp definition(operation_id), do: GenServer.call(__MODULE__, {:resolve, operation_id})
 
   @doc false
   def descriptors, do: elem(snapshot(nil), 1)
 
-  @doc "Returns public contracts only when the registry has changed since the given revision."
+  @doc """
+  Returns contract definitions when the registry revision changes. Profile
+  availability is evaluated per request and never cached in the document index.
+  """
   def snapshot(revision), do: GenServer.call(__MODULE__, {:snapshot, revision})
 
   # Run adapter code outside the registry process. A bad callback cannot take
@@ -33,7 +61,7 @@ defmodule ExOS.Capability.Registry do
     with true <- is_atom(module) and Code.ensure_loaded?(module),
          true <- function_exported?(module, :execute, 2),
          descriptor <- module.descriptor(),
-         true <- Capability.valid?(descriptor) do
+         true <- Capability.valid?(descriptor) and Adapter.valid?(descriptor) do
       {:ok, descriptor}
     else
       _ -> {:error, :invalid_capability}

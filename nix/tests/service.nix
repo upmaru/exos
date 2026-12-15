@@ -1,4 +1,4 @@
-{ pkgs, packageIndex, lua53, lua54 }:
+{ pkgs, packageIndex, packageBundle, lua53, lua54 }:
 
 let
   release = pkgs.callPackage ../package.nix {};
@@ -112,6 +112,18 @@ pkgs.testers.runNixOSTest {
                 "${release}/bin/exos eval 'Code.eval_file(\"${./recovery.exs}\")'"
             )
             t.assertEqual(status, expected, output)
+
+    with subtest("Git adapter follows opt-in, release restart, grant revocation and rollback"):
+        machine.succeed("install -d -m 0700 -o exos -g exos /var/lib/git-test")
+        for phase in ["install", "restart"]:
+            machine.succeed(
+                "${pkgs.util-linux}/bin/setpriv --reuid=exos --regid=exos --clear-groups "
+                "env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/var/lib/git-test "
+                "EXOS_STATE_DIRECTORY=/var/lib/git-test EXOS_HTTP_SOCKET=/var/lib/git-test/http.sock "
+                "EXOS_TEST_SYSTEM=x86_64-linux EXOS_TEST_LOCK=${../../flake.lock} "
+                f"EXOS_TEST_BUNDLE=${packageBundle} EXOS_TEST_PHASE={phase} "
+                "${release}/bin/exos eval 'Code.eval_file(\"${./git.exs}\")'"
+            )
 
     with subtest("Serves the gateway API on its Unix socket only"):
         machine.wait_until_succeeds(f"test -S {socket}")

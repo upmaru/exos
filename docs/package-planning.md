@@ -105,7 +105,33 @@ Each write requires its own grant and fresh approval. Rollback is a separate app
 
 ExOS keeps complete generation directories, including empty selections, without automatic pruning. Returning to a selection reuses its generation. Keep every referenced bundle rooted in Nix and allowed in the profile for the qualification window. Profile links alone do not protect Nix outputs from garbage collection. A missing or disallowed bundle, invalid directory or redirected package link prevents restoration. Reopening fails if the active generation cannot be verified.
 
-Rollback changes the profile's package links and source selection only. It leaves workspace files, clones, running processes, grants, the host and other profiles untouched. Adapter reconciliation follows in task 9.1.
+Rollback changes the profile's package links and source selection only. It leaves workspace files, clones, running processes, grants, the host and other profiles untouched. The [Git adapter](#enable-the-git-adapter) follows the verified active generation on each lookup.
+
+## Enable the Git adapter
+
+Git installation and adapter enablement are independent. A trusted host registers the `git.version` contract, enables specific **bundle pin IDs** for a target and profile, and grants the operation to a principal. The adapter currently supports Git 2.54.0 from the qualified bundle. Obtain the reviewed pin ID from `package.generations` and keep it in trusted configuration. An update to a different bundle needs explicit authorization for that pin too.
+
+For example, in a fresh runtime with the live `vm/dev` profile already provisioned, the following grants a version read to one agent. The example assumes `reviewed_pin` is supplied by the operator.
+
+```elixir
+alias ExOS.Capability.Registry
+alias ExOS.Package.Adapter
+alias ExOS.{Dispatcher, Git}
+
+:ok = Registry.register(Git.Version)
+Application.put_env(:exos, Adapter, %{{"vm", "dev", "git"} => [reviewed_pin]})
+
+grant = %{permissions: ["git.version"], resources: %{"profile" => "dev"}}
+key = {"local", "agent", "vm", "git.version", "1"}
+policy = Application.get_env(:exos, Dispatcher, %{})
+Application.put_env(:exos, Dispatcher, Map.put(policy, key, [grant]))
+```
+
+The adapter configuration is a complete map. Preserve other profiles when changing it. Remove the entry to disable the adapter for this profile. Each entry accepts up to 32 allowed pins. The caller also needs the signed `git.version` scope. The operation takes only `profile` and returns the active `version`, `pin` and `generation` from the verified catalog. It never launches Git. No executable path is returned.
+
+ExOS reserves the `git.*` namespace for profile-bound operations. The registry stores contract definitions. The catalog filters these against live profile availability and complete caller grants before ranking, including on a cached index. A metadata-only snapshot, a missing or non-executable Git binary, an incompatible version, a pending activation or a withdrawn grant hides the operation and blocks dispatch. The final check and handler run under the same per-profile lock as activation. A handler receives the immutable bundle executable in its private context. It never has to search the host PATH or resolve a movable profile link.
+
+After a service restart the operator reopens profiles, restores trusted configuration and grants, and registers handlers again. Availability comes from the verified current generation. No independent adapter state is persisted. The [lifecycle test](../test/exos/package/adapter_test.exs) uses a test-only `git.clone` handler to exercise workspace grants and approval withdrawal. The real clone operation is task 9.2.
 
 ## Activation and restart recovery
 
@@ -139,6 +165,8 @@ EXOS_TEST_SYSTEM=aarch64-linux EXOS_TEST_LOCK=flake.lock EXOS_TEST_INDEX=result-
 ```
 
 The [profile test](../nix/tests/profiles.exs) runs with disposable state and the packaged release. On ARM64 Linux it installed, listed and ran Lua 5.3.6 in `legacy` and 5.4.7 in `dev`, denied a cross-profile request and left both `/run/current-system` and host Lua lookup unchanged. It updated `legacy` to 5.4.7, removed Lua, restored the pre-update generation and ran 5.3.6 again. The other profile still ran 5.4.7. Both real bundles use the same nixpkgs revision. A separate dispatcher test changes the revision and NAR hash and checks that rollback restores both. The NixOS service check repeats the Lua sequence as the service user on x86-64.
+
+The [packaged Git test](../nix/tests/git.exs) uses two release processes with the same private state. It checks opt-in after installation, restart, permission revocation, restoration and rollback to the empty generation. The trusted test harness runs the selected executable with `--version` and checks that the reported metadata matches Git 2.54.0 on ARM64 Linux. The hosted x86-64 NixOS test repeats the sequence as the service user.
 
 The [recovery test](../nix/tests/recovery.exs) runs three release processes against one disposable profile and journal. The first two halt immediately before and after the rename. The next invocation checks the selection, restart outcome and spent approval. The final invocation runs Lua and verifies the retry left the link inode unchanged. The [NixOS service test](../nix/tests/service.nix) runs this sequence under the service account.
 
