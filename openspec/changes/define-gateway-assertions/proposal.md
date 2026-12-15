@@ -4,7 +4,7 @@
 
 Every request that reaches ExOS comes from a gateway, Macus or Opsmaru, and carries a gateway-signed assertion. Four proposals depend on that assertion and each describes it differently:
 
-- [upmaru/exos#10](https://github.com/upmaru/exos/pull/10) (`establish-raspberry-pi-mvp`, gateway interface): principal, scopes, target, method, resource, request digest, deadline and unique ID. Channel joins bind the topic and resume cursor.
+- [upmaru/exos#10](https://github.com/upmaru/exos/pull/10) (`establish-nixos-vm-mvp`, gateway interface): principal, scopes, target, method, resource, request digest, deadline and unique ID. Channel joins bind the topic and resume cursor.
 - [upmaru/exos#5](https://github.com/upmaru/exos/pull/5) (`add-governed-incus-providers`, forwarding contract): adds the audience, enrollment generation, selected API version and, for submissions, the operation, contract version and dispatch ID.
 - [upmaru/exos#11](https://github.com/upmaru/exos/pull/11) (`add-routed-workload-providers`, `GET /admission`): adds the gateway ID, host, path and query, a security-relevant headers digest, the declared body length or `streamed`, the TLS client-certificate fingerprint and the signed `exos-body-sha256` and `exos-body-length` trailer.
 - [upmaru/macus#86](https://github.com/upmaru/macus/pull/86) (`route-workloads-through-exos`, "Signed request assertions"): says what Macus signs, and leaves the format, signature algorithm, replay window and key rotation to ExOS.

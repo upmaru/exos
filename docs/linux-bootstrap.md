@@ -184,4 +184,4 @@ The Docker, LXC and generic VM checks ran on 2026-12-15 against commit `8df9fe9`
 | Generic VM | ARM64, QEMU 10.2.4 (TCG), 1 vCPU, 1 GiB RAM, fresh disk. The observer saw the enabled service running `beam.smp` as `exos` (PID 509, UID 998), state mode 0700 and Bandit listening on the Unix socket. Systemd deactivated ExOS successfully, QMP reported `guest-shutdown` and QEMU exited 0. |
 | VZ guest image | Built the x86-64 image and booted it under QEMU UEFI in the NixOS test: UKI boot, root growth, DHCPv4, exOS service, no SSH. Evaluated the ARM64 image. Booting on Virtualization.framework still requires verification on Apple silicon |
 
-The [MVP checklist](../openspec/changes/establish-raspberry-pi-mvp/tasks.md) tracks the remaining implementation and VM acceptance work.
+The [MVP checklist](../openspec/changes/establish-nixos-vm-mvp/tasks.md) tracks the remaining implementation and VM acceptance work.

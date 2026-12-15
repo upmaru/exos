@@ -1,6 +1,6 @@
 # Tasks
 
-Prerequisites: the gateway-only interface of `establish-raspberry-pi-mvp` as rewritten by upmaru/exos#10 (Phoenix default stack, context-named routes). The first target is the Macus VZ appliance; the Raspberry Pi follows. Portable checks are ExUnit tests and NixOS VM tests. Hardware acceptance on a Macus VZ appliance is explicit, opt-in, uses isolated state and is recorded separately.
+Prerequisites: the gateway-only interface of `establish-nixos-vm-mvp` as rewritten by upmaru/exos#10 (Phoenix default stack, context-named routes). The first target is the Macus VZ appliance; the Raspberry Pi follows. Portable checks are ExUnit tests and NixOS VM tests. Hardware acceptance on a Macus VZ appliance is explicit, opt-in, uses isolated state and is recorded separately.
 
 ## 1. Contract
 

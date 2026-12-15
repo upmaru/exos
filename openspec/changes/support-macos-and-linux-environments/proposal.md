@@ -24,4 +24,4 @@ None.
 
 ## Impact
 
-The shared registry, policy, audit and restricted process execution from the [Linux foundation](../establish-raspberry-pi-mvp/proposal.md) are prerequisites. Local Linux clients retain their existing single-host operations. This proposal adds targeted operations and a native macOS integration. See the [design](design.md) and [implementation checklist](tasks.md).
+The shared registry, policy, audit and restricted process execution from the [Linux foundation](../establish-nixos-vm-mvp/proposal.md) are prerequisites. Local Linux clients retain their existing single-host operations. This proposal adds targeted operations and a native macOS integration. See the [design](design.md) and [implementation checklist](tasks.md).
