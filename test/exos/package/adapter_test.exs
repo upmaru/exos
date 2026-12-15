@@ -251,6 +251,22 @@ defmodule ExOS.Package.AdapterTest do
     visible(git)
   end
 
+  test "disabling Git while a decision is queued leaves the preview undecided", ctx do
+    enable([ctx.pin])
+    install(@dev, "git")
+    assert {:ok, %{result: plan}} = Dispatcher.dry_run(@caller, "git.clone", "1", @resources)
+
+    task =
+      queue_dispatch(
+        fn -> Approvals.decide(@owner, plan, :approve) end,
+        fn -> Application.delete_env(:exos, Adapter) end
+      )
+
+    assert {:error, :approval_required} = Task.await(task)
+    enable([ctx.pin])
+    assert {:ok, :deny} = Approvals.decide(@owner, plan, :deny)
+  end
+
   test "a queued call rechecks opt-in and an unresolved activation hides the adapter", ctx do
     enable([ctx.pin])
     git = install(@dev, "git")

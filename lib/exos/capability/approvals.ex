@@ -69,7 +69,7 @@ defmodule ExOS.Capability.Approvals do
       resources = Map.take(input, descriptor.resource_fields)
 
       transaction(fn ->
-        record_decision(approver, descriptor, resources, id, hash, decision)
+        record_decision(approver, {descriptor, module}, resources, id, hash, decision)
       end)
     else
       _ -> @required
@@ -94,9 +94,11 @@ defmodule ExOS.Capability.Approvals do
 
   defp reviewable?(_, _, _), do: false
 
-  defp record_decision(approver, descriptor, input, id, hash, decision) do
+  defp record_decision(approver, {descriptor, module}, input, id, hash, decision) do
     with %Approval{decision: nil, plan_sha256: ^hash} = approval <-
            Projection.checked(Approval, id),
+         {:ok, {^descriptor, ^module}} <-
+           Registry.resolve(descriptor.operation_id, approver.target, input),
          true <- Policy.can_decide?(approver, descriptor, input),
          {:active, now} <- check_expiry(approval, approver, descriptor) do
       metadata = %{
