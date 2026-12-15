@@ -1,12 +1,12 @@
 # Implementation tasks
 
-Groups identify prerequisites. Tasks within a group are ordered. Use portable fixtures or a disposable Linux VM for contract tests. Items marked **physical Pi** require evidence from the documented board.
+Groups identify prerequisites. Tasks within a group are ordered. Use portable fixtures for contract tests and a pinned NixOS VM for host and end-to-end acceptance. Physical Raspberry Pi qualification is deferred. See the [boot and recovery evidence](../../../docs/linux-bootstrap.md#bootstrap-evidence).
 
 ## 1. Boot and recover the reference host
 
-- [ ] 1.1 Select a reference Pi and pin the NixOS inputs, boot firmware and image build. Record the board, memory, medium, build invocation and image digest. Verify a cold boot on the **physical Pi**.
+- [x] 1.1 Pin the reference NixOS VM and record its architecture, memory, Nix inputs and build command. Boot from a fresh disk and verify automatic service startup.
 - [x] 1.2 Package a minimal supervised OTP release as a restricted systemd service. Verify the release identity, OS account, automatic start and restart after killing its BEAM on a booted host.
-- [ ] 1.3 Provision protected persistent directories and document an operator recovery route. On the **physical Pi**, stop the release, recover using that route and verify the agent account cannot read credentials or write policy.
+- [x] 1.3 Provision protected persistent directories and document an operator recovery route. On a NixOS VM, stop the release, recover using that route and verify the agent account cannot read credentials or write gateway trust policy.
 - [x] 1.4 Package the portable release for Docker, LXC and a generic Linux VM. Boot each deployment, verify the non-root application and shutdown or restart, and document the commands and evidence per target.
 
 ## 2. Capability contracts and dispatch
@@ -48,7 +48,7 @@ Groups identify prerequisites. Tasks within a group are ordered. Use portable fi
 
 ## 8. Nix software environments (requires 1.3, 3 and 7.1)
 
-- [ ] 8.1 Choose the pinned Nix interface and implement package search, metadata and plan generation. Verify reproducible plans, explicit inputs, an unknown package failure and no activation during planning.
+- [x] 8.1 Choose the pinned Nix interface and implement package search, metadata and plan generation. Verify reproducible plans, explicit inputs, an unknown package failure and no activation during planning.
 - [ ] 8.2 Provision two independently addressed profiles and constrain the activation boundary to the assigned profile. Install and list pinned versions in both, verify the host selection stays fixed and test a cross-profile denial.
 - [ ] 8.3 Add approved removal, pinned updates, retained generation selection and rollback. Verify each transition and restored version in a disposable profile. Document rollback scope and retention.
 - [ ] 8.4 Detect stale or duplicate requests and reconcile interrupted activation. Test concurrent writers, realization failure and restart either side of activation. Verify readers see complete generations and retries avoid redundant activation.
@@ -58,9 +58,9 @@ Groups identify prerequisites. Tasks within a group are ordered. Use portable fi
 - [ ] 9.1 Bind explicit adapter enablement to compatible installed packages. Verify discovery and dispatch across install, no-adapter install, rollback, permission revocation and service restart.
 - [ ] 9.2 Add git.clone with a permitted repository source, constrained Git configuration and workspace destination. Verify fixture revision and destination, existing-file preservation and denial of unapproved transports or destinations before external effects. Document the searchable usage example.
 
-## 10. Physical Pi end-to-end acceptance (requires 1–9)
+## 10. NixOS VM end-to-end acceptance (requires 1–9)
 
-- [ ] 10.1 On the **physical Pi**, connect an external MCP-compatible coding agent with only the two MCP tools served by the qualifying gateway. Capture its redacted transcript from package discovery and planning through Git installation, adapter discovery, clone and workspace verification against a known revision. Include Linux and BEAM inspection and a permitted process call.
-- [ ] 10.2 Reboot the **physical Pi** and use the gateway to verify release availability, profile generation, adapter, clone contents and continued denial of an unauthorized operation. Retrieve the pre-reboot audit correlation through operator access.
-- [ ] 10.3 Exercise transient release failure and persistent startup failure on the **physical Pi**. Demonstrate automatic restart for the first, independent repair for the second, and successful authenticated inspection after each.
-- [ ] 10.4 Publish a redacted qualification record with hardware identity, pinned image and package inputs, release and client versions, measured memory and storage use, generation IDs, clone revision, audit correlations and recovery observations. Check the record against the host, gateway interface and domain scenarios before declaring MVP support.
+- [ ] 10.1 On the reference VM, connect an external MCP-compatible coding agent with only the two MCP tools served by the qualifying gateway. Capture its redacted transcript from package discovery and planning through Git installation, adapter discovery, clone and workspace verification against a known revision. Include Linux and BEAM inspection and a permitted process call.
+- [ ] 10.2 Reboot the reference VM and use the gateway to verify release availability, profile generation, adapter, clone contents and continued denial of an unauthorized operation. Retrieve the pre-reboot audit correlation through operator access.
+- [ ] 10.3 Exercise transient release failure and persistent startup failure on the reference VM. Demonstrate automatic restart for the first, independent repair for the second, and successful authenticated inspection after each.
+- [ ] 10.4 Publish a redacted qualification record with VM configuration, pinned system and package inputs, release and client versions, measured memory and storage use, generation IDs, clone revision, audit correlations and recovery observations. Check the record against the host, gateway interface and domain scenarios before declaring MVP support.

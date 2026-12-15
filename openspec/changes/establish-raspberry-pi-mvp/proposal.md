@@ -1,12 +1,13 @@
-# Establish the Raspberry Pi MVP
+# Establish the NixOS VM MVP
 
 ## Why
 
-An agent needs a small, discoverable interface to operate a Linux host without shell access or implicit administrative privilege. A physical Pi demonstration ties that interface to real package activation, reboot persistence and operator recovery.
+An agent needs a small, discoverable interface to operate a Linux host without shell access or implicit administrative privilege. A demonstration on a pinned NixOS VM ties that interface to real package activation, reboot persistence and operator recovery.
 
 ## What Changes
 
-- Boot a pinned NixOS configuration on a documented Pi and run a supervised Elixir/OTP release with an independent recovery path.
+- Boot a pinned NixOS configuration in a documented QEMU guest and run a supervised Elixir/OTP release with an independent recovery path.
+- Defer physical Raspberry Pi qualification until hardware is available. Keep the optional SD image profile and the existing change ID for stable references.
 - Package the hardware-independent runtime for Docker, LXC system containers and a generic Linux VM. Verify service startup in each environment.
 - Define the shared capability registry, execution policy and audit contract. Expose authorized capabilities to gateways through a catalog search and execution API. Gateways such as Opsmaru or Macus authenticate agents and serve them the two Dex tools over MCP. ExOS core serves no MCP itself. A later change (`add-agent-gateway`) adds a local agent gateway that serves MCP only to the host's own instances.
 - Deliver workspace files, host inspection, constrained process execution and basic Nix package generations in an agent profile.

@@ -47,4 +47,4 @@ Start after `establish-raspberry-pi-mvp` (as rewritten by upmaru/exos#10) qualif
 
 ## 8. Opsmaru
 
-- [ ] 8.1 Qualify Opsmaru reaching the router over HTTPS or its connector with its own signed assertions. Verification: the same router and providers serve a Raspberry Pi host with no Macus.
+- [ ] 8.1 Qualify Opsmaru reaching the router over HTTPS or its connector with its own signed assertions. Verification: the same router and providers serve a standalone NixOS host with no Macus. A VM qualifies this path. Defer board-specific testing.

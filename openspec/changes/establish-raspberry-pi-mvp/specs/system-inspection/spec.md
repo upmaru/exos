@@ -10,7 +10,7 @@ Gives a remote operator structured evidence about the health of Linux and the ma
 
 ExOS SHALL return authorized CPU, memory, disk and network utilization, uptime, service health and BEAM metrics with measurement names, units where applicable, and sampling context.
 
-#### Scenario: Reference Pi inspection
+#### Scenario: Reference VM inspection
 
 - **WHEN** an authorized agent requests a host sample while the release is healthy
 - **THEN** it receives numeric measurements with timestamps or sampling intervals, a service state and a BEAM measurement that can be checked against the same host.

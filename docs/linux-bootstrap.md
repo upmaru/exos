@@ -1,6 +1,6 @@
 # Linux bootstrap
 
-The core is a Phoenix application on Bandit with an Ecto repository on SQLite. It serves the private gateway API (REST and Phoenix Channels, no HTML or MCP) on a Unix socket only, and starts without a TCP listener, hardware probe or shell command. Deploy the same application in a foreground container or as a system service. Each environment determines its own devices, mounts and privileges. The first target is the Macus Virtualization.framework appliance; Raspberry Pi firmware belongs in the SD image profile.
+The core is a Phoenix application on Bandit with an Ecto repository on SQLite. It serves the private gateway API (REST and Phoenix Channels, no HTML or MCP) on a Unix socket only, and starts without a TCP listener, hardware probe or shell command. Deploy the same application in a foreground container or as a system service. Each environment determines its own devices, mounts and privileges. Use a pinned NixOS VM for MVP acceptance. The Macus Virtualization.framework appliance has a separate integration check.
 
 Runtime configuration comes from the environment:
 
@@ -163,7 +163,13 @@ ls result-vz/   # exos-vz_<version>.raw
 
 Attach the raw file as a VZ block device with an EFI boot loader and a virtio console. `nix build .#checks.x86_64-linux.vz-image` boots the same profile under QEMU with UEFI and checks the boot loader, root growth, DHCPv4 on `eth0`, the exOS service and the absence of SSH. Under QEMU the test sends console output to `ttyS0` through `exos.vzGuest.console`, because the test driver owns `hvc0`.
 
-## Raspberry Pi boot and recovery
+## Independent recovery in a NixOS VM
+
+Run `nix build -L --no-update-lock-file .#checks.x86_64-linux.service` on a Linux builder with KVM. The NixOS test driver supplies a trusted operator channel independent of the BEAM and gateway. The test uses a disposable agent account and a root-owned gateway seed outside the agent workspace. Only the test uses a generated fixture key.
+
+The operator stops `exos.service`, verifies that its socket has gone away and checks that the agent cannot read the credential, replace its directory entry or write policy. The operator starts the service again, verifies preserved journal identities and submits a fresh signed request. On a managed VM, provision a separate administrative console before enabling mutations. The generic VM's automatic observer login has no administrative privileges.
+
+## Deferred Raspberry Pi boot and recovery
 
 The initial image profile targets a Pi 4 Model B and microSD. Board RAM, card capacity and cold-boot evidence are recorded at hardware qualification. The flake lock pins the NixOS source that supplies the ARM64 SD image module, Pi boot firmware and U-Boot. Build and hash the image before writing it to dedicated test media.
 
@@ -178,15 +184,16 @@ For an operator with sudo on the Pi, inspect with `systemctl status exos` and `j
 
 ## Bootstrap evidence
 
-The Docker, LXC and generic VM checks ran on 2026-12-15 against commit `8df9fe9` (ExOS `0.1.0-dev`). Both Nix targets used the locked NixOS `26.05.20261129.9aa1957`. The generic VM booted Linux `6.18.65`. These checks cover startup and lifecycle with no seed or capability policy. Authenticated execution and physical Pi qualification have separate checks.
+The Docker, LXC and generic VM checks ran on 2026-12-15 against commit `8df9fe9` (ExOS `0.1.0-dev`). Both Nix targets used the locked NixOS `26.05.20261129.9aa1957`. The generic VM booted Linux `6.18.65`. These checks cover startup and lifecycle with no seed or capability policy. The independent recovery check above exercises signed admission separately. Physical Pi qualification is deferred.
 
 | Target | Observations |
 | --- | --- |
 | Local release | Mix tests and production release assembly on Apple silicon macOS |
 | Docker | ARM64, Docker 29.8.2. With a read-only root, no network and all capabilities dropped, PID 1 was `beam.smp` with UID 10001. The socket appeared, the journal database was mode 0600, and SIGTERM produced exit 0. |
 | LXC | ARM64, Incus 7.0.2, no container network. The enabled service started `beam.smp` as `exos` (UID 998). After SIGKILL, the PID changed from 338 to 596 and `NRestarts` rose from 0 to 1. The endpoint started twice. The socket returned with mode 0660 and the database stayed mode 0600. |
+| Independent recovery | The [x86-64 NixOS service check](https://github.com/upmaru/exos/actions/runs/49492343085/job/152361830303) stopped the service, verified agent denial and recovered through the test driver. The existing journal identities survived and a new signed request succeeded. |
 | Generic VM | ARM64, QEMU 10.2.4 (TCG), 1 vCPU, 1 GiB RAM, fresh disk. The observer saw the enabled service running `beam.smp` as `exos` (PID 509, UID 998), state mode 0700 and Bandit listening on the Unix socket. Systemd deactivated ExOS successfully, QMP reported `guest-shutdown` and QEMU exited 0. |
 | VZ guest image | Built the x86-64 image and booted it under QEMU UEFI in the NixOS test: UKI boot, root growth, DHCPv4, exOS service, no SSH. Evaluated the ARM64 image. Booting on Virtualization.framework still requires verification on Apple silicon |
-| Raspberry Pi | Evaluated the pinned ARM64 SD image derivation. Image build, digest, physical boot and independent recovery still require verification |
+| Raspberry Pi (deferred) | Evaluated the pinned ARM64 SD image derivation. Image build, digest, physical boot and independent recovery still require verification |
 
-The [MVP checklist](../openspec/changes/establish-raspberry-pi-mvp/tasks.md) tracks the remaining implementation and hardware acceptance work.
+The [MVP checklist](../openspec/changes/establish-raspberry-pi-mvp/tasks.md) tracks the remaining implementation and VM acceptance work.

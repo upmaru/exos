@@ -16,6 +16,7 @@
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };
         service = import ./nix/tests/service.nix {
+          packageIndex = self.packages.x86_64-linux.package-index;
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };
         vz-image = import ./nix/tests/vz-image.nix {
@@ -30,8 +31,18 @@
             modules = [ profile ];
           }).config.system.build;
           lxc = host ./nix/hosts/lxc.nix;
+          pkgs = nixpkgs.legacyPackages.${system};
         in {
-          default = nixpkgs.legacyPackages.${system}.callPackage ./nix/package.nix {};
+          default = pkgs.callPackage ./nix/package.nix {};
+          # Metadata only. No package closures or profile activations.
+          package-index = pkgs.writeText "exos-package-index.json" (builtins.toJSON {
+            inherit system;
+            inherit (nixpkgs) rev narHash;
+            packages = builtins.mapAttrs (_: package: {
+              inherit (package) version;
+              inherit (package.meta) description;
+            }) { inherit (pkgs) git jq ripgrep; };
+          });
           vm = (host ./nix/hosts/vm.nix).vm;
           vz-image = (host ./nix/hosts/vz.nix).image;
           lxc-rootfs = lxc.tarball;

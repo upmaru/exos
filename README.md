@@ -1,6 +1,6 @@
 # ExOS
 
-ExOS is a proposed open-source governed execution host for Mac apps and Linux workloads. Agents never connect to its core directly. A gateway such as Macus or Opsmaru authenticates them, serves them MCP with two tools, `search` and `execute`, and forwards their calls to ExOS, which enforces policy, runs the operations in the selected environment and records them. Agents running inside the host's own instances use a local agent gateway that is unreachable from outside the host. The first milestone boots NixOS on a Raspberry Pi. The next qualifies a native Mac app and a Linux VM side by side on one Apple silicon Mac.
+ExOS is a proposed open-source governed execution host for Mac apps and Linux workloads. Agents never connect to its core directly. A gateway such as Macus or Opsmaru authenticates them, serves them MCP with two tools, `search` and `execute`, and forwards their calls to ExOS, which enforces policy, runs the operations in the selected environment and records them. Agents running inside the host's own instances use a local agent gateway that is unreachable from outside the host. The first milestone boots a pinned NixOS VM. Physical Raspberry Pi qualification is deferred. The next qualifies a native Mac app and a Linux VM side by side on one Apple silicon Mac.
 
 The first implementation is a hardware-independent Elixir/OTP release. Run it locally with `mix test` or `mix run --no-halt`. For Linux, use the Docker image or the shared NixOS service module in a Pi image, LXC system container or QEMU VM. The private Phoenix endpoint verifies signed gateway requests, exposes the authorized catalog and dispatches registered reads through the same policy and audit checks as local calls.
 
@@ -17,7 +17,7 @@ See the [Linux bootstrap guide](docs/linux-bootstrap.md) for build, launch and r
 - [Workspace files](docs/workspace.md) covers Linux root provisioning, bounded downloads, verified uploads, content search and approved file changes.
 - [Restricted processes](docs/processes.md) covers pinned Linux executables, workspace-scoped approvals, bounded streams and process limits.
 - [Roadmap](docs/roadmap.md) gives the order of delivery and the evidence for each milestone.
-- [Raspberry Pi MVP proposal](openspec/changes/establish-raspberry-pi-mvp/proposal.md) links the proposed contracts to the implementation checklist.
+- [NixOS VM MVP proposal](openspec/changes/establish-raspberry-pi-mvp/proposal.md) links the proposed contracts to the implementation checklist.
 - [macOS and Linux environments proposal](openspec/changes/support-macos-and-linux-environments/proposal.md) defines target selection, native Mac application launch and Linux workload execution.
 
 ## Database migrations

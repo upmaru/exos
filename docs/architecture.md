@@ -8,7 +8,7 @@ Search and execution have different consistency needs. An index can be rebuilt f
 
 ## Ownership and boundaries
 
-The table describes the Pi foundation. On a Mac, launchd supervises the host service and a per-user helper opens approved apps in the selected graphical session. A Linux VM has its own process, filesystem and privilege boundaries. The shared dispatcher binds each targeted operation and its audit event to the authorized environment. See the [macOS and Linux environment design](../openspec/changes/support-macos-and-linux-environments/design.md).
+The table describes the NixOS VM foundation. On a Mac, launchd supervises the host service and a per-user helper opens approved apps in the selected graphical session. A Linux VM has its own process, filesystem and privilege boundaries. The shared dispatcher binds each targeted operation and its audit event to the authorized environment. See the [macOS and Linux environment design](../openspec/changes/support-macos-and-linux-environments/design.md).
 
 | Owner | State or responsibility | Restart behavior |
 | --- | --- | --- |
@@ -26,14 +26,14 @@ Prefer OTP and Linux interfaces first. Native code that must hold a directory de
 
 | Domain | Depends on | First milestone and growth |
 | --- | --- | --- |
-| Host platform and recovery | NixOS, Linux, physical Pi | Boot, persistent state, systemd-managed release, independent recovery |
+| Host platform and recovery | NixOS, Linux, QEMU | Boot, persistent state, systemd-managed release, independent recovery |
 | Capability registry | Elixir behaviours, supervised runtime | Versioned descriptors, registration and adapter lifecycle |
 | Authorization and audit | Host identity, protected durable storage, registry contracts | Principal, resource checks, approvals, limits, attributable outcomes |
 | Gateway API and Dex | Registry, authorization and audit | Gateway-authenticated REST and Channels, scoped catalog search and structured dispatch |
 | Filesystem | Policy, authorized roots, native file APIs | Bounded workspace operations including metadata, permissions and streaming |
 | Observability | Policy, Linux and BEAM data sources | CPU, memory, uptime, disk and network utilization, service health and BEAM metrics. Device inventory, logs, temperature sensors and Pi GPIO expand later |
 | Processes and services | Policy, host process supervision | Constrained execution, inspection and termination. General service definitions, restart policy and reconciliation follow |
-| Packages and adapters | Policy, Nix generations, registry, constrained invocation | Pinned agent packages and opt-in Git adapter. Separate core OS, host extensions, user/agent environments and guest-local packages |
+| Packages and adapters | Policy, [pinned package plans](package-planning.md), Nix generations, registry, constrained invocation | Pinned agent packages and opt-in Git adapter. Separate core OS, host extensions, user/agent environments and guest-local packages |
 | Network management | Policy, platform, independent recovery | Planned interface inspection and configuration, addresses, routes, DNS, bridges, VLANs, virtual interfaces, firewall and network namespaces. Prefer Netlink where practical |
 | Storage management | Policy, inspection, privilege isolation | Planned disk discovery, filesystem inspection, mounts, volumes, consumption, snapshots, pools and supported ZFS operations |
 | Remote console | Authentication, shared dispatcher, independent recovery | Planned OTP SSH interpreter, explicitly privileged developer IEx and shells inside isolated environments |
