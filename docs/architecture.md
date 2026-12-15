@@ -33,7 +33,7 @@ Prefer OTP and Linux interfaces first. Native code that must hold a directory de
 | Filesystem | Policy, authorized roots, native file APIs | Bounded workspace operations including metadata, permissions and streaming |
 | Observability | Policy, Linux and BEAM data sources | CPU, memory, uptime, disk and network utilization, service health and BEAM metrics. Device inventory, logs, temperature sensors and Pi GPIO expand later |
 | Processes and services | Policy, host process supervision | Constrained execution, inspection and termination. General service definitions, restart policy and reconciliation follow |
-| Packages and adapters | Policy, Nix generations, registry, constrained invocation | Pinned agent packages and opt-in Git adapter. Separate core OS, host extensions, user/agent environments and guest-local packages |
+| Packages and adapters | Policy, [pinned package plans](package-planning.md), Nix generations, registry, constrained invocation | Pinned agent packages and opt-in Git adapter. Separate core OS, host extensions, user/agent environments and guest-local packages |
 | Network management | Policy, platform, independent recovery | Planned interface inspection and configuration, addresses, routes, DNS, bridges, VLANs, virtual interfaces, firewall and network namespaces. Prefer Netlink where practical |
 | Storage management | Policy, inspection, privilege isolation | Planned disk discovery, filesystem inspection, mounts, volumes, consumption, snapshots, pools and supported ZFS operations |
 | Remote console | Authentication, shared dispatcher, independent recovery | Planned OTP SSH interpreter, explicitly privileged developer IEx and shells inside isolated environments |

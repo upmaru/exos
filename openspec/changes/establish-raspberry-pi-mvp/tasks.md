@@ -6,7 +6,7 @@ Groups identify prerequisites. Tasks within a group are ordered. Use portable fi
 
 - [x] 1.1 Pin the reference NixOS VM and record its architecture, memory, Nix inputs and build command. Boot from a fresh disk and verify automatic service startup.
 - [x] 1.2 Package a minimal supervised OTP release as a restricted systemd service. Verify the release identity, OS account, automatic start and restart after killing its BEAM on a booted host.
-- [ ] 1.3 Provision protected persistent directories and document an operator recovery route. On a NixOS VM, stop the release, recover using that route and verify the agent account cannot read credentials or write gateway trust policy.
+- [x] 1.3 Provision protected persistent directories and document an operator recovery route. On a NixOS VM, stop the release, recover using that route and verify the agent account cannot read credentials or write gateway trust policy.
 - [x] 1.4 Package the portable release for Docker, LXC and a generic Linux VM. Boot each deployment, verify the non-root application and shutdown or restart, and document the commands and evidence per target.
 
 ## 2. Capability contracts and dispatch
@@ -48,7 +48,7 @@ Groups identify prerequisites. Tasks within a group are ordered. Use portable fi
 
 ## 8. Nix software environments (requires 1.3, 3 and 7.1)
 
-- [ ] 8.1 Choose the pinned Nix interface and implement package search, metadata and plan generation. Verify reproducible plans, explicit inputs, an unknown package failure and no activation during planning.
+- [x] 8.1 Choose the pinned Nix interface and implement package search, metadata and plan generation. Verify reproducible plans, explicit inputs, an unknown package failure and no activation during planning.
 - [ ] 8.2 Provision two independently addressed profiles and constrain the activation boundary to the assigned profile. Install and list pinned versions in both, verify the host selection stays fixed and test a cross-profile denial.
 - [ ] 8.3 Add approved removal, pinned updates, retained generation selection and rollback. Verify each transition and restored version in a disposable profile. Document rollback scope and retention.
 - [ ] 8.4 Detect stale or duplicate requests and reconcile interrupted activation. Test concurrent writers, realization failure and restart either side of activation. Verify readers see complete generations and retries avoid redundant activation.

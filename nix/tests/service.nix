@@ -1,4 +1,4 @@
-{ pkgs }:
+{ pkgs, packageIndex }:
 
 let
   release = pkgs.callPackage ../package.nix {};
@@ -79,6 +79,13 @@ pkgs.testers.runNixOSTest {
             "true = :mldsa65 in :crypto.supports(:public_keys)'"
         )
 
+    with subtest("The packaged planner reads the locked Nix catalog without activation"):
+        machine.succeed(
+            "RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/tmp "
+            "EXOS_TEST_SYSTEM=x86_64-linux EXOS_TEST_LOCK=${../../flake.lock} EXOS_TEST_INDEX=${packageIndex} "
+            "${release}/bin/exos eval 'Code.eval_file(\"${./package.exs}\")'"
+        )
+
     with subtest("Serves the gateway API on its Unix socket only"):
         machine.wait_until_succeeds(f"test -S {socket}")
         machine.succeed(f"test \"$(stat -c '%U:%G %a' {socket})\" = 'exos:exos 660'")
@@ -129,10 +136,10 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl stop exos.service")
         machine.succeed("test $(systemctl show exos -p ActiveState --value) = inactive")
         machine.succeed(f"test ! -e {socket}")
-        machine.succeed("test -s /var/lib/exos-seed/seed.json && test -d /var/lib/exos")
+        machine.succeed("test -s /etc/shadow && test -s /var/lib/exos-seed/seed.json && test -d /var/lib/exos")
         machine.succeed(
-            "${pkgs.util-linux}/bin/setpriv --reuid=agent --regid=users --clear-groups "
-            "sh -ec 'test $(id -un) = agent; "
+            "${pkgs.util-linux}/bin/setpriv --reuid=agent --regid=users --init-groups "
+            "sh -ec 'test $(id -un) = agent; test ! -r /etc/shadow; "
             "test ! -r /var/lib/exos-seed/seed.json; test ! -w /var/lib/exos-seed/seed.json; "
             "test ! -w /var/lib/exos-seed; test ! -w /var/lib/exos'"
         )
