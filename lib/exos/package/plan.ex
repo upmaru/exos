@@ -40,6 +40,11 @@ defmodule ExOS.Package.Plan do
         "approval_required" => not installed
       })
 
+    with_digest(plan)
+  end
+
+  @doc false
+  def with_digest(plan) do
     digest = :crypto.hash(:sha256, CanonicalJSON.encode!(plan)) |> Base.encode16(case: :lower)
     Map.put(plan, "plan_sha256", digest)
   end

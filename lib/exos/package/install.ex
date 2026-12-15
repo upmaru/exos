@@ -6,35 +6,21 @@ defmodule ExOS.Package.Install do
 
   @impl true
   def descriptor do
-    descriptor =
-      Package.descriptor(
-        "install",
-        "Install a selection from package.plan using its exact digest and a single-use approval.",
-        Map.put(Package.selection(), "plan_sha256", Package.string(64)),
-        %{
-          "generation" => Package.string(128),
-          "name" => Package.string(64),
-          "version" => Package.string(128)
-        }
-      )
-
-    %{
-      descriptor
-      | approval: :required,
-        effects: :destructive,
-        idempotent: false,
-        rollback: :unsupported
-    }
+    Package.mutation(
+      "install",
+      "Install a selection from package.plan using its exact digest and a single-use approval.",
+      Package.selection(),
+      %{
+        "generation" => Package.string(128),
+        "name" => Package.string(64),
+        "version" => Package.string(128)
+      }
+    )
   end
 
   @impl true
   def execute(context, %{"profile" => profile} = input) do
-    lock = {{__MODULE__, context.target, profile}, self()}
-
-    case :global.trans(lock, fn -> install(context, input) end, [node()], 0) do
-      :aborted -> {:error, :unavailable}
-      result -> result
-    end
+    Package.exclusive(context, profile, fn -> install(context, input) end)
   end
 
   defp install(context, %{"plan_sha256" => digest, "name" => name} = input) do

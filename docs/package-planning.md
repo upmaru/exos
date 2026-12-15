@@ -1,6 +1,6 @@
-# Pinned package plans and profile installs
+# Pinned packages and profile generations
 
-An operator can expose a bounded set of packages to a profile. Discovery, planning, listing and approved installs use the existing [dispatcher and resource grants](capability-dispatch.md). Each live profile selects from its own operator-built Nix bundle.
+An operator can expose a bounded set of packages to a profile. Discovery, planning, listing and approved changes use the existing [dispatcher and resource grants](capability-dispatch.md). Each live profile selects from its own set of operator-built Nix bundles.
 
 ## Build the index
 
@@ -52,20 +52,24 @@ Use a private, persistent directory owned by the service (0700), with trusted an
 ```elixir
 alias ExOS.Capability.Registry
 alias ExOS.Package
-alias ExOS.Package.{Install, Metadata, Plan, Profile, Search}
+alias ExOS.Package.{Generations, Install, Metadata, Plan, Preview, Profile, Remove, Rollback, Search, Update}
 
 profiles =
   for {name, bundle} <- [{"legacy", lua53}, {"dev", lua54}], into: %{} do
     key = {"vm", name}
-    {:ok, config} = Profile.provision("/var/lib/exos", key, bundle, system, pin)
+    alternatives = if name == "legacy", do: [{lua54, pin}], else: []
+    {:ok, config} = Profile.provision("/var/lib/exos", key, bundle, system, pin, alternatives)
     {key, config}
   end
 
 Application.put_env(:exos, Package, profiles)
-for handler <- [Search, Metadata, Plan, Package.List, Install], do: :ok = Registry.register(handler)
+handlers = [Search, Metadata, Plan, Package.List, Install, Generations, Preview, Update, Remove, Rollback]
+for handler <- handlers, do: :ok = Registry.register(handler)
 ```
 
-Reopen with the same settings on restart. Provisioning uses a digest of the target and profile for the directory name. Each generation links selected names to immutable outputs. The generation ID covers the resolved bundle and sorted names. A single rename publishes `current`, so a trusted adapter can resolve e.g. `current/git/bin/git` inside that profile. Installation grants no executable or adapter permission. ExOS never changes the system profile, invokes Nix on a request or accepts a filesystem path from an agent.
+Pass the locked nixpkgs record for each bundle. A profile can have up to 32 bundles, including its initial bundle. Each must match the configured system. The example allows only `legacy` to switch between Lua versions. A pin ID is the SHA-256 of the canonical JSON pair containing the immutable bundle path and exact index text. This distinguishes different selections built from the same nixpkgs revision.
+
+Reopen with the same settings on restart. The active generation determines which catalog supplies search, metadata, installation and list results. Provisioning uses a digest of the target and profile for the directory name. Each generation links selected names to immutable outputs. The generation ID covers the resolved bundle and sorted names. A single rename publishes `current`, so a trusted adapter can resolve e.g. `current/git/bin/git` inside that profile. Installation grants no executable or adapter permission. ExOS never changes the system profile, invokes Nix on a request or accepts a filesystem path from an agent.
 
 ## Operations
 
@@ -76,12 +80,32 @@ Reopen with the same settings on restart. Provisioning uses a digest of the targ
 | `package.plan` | Same selection as metadata | Target, base generation, selected name and version, change, approval requirement and plan digest. |
 | `package.list` | `profile` | Generation and sorted `name=version` selections. |
 | `package.install` | Same selection as metadata plus `plan_sha256` | Newly active generation, name and version. Requires a live profile and one-use approval. |
+| `package.generations` | `profile`, `after` | Active generation and pin, allowed pin IDs and up to 32 valid retained generation IDs in lexical order. Start with `""`, then pass the last ID until the page is empty. |
+| `package.preview` | `profile`, `change`, `selection` | Base and destination generations, destination pin and full package list, target, approval requirement and plan digest. |
+| `package.update` | `profile`, `pin`, `plan_sha256` | Switch every installed name together to an operator-allowed pin. Fails if any name or output is missing. |
+| `package.remove` | `profile`, `name`, `plan_sha256` | Remove one installed name at the active pin. |
+| `package.rollback` | `profile`, `generation`, `plan_sha256` | Select a validated retained generation in the same profile and restore its pin and membership. |
 
 All results include the profile, system, revision and NAR hash. The host rejects an index over 64 KiB, more than 32 package names, or a mismatch with the configured lock or system. A stale revision or unavailable snapshot returns `unavailable`. An unknown exact name returns `not_found`. Extra input fields such as `base_generation` are rejected.
 
-The preview reports `install` with approval required or `unchanged` for an existing selection at this pin. `plan_sha256` covers the canonical result before adding the digest. The dispatcher records the read, while the profile and approval state remain unchanged.
+The install preview reports `install` with approval required or `unchanged` for an existing selection at this pin. `plan_sha256` covers the canonical result before adding the digest. The dispatcher records the read, while the profile and approval state remain unchanged.
 
-For an install, submit the selection and digest to `Dispatcher.dry_run/4`. A separately authorized owner reviews the pinned plan and matching preview, then calls `Approvals.decide/3`. Pass the approval ID separately to `Dispatcher.dispatch/5`. The handler recomputes the plan under a local per-profile lock. A stale digest, invalid selection state or missing output fails closed. For an unchanged plan, skip installation. Removal, pin changes, rollback and recovery from interrupted writes remain follow-up work.
+For an install, submit the selection and digest to `Dispatcher.dry_run/4`. A separately authorized owner reviews the pinned plan and matching preview, then calls `Approvals.decide/3`. Pass the approval ID separately to `Dispatcher.dispatch/5`. The handler recomputes the plan under a local per-profile lock. A stale digest, invalid selection state or missing output fails closed. For an unchanged plan, skip installation.
+
+## Update, remove and restore
+
+1. Save the active generation from `package.generations`. Choose a destination from `pins`. Call `package.preview` with `change` set to `update` and `selection` set to the chosen pin ID. Review all resulting versions. An update can move to any authorized pin, including an older one.
+2. Submit the preview digest, profile and chosen pin to `package.update` through the same dry-run, decision and dispatch sequence as installation. Confirm the resulting generation and packages.
+3. Preview `remove` with the package name as `selection`. Use that name and the new digest with `package.remove`.
+4. Preview `rollback` with the saved generation ID as `selection`. Use that ID and digest with `package.rollback`. Verify the restored selection with `package.list` and the pin with `package.generations`.
+
+Each write requires its own grant and fresh approval. Rollback is a separate approved operation. The dispatcher cannot automatically undo a write. Previewing the current generation as a destination returns `unavailable`.
+
+### Retention and scope
+
+ExOS keeps complete generation directories, including empty selections, without automatic pruning. Returning to a selection reuses its generation. Keep every referenced bundle rooted in Nix and allowed in the profile for the qualification window. Profile links alone do not protect Nix outputs from garbage collection. A missing or disallowed bundle, invalid directory or redirected package link prevents restoration. Reopening fails if the active generation cannot be verified.
+
+Rollback changes the profile's package links and source selection only. It leaves workspace files, clones, running processes, grants, the host and other profiles untouched. Adapter reconciliation and interrupted activation recovery have separate qualification tasks.
 
 ## Verification
 
@@ -92,6 +116,6 @@ EXOS_TEST_SYSTEM=aarch64-linux EXOS_TEST_LOCK=flake.lock EXOS_TEST_INDEX=result-
   mix run --no-start nix/tests/package.exs
 ```
 
-The [profile test](../nix/tests/profiles.exs) runs with disposable state and the packaged release. On ARM64 Linux it installed, listed and ran Lua 5.3.6 in `legacy` and 5.4.7 in `dev`, denied a cross-profile request and left both `/run/current-system` and host Lua lookup unchanged. The NixOS service check repeats this as the service user on x86-64.
+The [profile test](../nix/tests/profiles.exs) runs with disposable state and the packaged release. On ARM64 Linux it installed, listed and ran Lua 5.3.6 in `legacy` and 5.4.7 in `dev`, denied a cross-profile request and left both `/run/current-system` and host Lua lookup unchanged. It updated `legacy` to 5.4.7, removed Lua, restored the pre-update generation and ran 5.3.6 again. The other profile still ran 5.4.7. Both real bundles use the same nixpkgs revision. A separate dispatcher test changes the revision and NAR hash and checks that rollback restores both. The NixOS service check repeats the Lua sequence as the service user on x86-64.
 
 The ARM64 and x86-64 Linux outputs from nixpkgs `9aa1957a97793db1ac0df0b9f6a9d1da286a24f9` resolved Git 2.54.0. Each produced identical previews on repeated calls and rejected an unknown package.
