@@ -125,10 +125,15 @@ defmodule ExOS.Process.ProgramTest do
       install(module, path, sha)
     end
 
-    defp fixture(tmp) do
-      path = Path.join(tmp, "exos-argv")
-      {_, 0} = System.cmd("cc", ["test/fixtures/process/argv.c", "-o", path])
+    defp compile_fixture(tmp, source, name) do
+      path = Path.join(tmp, name)
+      {_, 0} = System.cmd("cc", ["test/fixtures/process/" <> source, "-o", path])
       File.chmod!(path, 0o500)
+      path
+    end
+
+    defp fixture(tmp) do
+      path = compile_fixture(tmp, "argv.c", "exos-argv")
       input = pin(Reporter, path) |> Map.put("count", 3)
       {path, input}
     end
@@ -280,8 +285,7 @@ defmodule ExOS.Process.ProgramTest do
       {path, input} = fixture(ctx.tmp_dir)
       approval = approve(input)
       File.rename!(path, path <> ".old")
-      File.cp!("/usr/bin/echo", path)
-      File.chmod!(path, 0o500)
+      ^path = compile_fixture(ctx.tmp_dir, "echo.c", "exos-argv")
 
       assert {:error, %{code: :unavailable}} =
                Dispatcher.dispatch(@caller, @op, "2", input, approval)
@@ -301,8 +305,11 @@ defmodule ExOS.Process.ProgramTest do
       assert {:error, %{code: :unavailable}} = run_approved(writable)
     end
 
-    test "the shipped echo binding accepts the workspace root", %{root: root} do
-      input = pin(Echo, "/usr/bin/echo") |> Map.put("directory", ".")
+    test "the shipped echo binding accepts the workspace root", %{root: root, tmp_dir: tmp} do
+      # The binding requires a standalone executable. A distro may ship
+      # /usr/bin/echo as a symlink to a multi-call utility.
+      path = compile_fixture(tmp, "echo.c", "echo")
+      input = pin(Echo, path) |> Map.put("directory", ".")
       File.write!(Path.join(root, "match.txt"), "")
 
       outcome =
@@ -311,7 +318,11 @@ defmodule ExOS.Process.ProgramTest do
       if String.contains?(File.read!("/proc/self/status"), "Uid:\t0\t") do
         assert {:error, %{code: :unavailable}} = outcome
       else
-        assert {:ok, %{result: %{"stdout_base64" => encoded}}} = outcome
+        assert {:ok,
+                %{
+                  result: %{"exit_status" => 0, "stderr_base64" => "", "stdout_base64" => encoded}
+                }} = outcome
+
         assert Base.decode64!(encoded) == "two words *.txt\n"
       end
     end

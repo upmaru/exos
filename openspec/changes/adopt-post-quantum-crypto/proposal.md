@@ -4,7 +4,7 @@
 
 The owner decided on 2026-12-12 that exOS and Macus use post-quantum cryptography by default, wherever they need cryptography. exOS defines the signatures and sealed secrets that gateways and providers exchange, so it can make them post-quantum now, because both ends are ours. Its TLS endpoints and outbound calls should offer post-quantum key exchange too.
 
-The current OTP 27 deployment already verifies ML-DSA-65 with Teals 0.3.0. Native ML-KEM, ML-DSA and hybrid TLS qualification are the remaining runtime work.
+The original OTP 27 deployment verified ML-DSA-65 with Teals 0.3.0. The upgrade must preserve that wire format while qualifying native ML-KEM and ML-DSA. Hybrid TLS needs separate verification.
 
 ## What Changes
 

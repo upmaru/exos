@@ -1,6 +1,8 @@
 { pkgs }:
 
 let
+  release = pkgs.callPackage ../package.nix {};
+
   # A throwaway gateway key generated at build time for this test only, and the seed
   # that trusts its public key.
   gateway = pkgs.runCommand "exos-test-gateway" { nativeBuildInputs = [ pkgs.openssl pkgs.jq ]; } ''
@@ -63,6 +65,14 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("exos.service")
     machine.wait_until_succeeds("journalctl -b -u exos | grep 'Starting ExOS '")
     machine.succeed("test \"$(stat -c '%U:%G %a' /var/lib/exos)\" = 'exos:exos 700'")
+
+    with subtest("The packaged runtime provides ML-KEM-768 and ML-DSA-65"):
+        machine.succeed(
+            "RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/tmp "
+            "${release}/bin/exos eval ':ok = ExOS.Crypto.check(); "
+            "true = :mlkem768 in :crypto.supports(:kems); "
+            "true = :mldsa65 in :crypto.supports(:public_keys)'"
+        )
 
     with subtest("Serves the gateway API on its Unix socket only"):
         machine.wait_until_succeeds(f"test -S {socket}")
