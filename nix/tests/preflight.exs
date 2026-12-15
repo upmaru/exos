@@ -1,3 +1,63 @@
+# Only the VM test driver and the operator can access this exchange. The
+# gateway signs the complete request outside the VM. This relay checks the
+# workflow against the operator's expectations, then delivers the original
+# bytes to the release. Neither approvals nor private keys cross the exchange.
+defmodule Exchange do
+  def keys(entry) do
+    if directory() do
+      %{"public_key" => public} = receive_file("public")
+      [entry, %{"key_id" => "external", "public_key" => public}]
+    else
+      [entry]
+    end
+  end
+
+  def publish_pin(operation, input) do
+    if directory() do
+      send_file(operation, Map.take(input, ["sha256", "source"]))
+    end
+  end
+
+  def enabled?, do: directory() != nil
+
+  def relay(path, expected, deliver) do
+    send_file("ticket", %{dispatch_id: expected[:dispatch_id]})
+    %{"assertion" => signature, "body" => bytes, "path" => route} = receive_file("request")
+    true = route == path and Jason.decode!(bytes) == Jason.decode!(Jason.encode!(expected))
+    true = byte_size(signature) <= 16_384 and not String.contains?(signature, ["\r", "\n"])
+    {status, body} = deliver.(path, signature, bytes)
+    send_file("response", %{status: status, body: body})
+    {status, body}
+  end
+
+  defp directory, do: System.get_env("EXOS_TEST_CHANNEL")
+
+  defp send_file(name, value) do
+    path = Path.join(directory(), name)
+    File.write!(path <> ".tmp", Jason.encode!(value), [:exclusive])
+    File.rename!(path <> ".tmp", path)
+  end
+
+  defp receive_file(name), do: poll(Path.join(directory(), name), 1_500)
+
+  defp poll(_, 0), do: raise("standalone gateway timed out")
+
+  defp poll(path, remaining) do
+    case File.read(path) do
+      {:ok, bytes} when byte_size(bytes) <= 131_072 ->
+        File.rm!(path)
+        Jason.decode!(bytes)
+
+      {:error, :enoent} ->
+        Process.sleep(40)
+        poll(path, remaining - 1)
+
+      _ ->
+        raise "invalid gateway exchange"
+    end
+  end
+end
+
 # Test-only client of the packaged Unix socket. No MCP or enrolled authority.
 defmodule Preflight do
   alias ExOS.{Assertion, Dispatcher, Executions, UUIDv7}
@@ -17,7 +77,7 @@ defmodule Preflight do
         "version" => 1,
         "host_id" => "vm",
         "domain" => @host,
-        "gateways" => [%{"id" => "local", "keys" => [entry]}]
+        "gateways" => [%{"id" => "local", "keys" => Exchange.keys(entry)}]
       })
 
     :ok = Keys.put(seed)
@@ -60,6 +120,8 @@ defmodule Preflight do
   end
 
   def refused(key, op, input) do
+    if op in ["git.clone", "process.echo"], do: Exchange.publish_pin(op, input)
+
     [%{"operation_id" => ^op, "contract_version" => version, "approval" => "required"}] =
       discover(key, op, [op])
 
@@ -113,6 +175,14 @@ defmodule Preflight do
   end
 
   defp post(key, path, scopes, payload, extra \\ %{}) do
+    if Exchange.enabled?() and extra == %{} do
+      Exchange.relay(path, payload, &deliver/3)
+    else
+      local_post(key, path, scopes, payload, extra)
+    end
+  end
+
+  defp local_post(key, path, scopes, payload, extra) do
     bytes = Jason.encode!(payload)
     now = System.os_time(:millisecond)
 
@@ -134,7 +204,11 @@ defmodule Preflight do
       "body" => %{"length" => byte_size(bytes), "sha256" => digest(bytes)}
     }
 
-    headers = [{"exos-assertion", Assertion.sign(Map.merge(claims, extra), key)} | @headers]
+    deliver(path, Assertion.sign(Map.merge(claims, extra), key), bytes)
+  end
+
+  defp deliver(path, assertion, bytes) do
+    headers = [{"exos-assertion", assertion} | @headers]
 
     forwarded = [
       {"x-forwarded-method", "POST"},

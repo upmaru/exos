@@ -54,6 +54,9 @@ pkgs.testers.runNixOSTest {
   nodes.machine = {
     imports = [ ../modules/exos.nix ];
     services.exos.enable = true;
+    # Preserve guest permissions on the private test-driver exchange even
+    # when QEMU itself runs as an unprivileged Nix builder.
+    virtualisation.sharedDirectories.shared.securityModel = pkgs.lib.mkForce "mapped-xattr";
     users.users.agent.isNormalUser = true;
     systemd.tmpfiles.rules = [
       "d /var/lib/exos-seed 0700 root root -"
@@ -64,6 +67,9 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import os
+    import subprocess
+
     socket = "/run/exos/http.sock"
     forwarded = "-H 'x-forwarded-method: GET' -H 'x-forwarded-host: docker.macus.internal' -H 'x-forwarded-uri: /containers/json'"
 
@@ -118,23 +124,42 @@ pkgs.testers.runNixOSTest {
             )
             t.assertEqual(status, expected, output)
 
-    with subtest("VM preflight verifies signed reads and approved writes, restart, grant revocation and rollback"):
-        machine.succeed("install -d -m 0700 -o exos -g exos /var/lib/git-test")
-        for phase in ["install", "restart"]:
-            output = machine.succeed(
-                "${pkgs.util-linux}/bin/setpriv --reuid=exos --regid=exos --clear-groups "
-                "env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/var/lib/git-test "
-                "EXOS_STATE_DIRECTORY=/var/lib/git-test EXOS_HTTP_SOCKET=/var/lib/git-test/http.sock "
-                "EXOS_TEST_SYSTEM=x86_64-linux EXOS_TEST_LOCK=${../../flake.lock} "
-                f"EXOS_TEST_BUNDLE=${packageBundle} EXOS_TEST_PHASE={phase} "
-                "EXOS_TEST_ECHO=${echo}/bin/echo "
-                "${release}/bin/exos eval 'Code.require_file(\"${./preflight.exs}\"); Code.eval_file(\"${./git.exs}\")'"
-            )
-            if phase == "install":
-                t.assertIn("preflight complete", output)
-                for line in output.splitlines():
-                    if line.startswith("preflight "):
-                        print(line)
+    def profile_run(phase: str, channel: str = "") -> str:
+        return machine.succeed(
+            "${pkgs.util-linux}/bin/setpriv --reuid=exos --regid=exos --clear-groups "
+            "env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/var/lib/git-test "
+            "EXOS_STATE_DIRECTORY=/var/lib/git-test EXOS_HTTP_SOCKET=/var/lib/git-test/http.sock "
+            "EXOS_TEST_SYSTEM=x86_64-linux EXOS_TEST_LOCK=${../../flake.lock} "
+            f"EXOS_TEST_BUNDLE=${packageBundle} EXOS_TEST_PHASE={phase} {channel} "
+            "EXOS_TEST_ECHO=${echo}/bin/echo "
+            "${release}/bin/exos eval 'Code.require_file(\"${./preflight.exs}\"); Code.eval_file(\"${./git.exs}\")'"
+        )
+
+    with subtest("External OpenCode uses only standalone MCP search and execute"):
+        machine.succeed("chmod 0711 /tmp/shared && install -d -m 0700 -o exos -g exos /var/lib/git-test /tmp/shared/qualification")
+        machine.succeed(
+            "${pkgs.util-linux}/bin/setpriv --reuid=agent --regid=users --init-groups "
+            "sh -ec 'test ! -x /tmp/shared/qualification && test ! -r /var/lib/git-test'"
+        )
+        env = dict(os.environ, PATH="${pkgs.lib.makeBinPath [ pkgs.opencode pkgs.openssl pkgs.python3 pkgs.coreutils ]}:" + os.environ["PATH"])
+        with subprocess.Popen(
+            ["${pkgs.python3}/bin/python3", "-B", "${./standalone}/client.py", str(machine.shared_dir / "qualification")],
+            env=env, stdout=subprocess.PIPE, text=True,
+        ) as client:
+            try:
+                output = profile_run("install", "EXOS_TEST_CHANNEL=/tmp/shared/qualification")
+            finally:
+                transcript, _ = client.communicate(timeout=180)
+                print(transcript)
+            t.assertEqual(client.returncode, 0)
+            t.assertIn("agent complete 20 calls", transcript)
+            t.assertIn("preflight complete", output)
+            for line in output.splitlines():
+                if line.startswith("preflight "):
+                    print(line)
+
+    with subtest("Profile restart, grant revocation and rollback"):
+        profile_run("restart")
 
     with subtest("Serves the gateway API on its Unix socket only"):
         machine.wait_until_succeeds(f"test -S {socket}")
