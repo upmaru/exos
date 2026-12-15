@@ -8,6 +8,7 @@ See the [Linux bootstrap guide](docs/linux-bootstrap.md) for build, launch and r
 
 - [Project vision](docs/vision.md) describes the operator experience and the project's scope.
 - [Architecture](docs/architecture.md) describes ownership of system state, capability domains and trust boundaries.
+- [Runtime and gateway cryptography](docs/security.md) lists the OTP and OpenSSL requirements, compatibility checks and certificate exceptions.
 - [Gateway access](docs/gateway-access.md) covers the private transport, key provisioning, rotation and assertion verification.
 - [Gateway catalog](docs/catalog.md) explains version negotiation, permission-filtered search and the Dex index comparison.
 - [Execution intake](docs/execution-intake.md) covers signed submissions, receipt recovery and live progress over Phoenix Channels.

@@ -27,7 +27,7 @@ Gateway assertions and streamed-body trailers SHALL retain the existing ML-DSA-6
 #### Scenario: Ed25519 assertion
 
 - **WHEN** a request carries an assertion signed with Ed25519
-- **THEN** exOS refuses it with `401 signature_invalid` and journals the refusal.
+- **THEN** exOS refuses it with `401 signature_invalid` without creating a journal entry or consuming a replay claim, as required for unauthenticated signatures by `gateway-assertions`.
 
 ### Requirement: Hybrid key exchange
 

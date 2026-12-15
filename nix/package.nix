@@ -1,5 +1,8 @@
 { lib, beamPackages, stdenv, openssl, fetchurl, autoPatchelfHook }:
 
+assert lib.versionAtLeast beamPackages.erlang.version "28.4";
+assert lib.versionAtLeast openssl.version "3.5";
+
 let
   # Match the Teals Hex package's checksum-Elixir.Teals.Native.exs.
   tealsVersion = "0.3.0";

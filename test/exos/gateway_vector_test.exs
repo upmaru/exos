@@ -26,6 +26,8 @@ defmodule ExOS.GatewayVectorTest do
   } do
     {:ok, decoded} = Assertion.decode(v["assertion"])
     assert decoded.payload == v["canonical_payload"]
+    message = "exos-assertion/1" <> <<0>> <> decoded.payload
+    assert :crypto.verify(:mldsa65, :none, message, decoded.signature, public)
     claims = Jason.decode!(decoded.payload)
     assert CanonicalJSON.encode!(claims) == decoded.payload
     assert {:ok, assertion} = Assertion.verify(decoded, seed)
@@ -36,11 +38,17 @@ defmodule ExOS.GatewayVectorTest do
     # Signatures can be randomized. Compare the verified claims.
     {:ok, fresh} = Assertion.decode(Assertion.sign(claims, key))
     assert {:ok, ^assertion} = Assertion.verify(fresh, seed)
+    assert :crypto.verify(:mldsa65, :none, message, fresh.signature, public)
+
+    assert {:error, :signature_invalid} =
+             Assertion.verify(%{fresh | payload: fresh.payload <> " "}, seed)
+
     {:ok, altered} = Assertion.decode(v["invalid_assertion"])
     assert {:error, :signature_invalid} = Assertion.verify(altered, seed)
   end
 
-  test "the OpenSSL trailer is valid only for the original assertion", %{
+  test "OpenSSL and Teals bind trailers to the assertion ID, length and digest", %{
+    key: key,
     vector: v,
     public: public
   } do
@@ -56,8 +64,26 @@ defmodule ExOS.GatewayVectorTest do
     other =
       Assertion.body_trailer_message(v["invalid_trailer_assertion_id"], byte_size(body), digest)
 
-    assert :ok = MLDSA65.verify(public, message, signature)
-    assert {:error, :invalid_signature} = MLDSA65.verify(public, other, signature)
+    changed_length = Assertion.body_trailer_message(id, byte_size(body) + 1, digest)
+
+    changed_digest =
+      Assertion.body_trailer_message(id, byte_size(body), String.duplicate("0", 64))
+
+    {:ok, fresh} = MLDSA65.sign(key, message)
+
+    for sig <- [signature, fresh] do
+      assert :ok = MLDSA65.verify(public, message, sig)
+      assert :crypto.verify(:mldsa65, :none, message, sig, public)
+
+      for altered <- [other, changed_length, changed_digest] do
+        assert {:error, :invalid_signature} = MLDSA65.verify(public, altered, sig)
+        refute :crypto.verify(:mldsa65, :none, altered, sig, public)
+      end
+    end
+
+    <<first, rest::binary>> = signature
+    corrupted = <<Bitwise.bxor(first, 1), rest::binary>>
+    assert {:error, :invalid_signature} = MLDSA65.verify(public, message, corrupted)
   end
 
   defp decode(bytes), do: Base.url_decode64!(bytes, padding: false)

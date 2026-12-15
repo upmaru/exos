@@ -3,11 +3,15 @@ defmodule ExOS.Application do
   use Application
   require Logger
 
-  alias ExOS.StateDirectory
+  alias ExOS.{Crypto, StateDirectory}
   alias ExOS.Web.Endpoint
 
   @impl true
   def start(_type, _args) do
+    with :ok <- Crypto.check(), do: start_core()
+  end
+
+  defp start_core do
     {:ok, version} = :application.get_key(:exos, :vsn)
     Logger.info("Starting ExOS #{version}")
 
