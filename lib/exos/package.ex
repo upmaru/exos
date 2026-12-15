@@ -31,6 +31,30 @@ defmodule ExOS.Package do
     }
   end
 
+  @doc false
+  def mutation(id, description, parameters, results) do
+    fields = Map.put(parameters, "plan_sha256", string(64))
+    descriptor = descriptor(id, description, fields, results)
+
+    %{
+      descriptor
+      | approval: :required,
+        effects: :destructive,
+        idempotent: false,
+        rollback: :unsupported
+    }
+  end
+
+  @doc false
+  def exclusive(context, profile, fun) do
+    lock = {{__MODULE__, context.target, profile}, self()}
+
+    case :global.trans(lock, fun, [node()], 0) do
+      :aborted -> {:error, :unavailable}
+      result -> result
+    end
+  end
+
   defp schema(fields) do
     %{
       "type" => "object",
@@ -50,9 +74,16 @@ defmodule ExOS.Package do
   def snapshot(%{target: target}, %{"profile" => profile}) do
     key = {target, profile}
 
-    with %{^key => snapshot} <- Application.get_env(:exos, __MODULE__, %{}),
-         {:ok, source, packages} <- catalog(snapshot),
-         {:ok, current} <- current(snapshot, key, packages) do
+    case Application.get_env(:exos, __MODULE__, %{}) do
+      %{^key => %{state: state}} -> __MODULE__.Profile.current(state, key)
+      %{^key => config} -> static(config, profile)
+      _ -> {:error, :unavailable}
+    end
+  end
+
+  defp static(snapshot, profile) do
+    with {:ok, source, packages} <- catalog(snapshot),
+         {:ok, current} <- current(snapshot, packages) do
       source = Map.put(source, "profile", profile)
       {:ok, Map.merge(current, %{source: source, packages: packages})}
     else
@@ -95,18 +126,15 @@ defmodule ExOS.Package do
 
   defp valid_packages?(_), do: false
 
-  defp current(%{state: state}, key, packages),
-    do: __MODULE__.Profile.current(state, key, packages)
-
   # An operator may expose a metadata-only snapshot without an activation binding.
-  defp current(%{generation: generation, installed: installed}, _key, packages)
+  defp current(%{generation: generation, installed: installed}, packages)
        when byte_size(generation) in 1..128 and is_list(installed) and length(installed) <= 32 do
     if String.valid?(generation) and Enum.all?(installed, &Map.has_key?(packages, &1)) do
       {:ok, %{generation: generation, installed: installed}}
     end
   end
 
-  defp current(_, _, _), do: :error
+  defp current(_, _), do: :error
 
   @doc false
   def resolve(context, %{"name" => name, "revision" => revision} = input) do

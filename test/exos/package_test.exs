@@ -5,13 +5,14 @@ defmodule ExOS.PackageTest do
   alias ExOS.Capability.{Approvals, Registry}
   alias ExOS.Package.{Install, Metadata, Plan, Profile, Search}
 
-  @reads [Search, Metadata, Plan, Package.List]
-  @operations [Install | @reads]
+  @reads [Search, Metadata, Plan, Package.List, Package.Preview, Package.Generations]
+  @writes [Install, Package.Update, Package.Remove, Package.Rollback]
+  @operations @writes ++ @reads
   @caller %{
     gateway: "local",
     target: "vm",
     principal: "agent",
-    scopes: ~w(package.search package.metadata package.plan package.install package.list)
+    scopes: Enum.map(@operations, & &1.descriptor().operation_id)
   }
   @key {"vm", "dev"}
   @pin %{"rev" => String.duplicate("a", 40), "narHash" => "sha256-" <> Base.encode64(<<0::256>>)}
@@ -171,11 +172,13 @@ defmodule ExOS.PackageTest do
       {:ok, prod} = Profile.provision(parent, {"vm", "prod"}, bundle, @snapshot.system, @pin)
       Application.put_env(:exos, Package, %{@key => dev, {"vm", "prod"} => prod})
 
-      Application.put_env(:exos, Approvals, %{
-        {"local", "owner", "vm", "package.install", "1"} => [
-          %{permissions: @owner.scopes, resources: %{"profile" => "dev"}}
-        ]
-      })
+      approvals =
+        for module <- @writes, into: %{} do
+          {{"local", "owner", "vm", module.descriptor().operation_id, "1"},
+           [%{permissions: @owner.scopes, resources: %{"profile" => "dev"}}]}
+        end
+
+      Application.put_env(:exos, Approvals, approvals)
 
       %{dev: dev, prod: prod, bundle: bundle}
     end
@@ -262,11 +265,248 @@ defmodule ExOS.PackageTest do
       assert {:error, %{code: :unavailable}} = install(input, id)
     end
 
+    test "a pinned update, removal and selected rollback restore the exact source after reopening",
+         ctx do
+      {dev, pin, destination} = provision_update(ctx)
+      original = install_git()
+      initial = history()
+      assert initial["generation"] == original
+      assert preview("update", destination)["packages"] == ["git=2.55"]
+      assert history() == initial
+
+      assert %{
+               "revision" => revision,
+               "nar_hash" => hash,
+               "packages" => ["git=2.55"],
+               "generation" => updated
+             } =
+               change("update", "pin", destination)
+
+      assert revision == pin["rev"]
+      assert hash == pin["narHash"]
+
+      assert {:ok, %{result: %{"version" => "2.55"}}} =
+               dispatch("metadata", %{@input | "revision" => revision})
+
+      assert {:error, %{code: :unavailable}} = dispatch("metadata", @input)
+
+      assert {:ok, ^dev} =
+               Profile.provision(ctx.tmp_dir, @key, ctx.bundle, dev.system, @pin, [
+                 {Path.join(ctx.tmp_dir, "new"), pin}
+               ])
+
+      assert %{"packages" => []} = change("remove", "name", "git")
+      assert history()["pin"] == destination
+      ids = history()["generations"]
+      assert original in ids and updated in ids
+      assert history(hd(ids))["generations"] == tl(ids)
+
+      assert %{"packages" => ["git=2.54.0"], "generation" => ^original} =
+               change("rollback", "generation", original)
+
+      assert history()["pin"] == initial["pin"]
+      assert history()["generations"] == ids
+
+      assert {:ok, %{result: %{"revision" => revision, "nar_hash" => hash}}} =
+               dispatch("list", %{"profile" => "dev"})
+
+      assert revision == @pin["rev"] and hash == @pin["narHash"]
+      assert %{"generation" => ^updated} = change("update", "pin", destination)
+    end
+
+    test "update cannot silently drop a second selection or use an unknown pin", ctx do
+      {_, _, destination} = provision_update(ctx)
+      install_git()
+      {input, id} = approved(%{@input | "name" => "jq"})
+      assert {:ok, _} = install(input, id)
+      before = history()
+
+      for pin <- [destination, @pin["rev"], "../other"] do
+        assert {:error, _} = dispatch("preview", change_request("update", pin))
+      end
+
+      assert history() == before
+      assert %{"packages" => ["git=2.54.0"]} = change("remove", "name", "jq")
+      assert %{"packages" => ["git=2.55"]} = change("update", "pin", destination)
+    end
+
+    test "an approval cannot outlive its base generation or authorize a different action", ctx do
+      {_, _, destination} = provision_update(ctx)
+      install_git()
+      {input, id} = authorize_change("remove", "name", "git")
+
+      assert {:error, %{code: :approval_required}} =
+               Dispatcher.dispatch(@caller, "package.remove", "1", %{input | "name" => "jq"}, id)
+
+      assert {:error, %{code: :approval_required}} =
+               Dispatcher.dispatch(
+                 @caller,
+                 "package.update",
+                 "1",
+                 %{
+                   "profile" => "dev",
+                   "pin" => destination,
+                   "plan_sha256" => input["plan_sha256"]
+                 },
+                 id
+               )
+
+      change("update", "pin", destination)
+
+      assert {:error, %{code: :unavailable}} =
+               Dispatcher.dispatch(@caller, "package.remove", "1", input, id)
+
+      assert {:ok, %{result: %{"packages" => ["git=2.55"]}}} =
+               dispatch("list", %{"profile" => "dev"})
+    end
+
+    test "rollback rechecks retained links and refuses redirected or unknown generations", ctx do
+      original = install_git()
+      change("remove", "name", "git")
+      {input, id} = authorize_change("rollback", "generation", original)
+      root = ctx.dev.state.root
+      before = File.read_link!(Path.join(root, "current"))
+      link = Path.join([root, original, "git"])
+      File.rm!(link)
+      File.ln_s!(ctx.prod.state.root, link)
+      refute original in history()["generations"]
+
+      for selection <- [original, "../current", String.duplicate("a", 64)] do
+        assert {:error, _} = dispatch("preview", change_request("rollback", selection))
+      end
+
+      assert {:error, %{code: :unavailable}} =
+               Dispatcher.dispatch(@caller, "package.rollback", "1", input, id)
+
+      assert before == File.read_link!(Path.join(root, "current"))
+    end
+
+    test "pin access is profile-scoped and revoked pins cannot authorize a write", ctx do
+      {_, _, destination} = provision_update(ctx)
+      install_git()
+      {input, id} = authorize_change("update", "pin", destination)
+      before = history()
+
+      assert {:error, %{code: :unavailable}} =
+               dispatch("generations", %{"profile" => "prod", "after" => ""})
+
+      assert {:error, %{code: :unavailable}} =
+               dispatch("preview", %{change_request("update", destination) | "profile" => "prod"})
+
+      assert {:error, %{code: :approval_required}} =
+               Dispatcher.dispatch(
+                 @caller,
+                 "package.update",
+                 "1",
+                 %{input | "profile" => "prod"},
+                 id
+               )
+
+      configure(ctx.dev)
+
+      assert {:error, %{code: :not_found}} =
+               Dispatcher.dispatch(@caller, "package.update", "1", input, id)
+
+      assert history()["generation"] == before["generation"]
+      assert history()["pins"] == [before["pin"]]
+    end
+
+    test "refuses missing outputs and invalid alternative locks", ctx do
+      {_, _, destination} = provision_update(ctx)
+      install_git()
+      path = Path.join(ctx.tmp_dir, "new")
+
+      assert {:error, :unavailable} =
+               Profile.provision(ctx.tmp_dir, @key, ctx.bundle, @snapshot.system, @pin, [
+                 {path, @pin}
+               ])
+
+      {input, id} = authorize_change("update", "pin", destination)
+      before = history()
+      File.rmdir!(Path.join(path, "packages/git"))
+
+      assert {:error, %{code: :unavailable}} =
+               Dispatcher.dispatch(@caller, "package.update", "1", input, id)
+
+      assert history() == before
+    end
+
     test "metadata-only snapshots cannot activate" do
       configure(@snapshot)
       {input, id} = approved(@input)
       assert {:error, %{code: :unavailable}} = install(input, id)
     end
+  end
+
+  defp provision_update(ctx) do
+    path = Path.join(ctx.tmp_dir, "new")
+
+    pin = %{
+      "rev" => String.duplicate("b", 40),
+      "narHash" => "sha256-" <> Base.encode64(<<1::256>>)
+    }
+
+    index =
+      Map.merge(@index, pin)
+      |> put_in(["packages"], %{"git" => %{"version" => "2.55", "description" => "Git"}})
+
+    File.mkdir_p!(Path.join(path, "packages/git"))
+    File.write!(Path.join(path, "index.json"), CanonicalJSON.encode!(index))
+
+    assert {:ok, dev} =
+             Profile.provision(ctx.tmp_dir, @key, ctx.bundle, @snapshot.system, @pin, [
+               {path, pin}
+             ])
+
+    configure(dev)
+    result = history()
+    [destination] = result["pins"] -- [result["pin"]]
+    {dev, pin, destination}
+  end
+
+  defp install_git do
+    {input, id} = approved(@input)
+    assert {:ok, %{result: %{"generation" => generation}}} = install(input, id)
+    generation
+  end
+
+  defp history(cursor \\ "") do
+    assert {:ok, %{result: result}} =
+             dispatch("generations", %{"profile" => "dev", "after" => cursor})
+
+    result
+  end
+
+  defp change_request(action, value),
+    do: %{"profile" => "dev", "change" => action, "selection" => value}
+
+  defp preview(action, value) do
+    assert {:ok, %{result: plan}} = dispatch("preview", change_request(action, value))
+    plan
+  end
+
+  defp authorize_change(action, field, value) do
+    plan = preview(action, value)
+    input = %{"profile" => "dev", field => value, "plan_sha256" => plan["plan_sha256"]}
+    assert {:error, %{code: :approval_required}} = dispatch(action, input)
+
+    assert {:ok, %{result: review}} =
+             Dispatcher.dry_run(@caller, "package." <> action, "1", input)
+
+    assert {:ok, :approve} = Approvals.decide(@owner, review, :approve)
+    {input, review.approval_id}
+  end
+
+  defp change(action, field, value) do
+    {input, id} = authorize_change(action, field, value)
+
+    assert {:ok, %{result: result}} =
+             Dispatcher.dispatch(@caller, "package." <> action, "1", input, id)
+
+    assert {:error, %{code: :approval_required}} =
+             Dispatcher.dispatch(@caller, "package." <> action, "1", input, id)
+
+    result
   end
 
   defp approved(selection) do

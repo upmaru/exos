@@ -1,7 +1,7 @@
 # Run in a separate release with disposable private state and real store paths.
 alias ExOS.{Dispatcher, Package}
 alias ExOS.Capability.{Approvals, Registry}
-alias ExOS.Package.{Install, Plan, Profile}
+alias ExOS.Package.{Generations, Install, Plan, Preview, Profile, Remove, Rollback, Update}
 
 {:ok, _} = Application.ensure_all_started(:exos)
 lock = System.fetch_env!("EXOS_TEST_LOCK") |> File.read!() |> Jason.decode!()
@@ -13,13 +13,23 @@ profiles = [{"legacy", "EXOS_TEST_LUA53"}, {"dev", "EXOS_TEST_LUA54"}]
 bindings =
   for {profile, variable} <- profiles, into: %{} do
     key = {"vm", profile}
-    {:ok, config} = Profile.provision(parent, key, System.fetch_env!(variable), system, pin)
+
+    alternatives =
+      if profile == "legacy", do: [{System.fetch_env!("EXOS_TEST_LUA54"), pin}], else: []
+
+    {:ok, config} =
+      Profile.provision(parent, key, System.fetch_env!(variable), system, pin, alternatives)
+
     {key, config}
   end
 
 Application.put_env(:exos, Package, bindings)
-for handler <- [Plan, Package.List, Install], do: :ok = Registry.register(handler)
-scopes = ~w(package.plan package.list package.install)
+
+for handler <- [Plan, Package.List, Install, Generations, Preview, Remove, Update, Rollback],
+    do: :ok = Registry.register(handler)
+
+writes = ~w(package.install package.remove package.update package.rollback)
+scopes = ~w(package.plan package.list package.generations package.preview) ++ writes
 owner = %{gateway: "local", principal: "owner", target: "vm", scopes: ["approvals.decide"]}
 
 grants =
@@ -30,13 +40,16 @@ grants =
 
 Application.put_env(:exos, Dispatcher, grants)
 
-Application.put_env(:exos, Approvals, %{
-  {"local", "owner", "vm", "package.install", "1"} =>
-    for(
-      {profile, _} <- profiles,
-      do: %{permissions: owner.scopes, resources: %{"profile" => profile}}
-    )
-})
+approvals =
+  for op <- writes, into: %{} do
+    grants =
+      for {profile, _} <- profiles,
+          do: %{permissions: owner.scopes, resources: %{"profile" => profile}}
+
+    {{"local", "owner", "vm", op, "1"}, grants}
+  end
+
+Application.put_env(:exos, Approvals, approvals)
 
 caller = fn profile -> %{owner | principal: profile, scopes: scopes} end
 selection = fn profile -> %{"profile" => profile, "name" => "lua", "revision" => pin["rev"]} end
@@ -68,10 +81,10 @@ versions =
     {profile, result["generation"], plan["version"]}
   end
 
-[{_, _, first}, {_, _, second}] = versions
+[{"legacy", original, first}, {"dev", _, second}] = versions
 true = first != second
 
-for {profile, generation, version} <- versions do
+verify = fn {profile, generation, version} ->
   pair = "lua=" <> version
 
   {:ok, %{result: %{"packages" => [^pair], "generation" => ^generation}}} =
@@ -82,3 +95,39 @@ for {profile, generation, version} <- versions do
   true = String.starts_with?(output, "Lua " <> version <> " ")
   IO.puts("#{system} #{profile} #{pair} #{generation}")
 end
+
+Enum.each(versions, verify)
+agent = caller.("legacy")
+
+history = fn ->
+  {:ok, %{result: result}} =
+    Dispatcher.dispatch(agent, "package.generations", "1", %{"profile" => "legacy", "after" => ""})
+
+  result
+end
+
+change = fn action, field, selection ->
+  operation = "package." <> action
+  request = %{"profile" => "legacy", "change" => action, "selection" => selection}
+  {:ok, %{result: plan}} = Dispatcher.dispatch(agent, "package.preview", "1", request)
+  input = %{"profile" => "legacy", field => selection, "plan_sha256" => plan["plan_sha256"]}
+  {:ok, %{result: preview}} = Dispatcher.dry_run(agent, operation, "1", input)
+  {:ok, :approve} = Approvals.decide(owner, preview, :approve)
+
+  {:ok, %{result: result}} =
+    Dispatcher.dispatch(agent, operation, "1", input, preview.approval_id)
+
+  true = result == Map.take(plan, Map.keys(result))
+  result
+end
+
+before = history.()
+[update_pin] = before["pins"] -- [before["pin"]]
+updated = change.("update", "pin", update_pin)
+verify.({"legacy", updated["generation"], second})
+%{"packages" => []} = change.("remove", "name", "lua")
+false = File.exists?(Path.join(bindings[{"vm", "legacy"}].state.root, "current/lua"))
+true = original in history.()["generations"]
+%{"generation" => ^original} = change.("rollback", "generation", original)
+true = history.()["pin"] == before["pin"]
+Enum.each(versions, verify)
