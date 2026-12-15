@@ -3,6 +3,11 @@
 let
   release = pkgs.callPackage ../package.nix {};
 
+  echo = pkgs.runCommand "exos-test-echo" { nativeBuildInputs = [ pkgs.stdenv.cc ]; } ''
+    mkdir -p $out/bin
+    $CC -O2 -Wall -Werror ${../../test/fixtures/process/echo.c} -o $out/bin/echo
+  '';
+
   # A throwaway gateway key generated at build time for this test only, and the seed
   # that trusts its public key.
   gateway = pkgs.runCommand "exos-test-gateway" { nativeBuildInputs = [ pkgs.openssl pkgs.jq ]; } ''
@@ -49,6 +54,11 @@ pkgs.testers.runNixOSTest {
   nodes.machine = {
     imports = [ ../modules/exos.nix ];
     services.exos.enable = true;
+    virtualisation.qemu.options = [
+      "-device virtio-serial-pci,id=exchange"
+      "-chardev socket,id=standalone,path=$TMPDIR/standalone.sock,server=on,wait=off"
+      "-device virtserialport,bus=exchange.0,chardev=standalone,name=exos.standalone"
+    ];
     users.users.agent.isNormalUser = true;
     systemd.tmpfiles.rules = [
       "d /var/lib/exos-seed 0700 root root -"
@@ -59,6 +69,10 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import os
+    import subprocess
+    import time
+
     socket = "/run/exos/http.sock"
     forwarded = "-H 'x-forwarded-method: GET' -H 'x-forwarded-host: docker.macus.internal' -H 'x-forwarded-uri: /containers/json'"
 
@@ -113,17 +127,59 @@ pkgs.testers.runNixOSTest {
             )
             t.assertEqual(status, expected, output)
 
-    with subtest("Git adapter verifies offline git.clone, opt-in, release restart, grant revocation and rollback"):
+    def profile_run(phase: str, channel: str = "") -> str:
+        return machine.succeed(
+            "${pkgs.util-linux}/bin/setpriv --reuid=exos --regid=exos --clear-groups "
+            "env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/var/lib/git-test "
+            "EXOS_STATE_DIRECTORY=/var/lib/git-test EXOS_HTTP_SOCKET=/var/lib/git-test/http.sock "
+            "EXOS_TEST_SYSTEM=x86_64-linux EXOS_TEST_LOCK=${../../flake.lock} "
+            f"EXOS_TEST_BUNDLE=${packageBundle} EXOS_TEST_PHASE={phase} {channel} "
+            "EXOS_TEST_ECHO=${echo}/bin/echo "
+            "${release}/bin/exos eval 'Code.require_file(\"${./preflight.exs}\"); Code.eval_file(\"${./git.exs}\")'"
+        )
+
+    with subtest("External OpenCode uses only standalone MCP search and execute"):
+        exchange = machine.state_dir / "standalone.sock"
+        t.assertTrue(exchange.is_socket())
+        t.assertEqual(machine.state_dir.stat().st_mode & 0o077, 0)
         machine.succeed("install -d -m 0700 -o exos -g exos /var/lib/git-test")
-        for phase in ["install", "restart"]:
-            machine.succeed(
-                "${pkgs.util-linux}/bin/setpriv --reuid=exos --regid=exos --clear-groups "
-                "env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/var/lib/git-test "
-                "EXOS_STATE_DIRECTORY=/var/lib/git-test EXOS_HTTP_SOCKET=/var/lib/git-test/http.sock "
-                "EXOS_TEST_SYSTEM=x86_64-linux EXOS_TEST_LOCK=${../../flake.lock} "
-                f"EXOS_TEST_BUNDLE=${packageBundle} EXOS_TEST_PHASE={phase} "
-                "${release}/bin/exos eval 'Code.eval_file(\"${./git.exs}\")'"
-            )
+        machine.succeed(
+            "port=$(grep -lx exos.standalone /sys/class/virtio-ports/*/name) && "
+            "device=/dev/$(basename $(dirname $port)) && test -c $device && "
+            "chmod 0600 $device && chown exos $device && ln -s $device /var/lib/git-test/port"
+        )
+        machine.succeed(
+            "${pkgs.util-linux}/bin/setpriv --reuid=agent --regid=users --init-groups "
+            "sh -ec 'test ! -x /var/lib/git-test'"
+        )
+        env = dict(os.environ, PATH="${pkgs.lib.makeBinPath [ pkgs.opencode pkgs.openssl pkgs.python3 pkgs.coreutils ]}:" + os.environ["PATH"])
+        with subprocess.Popen(
+            ["${pkgs.python3}/bin/python3", "-B", "${./standalone}/client.py", str(exchange)],
+            env=env, stdout=subprocess.PIPE, text=True,
+        ) as client:
+            for attempt in range(600):
+                if exchange.with_suffix(".sock.connected").exists() or client.poll() is not None:
+                    break
+                time.sleep(0.1)
+            t.assertTrue(exchange.with_suffix(".sock.connected").exists())
+            try:
+                output = profile_run(
+                    "install",
+                    "EXOS_TEST_CHANNEL=OPEN:/var/lib/git-test/port,rdwr "
+                    "EXOS_TEST_SOCAT=${pkgs.socat}/bin/socat",
+                )
+            finally:
+                transcript, _ = client.communicate(timeout=180)
+                print(transcript)
+            t.assertEqual(client.returncode, 0)
+            t.assertIn("agent complete 20 calls", transcript)
+            t.assertIn("preflight complete", output)
+            for line in output.splitlines():
+                if line.startswith("preflight "):
+                    print(line)
+
+    with subtest("Profile restart, grant revocation and rollback"):
+        profile_run("restart")
 
     with subtest("Serves the gateway API on its Unix socket only"):
         machine.wait_until_succeeds(f"test -S {socket}")

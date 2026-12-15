@@ -169,6 +169,8 @@ Run `nix build -L --no-update-lock-file .#checks.x86_64-linux.service` on a Linu
 
 The operator stops `exos.service`, verifies that its socket has gone away and checks that the agent cannot read the credential, replace its directory entry or write policy. The operator starts the service again, verifies preserved journal identities and submits a fresh signed request. On a managed VM, provision a separate administrative console before enabling mutations. The generic VM's automatic observer login has no administrative privileges.
 
+The same service check runs the [two-tool OpenCode workflow](vm-agent-workflow.md) with an isolated release and a disposable gateway key. The CLI, scripted model and standalone MCP gateway run on the test driver outside the guest. A [redacted transcript](vm-agent-workflow.md#redacted-transcript) records the verified results.
+
 ## Bootstrap evidence
 
 The Docker, LXC and generic VM checks ran on 2026-12-15 against commit `8df9fe9` (ExOS `0.1.0-dev`). Both Nix targets used the locked NixOS `26.05.20261129.9aa1957`. The generic VM booted Linux `6.18.65`. These checks cover startup and lifecycle with no seed or capability policy. The independent recovery check above exercises signed admission separately.
@@ -182,4 +184,4 @@ The Docker, LXC and generic VM checks ran on 2026-12-15 against commit `8df9fe9`
 | Generic VM | ARM64, QEMU 10.2.4 (TCG), 1 vCPU, 1 GiB RAM, fresh disk. The observer saw the enabled service running `beam.smp` as `exos` (PID 509, UID 998), state mode 0700 and Bandit listening on the Unix socket. Systemd deactivated ExOS successfully, QMP reported `guest-shutdown` and QEMU exited 0. |
 | VZ guest image | Built the x86-64 image and booted it under QEMU UEFI in the NixOS test: UKI boot, root growth, DHCPv4, exOS service, no SSH. Evaluated the ARM64 image. Booting on Virtualization.framework still requires verification on Apple silicon |
 
-The [MVP checklist](../openspec/changes/establish-raspberry-pi-mvp/tasks.md) tracks the remaining implementation and VM acceptance work.
+The [MVP checklist](../openspec/changes/establish-nixos-vm-mvp/tasks.md) tracks the remaining implementation and VM acceptance work.

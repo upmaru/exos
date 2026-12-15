@@ -45,7 +45,8 @@ defmodule ExOS.Journal.Reader do
 
   defp visible?(a, false, entry) do
     with true <- entry.gateway == a.gateway and entry.principal == a.principal,
-         %{"execution_id" => id} <- Journal.metadata(entry),
+         %{"execution_id" => id} = metadata <- Journal.metadata(entry),
+         false <- Map.has_key?(metadata, "approval_id"),
          %Execution{} = record <- Projection.checked(Execution, id) do
       record.principal == a.principal and record.gateway == a.gateway and
         record.target == a.target

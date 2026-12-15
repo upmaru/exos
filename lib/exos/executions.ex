@@ -1,6 +1,6 @@
 defmodule ExOS.Executions do
   @moduledoc """
-  Durable single-step intake. A newly recorded capability read also passes
+  Durable single-step intake. A newly recorded capability step also passes
   through the shared dispatcher. Retries can recover only receipt metadata.
   """
 
@@ -12,18 +12,19 @@ defmodule ExOS.Executions do
   def submit(%Admitted{assertion: assertion} = admission, body) do
     with {:ok, step} <- Submission.parse(body),
          :ok <- protocol(assertion),
-         {:ok, {:dispatch, execution}} <- Journal.Writer.run(fn -> record(admission, step) end) do
-      dispatch(admission, execution, step)
+         {:ok, {:dispatch, execution, approval}} <-
+           Journal.Writer.run(fn -> record(admission, step) end) do
+      dispatch(admission, execution, step, approval)
     end
   end
 
   # The writer has committed the unique dispatch ID and released its
   # transaction. Only this request has the input and may start a worker.
-  defp dispatch(%Admitted{assertion: a} = admission, execution, step) do
+  defp dispatch(%Admitted{assertion: a} = admission, execution, step, approval) do
     caller = Map.take(a, [:gateway, :principal, :target, :scopes])
-    live? = fn -> authorized?(a, step) and a.deadline > System.os_time(:millisecond) end
+    live? = fn -> authorized?(a, step, approval) and a.deadline > System.os_time(:millisecond) end
 
-    case Dispatcher.dispatch_recorded(caller, step, execution.id, live?) do
+    case Dispatcher.dispatch_recorded(caller, step, execution.id, live?, approval) do
       {:error, %{code: :journal_unavailable}} ->
         {:error, :journal_unavailable}
 
@@ -32,7 +33,7 @@ defmodule ExOS.Executions do
 
       {:ok, %{result: result}} ->
         with {:ok, receipt} <- fetch(admission, execution.id),
-             true <- Dispatcher.readable?(caller, step) and live?.() do
+             true <- Dispatcher.readable?(caller, step, approval) and live?.() do
           {:ok, %{receipt | result: result}}
         else
           false -> {:error, :execution_forbidden}
@@ -41,9 +42,11 @@ defmodule ExOS.Executions do
     end
   end
 
-  defp authorized?(a, step) do
+  defp authorized?(a, step, approval) do
     grants = grants(a)
-    can_read(a, grants) == :ok and can_submit?(a, step, grants)
+
+    can_read(a, grants) == :ok and can_submit?(a, step, grants) and
+      binding(a, step, grants) == approval
   end
 
   def fetch(%Admitted{assertion: assertion}, id) do
@@ -158,6 +161,20 @@ defmodule ExOS.Executions do
     "executions.submit" in a.scopes and is_list(grants[:submit]) and allowed in grants.submit
   end
 
+  # Only the host can associate a dispatch with an independent decision.
+  # Approvals.consume also verifies the full plan and both principals.
+  defp binding(a, step, grants) do
+    dispatch = step.dispatch_id
+
+    with true <- "executions.mutate" in a.scopes,
+         %{approved: %{^dispatch => id}} <- grants,
+         {:ok, ^id} <- UUIDv7.cast(id) do
+      id
+    else
+      _ -> nil
+    end
+  end
+
   defp create(a, sequence, step, grants, now) do
     cond do
       a.deadline <= now ->
@@ -167,11 +184,11 @@ defmodule ExOS.Executions do
         {:error, :execution_forbidden}
 
       true ->
-        persist(a, sequence, step, now)
+        persist(a, sequence, step, now, binding(a, step, grants))
     end
   end
 
-  defp persist(a, sequence, step, now) do
+  defp persist(a, sequence, step, now, approval) do
     id = UUIDv7.generate()
 
     attrs = %{
@@ -196,7 +213,7 @@ defmodule ExOS.Executions do
         receipt = Repo.insert!(Projection.load(Execution, id))
 
         if Capability.operation_id?(step.operation_id),
-          do: {:ok, {:dispatch, receipt}},
+          do: {:ok, {:dispatch, receipt, approval}},
           else: {:ok, receipt}
 
       _ ->

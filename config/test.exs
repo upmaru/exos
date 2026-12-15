@@ -3,7 +3,11 @@ import Config
 config :exos, ExOS.Repo,
   database: Path.join(System.tmp_dir!(), "exos-test-#{System.get_env("MIX_TEST_PARTITION")}.db"),
   pool: Ecto.Adapters.SQL.Sandbox,
-  pool_size: 5
+  # Database cases run synchronously and share their owner's transaction
+  # with the journal writer. Reuse one SQLite connection across owners so
+  # a new writer cannot race the previous connection's sandbox rollback.
+  # WAL snapshot and lock contention tests use separate on-disk repos.
+  pool_size: 1
 
 # Tests drive the endpoint in process; endpoint_test starts its own listener on a temporary socket.
 config :exos, ExOS.Web.Endpoint,

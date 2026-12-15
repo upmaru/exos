@@ -1,6 +1,6 @@
 # Tasks
 
-Start after `establish-raspberry-pi-mvp` (as rewritten by upmaru/exos#10) qualifies gateway-only access, and after `add-governed-incus-providers` and `add-execution-journal` supply the provider model and the journal. Stages match the Macus change `route-workloads-through-exos`. Portable checks (unit tests and NixOS VM tests) are distinct from hardware acceptance on a Macus appliance or a Raspberry Pi, which is explicit, opt-in and uses isolated state.
+Start after `establish-nixos-vm-mvp` (as rewritten by upmaru/exos#10) qualifies gateway-only access, and after `add-governed-incus-providers` and `add-execution-journal` supply the provider model and the journal. Stages match the Macus change `route-workloads-through-exos`. Portable checks (unit tests and NixOS VM tests) are distinct from hardware acceptance on a Macus appliance or a Raspberry Pi, which is explicit, opt-in and uses isolated state.
 
 ## 1. Qualification
 

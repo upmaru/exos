@@ -17,7 +17,7 @@ See the [Linux bootstrap guide](docs/linux-bootstrap.md) for build, launch and r
 - [Workspace files](docs/workspace.md) covers Linux root provisioning, bounded downloads, verified uploads, content search and approved file changes.
 - [Restricted processes](docs/processes.md) covers pinned Linux executables, workspace-scoped approvals, bounded streams and process limits.
 - [Roadmap](docs/roadmap.md) gives the order of delivery and the evidence for each milestone.
-- [NixOS VM MVP proposal](openspec/changes/establish-raspberry-pi-mvp/proposal.md) links the proposed contracts to the implementation checklist.
+- [NixOS VM MVP proposal](openspec/changes/establish-nixos-vm-mvp/proposal.md) links the proposed contracts to the implementation checklist.
 - [macOS and Linux environments proposal](openspec/changes/support-macos-and-linux-environments/proposal.md) defines target selection, native Mac application launch and Linux workload execution.
 
 ## Database migrations
@@ -40,7 +40,7 @@ From the checkout, use OpenSpec CLI 1.14.0 and the repository's `spec-driven` co
 
 ```sh
 openspec list
-openspec status --change establish-raspberry-pi-mvp
+openspec status --change establish-nixos-vm-mvp
 openspec validate --all --strict
 ```
 

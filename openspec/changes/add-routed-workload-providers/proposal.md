@@ -43,7 +43,7 @@ None in main specs. `add-governed-incus-providers` (upmaru/exos#5) is updated in
 
 ## Impact
 
-- **Prerequisites:** `establish-raspberry-pi-mvp` as rewritten by upmaru/exos#10 (gateway-only ExOS, context-named routes, Phoenix default stack), `add-governed-incus-providers` (upmaru/exos#5), and `add-execution-journal` (upmaru/exos#9).
+- **Prerequisites:** `establish-nixos-vm-mvp` as rewritten by upmaru/exos#10 (gateway-only ExOS, context-named routes, Phoenix default stack), `add-governed-incus-providers` (upmaru/exos#5), and `add-execution-journal` (upmaru/exos#9).
 - **Macus:** the matching change `route-workloads-through-exos` turns the Macus gateway into relays and removes both Opsmaru libraries, switching over in stages.
 - **Opsmaru:** reaches the router over HTTPS or its connector and signs the same assertions.
 - **Libraries:** `opsmaru-incus` and `opsmaru-containers` stay pure libraries. The providers host them and supply connections and verified identity on every call, as the libraries already require.

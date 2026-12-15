@@ -41,7 +41,7 @@ use `dry_run/4` and a separate approver's `Approvals.decide/3`. Pass the single-
 approval ID to `dispatch_stream/6` for uploads or `dispatch/5` for other mutations. The approver sees the complete input, including any file
 bytes encoded in Base64. The journal records metadata and a plan digest. Preview
 does no filesystem I/O. Approval covers the named path and arguments, with the
-object resolved at execution time. HTTP execution intake supports reads only.
+object resolved at execution time. For inline calls, see [signed dispatch](execution-intake.md#approved-writes).
 
 ## Operations and limits
 
@@ -112,7 +112,7 @@ For a streamed replacement, register `ExOS.Workspace.Upload` on Linux. Grant
 The trusted local adapter supplies the body as a lazy enumerable of raw binary
 chunks. The approval covers the destination, total byte count and lowercase
 SHA-256 hex digest. The preview and journal never contain the streamed bytes.
-A regular `dispatch/5` cannot submit this body. HTTP intake remains read-only.
+A regular `dispatch/5` cannot submit this body. HTTP intake does not support streaming uploads.
 
 ```elixir
 op = "workspace.upload"

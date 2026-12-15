@@ -3,7 +3,7 @@ defmodule ExOS.Web.ExecutionControllerTest do
 
   alias ExOS.{Admission, Dispatcher, Executions, GatewayReadFixture, Journal, Repo, UUIDv7}
   alias ExOS.Assertion.Headers
-  alias ExOS.Capability.{Audit, Registry, Runtime}
+  alias ExOS.Capability.{Approval, Approvals, Audit, Registry, Runtime}
   alias ExOS.Executions.Execution
   alias ExOS.Gateway.Keys
   alias ExOS.Journal.{Checkpoint, Entry, Replay, Signer}
@@ -428,6 +428,103 @@ defmodule ExOS.Web.ExecutionControllerTest do
       refute Repo.get_by(Entry, kind: "capability_intent")
     end
 
+    test "a signed mutation consumes one operator decision and only returns the first result", %{
+      key: key
+    } do
+      id = approved_dispatches(["read-once", "another", "no-scope"])
+      scopes = mutation_scopes()
+      assert json_response(read(key, %{"approval_id" => id}, scopes), 400)
+      assert json_response(read(key, %{}, %{}, "no-scope"), 403)
+      assert json_response(read(key, %{}, scopes, "not-bound"), 403)
+      refute_received {:read, _, _}
+      assert is_nil(Repo.get!(Approval, id).intent_sequence)
+
+      response = read(key, %{}, scopes)
+
+      assert %{
+               "stage" => "succeeded",
+               "execution_id" => execution,
+               "result" => %{"value" => "private-result"}
+             } =
+               json_response(response, 202)
+
+      assert_received {:read, %{correlation_id: ^execution}, _}
+      refute response.resp_body =~ id
+      refute status(key, "/journal").resp_body =~ id
+      intent = Repo.get!(Approval, id).intent_sequence
+
+      assert %{"execution_id" => ^execution, "approval_id" => ^id, "step_id" => "read"} =
+               Repo.get_by!(Entry, sequence: intent) |> Journal.metadata()
+
+      assert {:ok, _} = Replay.verify()
+
+      assert %{"execution_id" => ^execution, "stage" => "succeeded"} =
+               replay = json_response(read(key), 202)
+
+      refute Map.has_key?(replay, "result")
+
+      assert %{"error" => %{"code" => "approval_required"}} =
+               json_response(read(key, %{}, scopes, "another"), 403)
+
+      refute_received {:read, _, _}
+    end
+
+    test "a different requester cannot consume the host decision even with matching grants", %{
+      key: key
+    } do
+      id = approved_dispatches(["substituted", "original"])
+
+      for policy <- [Dispatcher, Executions] do
+        grants = Application.fetch_env!(:exos, policy)
+        [{binding, grant}] = Map.to_list(grants)
+        Application.put_env(:exos, policy, Map.put(grants, put_elem(binding, 1, "other"), grant))
+      end
+
+      other = Map.put(mutation_scopes(), "principal", "other")
+      assert json_response(read(key, %{}, other, "substituted"), 403)
+      assert is_nil(Repo.get!(Approval, id).intent_sequence)
+      refute_received {:read, _, _}
+
+      assert %{"stage" => "succeeded"} =
+               json_response(read(key, %{}, mutation_scopes(), "original"), 202)
+    end
+
+    test "a lost write outcome is reconciled without replaying the mutation", %{key: key} do
+      id = approved_dispatches(["read-once", "another"])
+      block_stage("succeeded")
+      response = read(key, %{}, mutation_scopes())
+      assert %{"stage" => "running", "execution_id" => execution} = json_response(response, 202)
+      refute response.resp_body =~ "private-result"
+      assert_received {:read, %{correlation_id: ^execution}, _}
+      assert Repo.get!(Approval, id).intent_sequence
+      Repo.query!("DROP TRIGGER block_stage")
+      :ok = Supervisor.terminate_child(ExOS.Supervisor, Runtime)
+      {:ok, _} = Supervisor.restart_child(ExOS.Supervisor, Runtime)
+      assert %{"stage" => "indeterminate"} = json_response(read(key), 500)
+      assert {:ok, _} = Replay.verify()
+      :ok = Registry.register(Destructive)
+      assert json_response(read(key, %{}, mutation_scopes(), "another"), 403)
+      refute_received {:read, _, _}
+    end
+
+    test "an intent projection failure rolls back consumption of a signed mutation", %{key: key} do
+      id = approved_dispatches(["read-once"])
+      block_stage("running")
+      assert json_response(read(key, %{}, mutation_scopes()), 503)
+      assert is_nil(Repo.get!(Approval, id).intent_sequence)
+      assert Repo.one!(Execution).stage == "recorded"
+      refute Repo.get_by(Entry, kind: "capability_intent")
+      refute_received {:read, _, _}
+    end
+
+    test "withdrawal of a deciding principal blocks the signed mutation", %{key: key} do
+      id = approved_dispatches(["read-once"])
+      Application.delete_env(:exos, Approvals)
+      assert json_response(read(key, %{}, mutation_scopes()), 403)
+      assert is_nil(Repo.get!(Approval, id).intent_sequence)
+      refute_received {:read, _, _}
+    end
+
     test "the dispatcher withholds oversized results and records the limit", %{key: key} do
       ExOS.DataCase.dispatch_limits(%{max_output_bytes: 1})
       response = read(key)
@@ -494,6 +591,47 @@ defmodule ExOS.Web.ExecutionControllerTest do
       %{"dispatch_id" => dispatch_id, "steps" => [step]},
       Map.put_new(extra, "scopes", GatewayReadFixture.scopes())
     )
+  end
+
+  defp mutation_scopes do
+    %{"scopes" => Enum.sort(["executions.mutate" | GatewayReadFixture.scopes()])}
+  end
+
+  defp approved_dispatches(dispatches) do
+    :ok = Registry.withdraw("fixture.read")
+    :ok = Registry.register(Destructive)
+    previous = Application.fetch_env(:exos, Approvals)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, config} -> Application.put_env(:exos, Approvals, config)
+        :error -> Application.delete_env(:exos, Approvals)
+      end
+    end)
+
+    caller = %{
+      gateway: "macus",
+      principal: "owner",
+      target: host_id(),
+      scopes: GatewayReadFixture.scopes()
+    }
+
+    operator = %{caller | principal: "reviewer", scopes: ["approvals.decide"]}
+    input = GatewayReadFixture.input()
+
+    Application.put_env(:exos, Approvals, %{
+      {"macus", "reviewer", host_id(), "fixture.read", "1"} => [
+        %{permissions: operator.scopes, resources: input}
+      ]
+    })
+
+    {:ok, %{result: plan}} = Dispatcher.dry_run(caller, "fixture.read", "1", input)
+    {:ok, :approve} = Approvals.decide(operator, plan, :approve)
+    bindings = Map.new(dispatches, &{&1, plan.approval_id})
+    grants = Application.fetch_env!(:exos, Executions)
+    key = {"macus", "owner", host_id()}
+    Application.put_env(:exos, Executions, put_in(grants, [key, :approved], bindings))
+    plan.approval_id
   end
 
   defp block_stage(stage) do

@@ -1,6 +1,6 @@
 # Execution intake
 
-The private gateway can submit one step and recover its receipt after losing a response. For a dotted ExOS operation ID, the request that creates the receipt calls the [shared dispatcher](capability-dispatch.md) after the commit. The gateway can execute registered reads. It cannot deliver a destructive approval. Legacy provider IDs such as `incus_instance_create` still receive receipts only and never invoke a provider.
+The private gateway can submit one step and recover its receipt after losing a response. For a dotted ExOS operation ID, the request that creates the receipt calls the [shared dispatcher](capability-dispatch.md) after the commit. The gateway can request registered reads and [approved writes](#approved-writes). Only the host can bind a decision to a dispatch. Legacy provider IDs such as `incus_instance_create` still receive receipts only and never invoke a provider.
 
 ## Send a request
 
@@ -36,13 +36,13 @@ Read the returned `Location` using `GET /executions/{id}` with an empty signed b
 | `running` | An intent committed. The handler may have started. |
 | `succeeded` | The dispatcher validated the result and committed the outcome. |
 | `denied` | Authorization, validation, approval or admission prevented invocation. |
-| `failed` | The read returned an error, timed out or exceeded a limit. |
-| `indeterminate` | Restart found an intent without a verifiable outcome. |
+| `failed` | The operation failed with a recorded error. |
+| `indeterminate` | A write may have taken effect or restart found an intent without a verifiable outcome. |
 | `not_submitted` | A lookup observed a still-recorded step past its original deadline. |
 
 The receipt transition commits with its corresponding journal event. A failed intent write prevents invocation. A failed outcome write withholds the result. Restart reconciliation updates unfinished intents without replay. A terminal receipt cannot reopen.
 
-For a dispatched request, POST returns a structured `error.code` with the correlation ID on failure. Invalid arguments give 400, approval requirements 403, hidden or absent operations 404, limits 429 and failed or indeterminate reads 500. Authorized status lookups return HTTP 200 with the recorded stage. Unsupported API versions fail before receipt creation.
+For a dispatched request, POST returns a structured `error.code` with the correlation ID on failure. Invalid arguments give 400, approval requirements 403, hidden or absent operations 404, limits 429 and failed or indeterminate operations 500. Authorized status lookups return HTTP 200 with the recorded stage. Unsupported API versions fail before receipt creation.
 
 ## Follow execution progress
 
@@ -88,5 +88,21 @@ config :exos, ExOS.Dispatcher, %{
 The caller needs the signed scope `executions.read` and a current own-history grant for all receipt access. Creating a receipt also requires `executions.submit` and an exact match for operation, contract version and input. Redelivery with read access recovers existing work only. Removing the read grant blocks both lookup and redelivery.
 
 Sign this submission with `["executions.read", "executions.submit", "fixture.read"]`. Only inputs that pass intake reach schema and resource checks. The dispatcher checks the live registration, operation permissions and complete resource binding before invocation, even after a successful search. ExOS withholds the payload if the signed deadline passes or access is revoked before release.
+
+## Approved writes
+
+In standalone mode a trusted host adapter coordinates the [independent approval](capability-dispatch.md#preview-and-approve-a-destructive-operation). Use a fresh dispatch ID for the proposed action. Before submission, preview the exact operation with the authenticated requester and have a different authorized principal review and approve the full plan. Bind that decision to the dispatch ID in the requester's existing `ExOS.Executions` grant for the gateway, principal and target.
+
+```elixir
+%{
+  read_own: true,
+  submit: [{operation, version, input}],
+  approved: %{dispatch_id => plan.approval_id}
+}
+```
+
+The gateway signs the usual single-step body with the additional scope `executions.mutate`. It never sends an approval field. The host rechecks the plan digest, expiry, binding and grants. Only the first successful claim consumes the decision and records the intent and running receipt in one transaction. The binding must remain in place through result delivery. Remove spent or expired bindings from host configuration. A binding alone cannot authorize a write.
+
+A denied dispatch stays denied. After a denial, use a new dispatch ID for a newly reviewed action. After an uncertain outcome, recover the original receipt and investigate before attempting another write. Own-history journal pages omit records containing an approval ID. Operators can inspect those records through the audit route. Streamed uploads still require a trusted local adapter.
 
 Native provider submission and sealed result storage remain separate work in [ExOS #5](https://github.com/upmaru/exos/pull/5) and [ExOS #9](https://github.com/upmaru/exos/pull/9).
