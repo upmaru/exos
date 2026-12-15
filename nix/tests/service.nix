@@ -3,6 +3,11 @@
 let
   release = pkgs.callPackage ../package.nix {};
 
+  echo = pkgs.runCommand "exos-test-echo" { nativeBuildInputs = [ pkgs.stdenv.cc ]; } ''
+    mkdir -p $out/bin
+    $CC -O2 -Wall -Werror ${../../test/fixtures/process/echo.c} -o $out/bin/echo
+  '';
+
   # A throwaway gateway key generated at build time for this test only, and the seed
   # that trusts its public key.
   gateway = pkgs.runCommand "exos-test-gateway" { nativeBuildInputs = [ pkgs.openssl pkgs.jq ]; } ''
@@ -113,17 +118,23 @@ pkgs.testers.runNixOSTest {
             )
             t.assertEqual(status, expected, output)
 
-    with subtest("Git adapter verifies offline git.clone, opt-in, release restart, grant revocation and rollback"):
+    with subtest("VM preflight verifies signed reads, local writes, restart, grant revocation and rollback"):
         machine.succeed("install -d -m 0700 -o exos -g exos /var/lib/git-test")
         for phase in ["install", "restart"]:
-            machine.succeed(
+            output = machine.succeed(
                 "${pkgs.util-linux}/bin/setpriv --reuid=exos --regid=exos --clear-groups "
                 "env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/var/lib/git-test "
                 "EXOS_STATE_DIRECTORY=/var/lib/git-test EXOS_HTTP_SOCKET=/var/lib/git-test/http.sock "
                 "EXOS_TEST_SYSTEM=x86_64-linux EXOS_TEST_LOCK=${../../flake.lock} "
                 f"EXOS_TEST_BUNDLE=${packageBundle} EXOS_TEST_PHASE={phase} "
-                "${release}/bin/exos eval 'Code.eval_file(\"${./git.exs}\")'"
+                "EXOS_TEST_ECHO=${echo}/bin/echo "
+                "${release}/bin/exos eval 'Code.require_file(\"${./preflight.exs}\"); Code.eval_file(\"${./git.exs}\")'"
             )
+            if phase == "install":
+                t.assertIn("preflight complete", output)
+                for line in output.splitlines():
+                    if line.startswith("preflight "):
+                        print(line)
 
     with subtest("Serves the gateway API on its Unix socket only"):
         machine.wait_until_succeeds(f"test -S {socket}")

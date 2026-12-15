@@ -1,0 +1,202 @@
+# Test-only client of the packaged Unix socket. No MCP or enrolled authority.
+defmodule Preflight do
+  alias ExOS.{Assertion, Dispatcher, Executions, UUIDv7}
+  alias ExOS.Capability.{Approvals, Registry}
+  alias ExOS.Gateway.{Keys, Seed}
+
+  @host "fixture.internal"
+  @headers [{"content-type", "application/json"}]
+
+  def start do
+    {:ok, key, _} = Teals.MLDSA65.generate_key()
+    {:ok, public} = Teals.MLDSA65.public_key(key)
+    entry = %{"key_id" => "test", "public_key" => Base.url_encode64(public, padding: false)}
+
+    {:ok, seed} =
+      Seed.parse(%{
+        "version" => 1,
+        "host_id" => "vm",
+        "domain" => @host,
+        "gateways" => [%{"id" => "local", "keys" => [entry]}]
+      })
+
+    :ok = Keys.put(seed)
+    key
+  end
+
+  # Remove this negative control when the host verifies enrolled policy.
+  def check_enrollment(key) do
+    {400, %{"error" => %{"code" => "unsupported_execution_api"}}} =
+      post(key, "/catalog/search", ["package.search"], %{query: "package.search"}, %{
+        "generation" => 1
+      })
+
+    IO.puts("preflight enrollment generation refused")
+  end
+
+  def discover(key, op, scopes) do
+    {200, %{"results" => results}} = post(key, "/catalog/search", scopes, %{query: op})
+    results
+  end
+
+  # The test operator sets the full allowlist before each phase. A request
+  # cannot extend this list or provide its own approval.
+  def allow(steps) do
+    Application.put_env(:exos, Executions, %{
+      {"local", "agent", "vm"} => %{read_own: true, submit: steps}
+    })
+  end
+
+  def read(key, op, input, permission) do
+    [%{"operation_id" => ^op, "contract_version" => version, "effects" => "read_only"}] =
+      discover(key, op, [permission])
+
+    {202, %{"stage" => "succeeded", "execution_id" => id, "result" => result}} =
+      submit(key, op, version, input, permission)
+
+    {:ok, ^id} = UUIDv7.cast(id)
+    IO.puts("preflight signed read #{op} succeeded")
+    result
+  end
+
+  def refused(key, op, input) do
+    [%{"operation_id" => ^op, "contract_version" => version, "approval" => "required"}] =
+      discover(key, op, [op])
+
+    IO.puts("preflight signed discovery #{op} requires approval")
+
+    {403, %{"stage" => "denied", "error" => %{"code" => "approval_required"}}} =
+      submit(key, op, version, input, op)
+
+    IO.puts("preflight signed write #{op} denied without approval")
+  end
+
+  defp submit(key, op, version, input, permission) do
+    scopes = Enum.sort([permission, "executions.read", "executions.submit"])
+    step = %{step_id: "one", operation_id: op, contract_version: version, input: input}
+    post(key, "/executions", scopes, %{dispatch_id: UUIDv7.generate(), steps: [step]})
+  end
+
+  defp post(key, path, scopes, payload, extra \\ %{}) do
+    bytes = Jason.encode!(payload)
+    now = System.os_time(:millisecond)
+
+    claims = %{
+      "id" => UUIDv7.generate(),
+      "gateway" => "local",
+      "key_id" => "test",
+      "principal" => "agent",
+      "target" => "vm",
+      "audience" => "vm",
+      "method" => "POST",
+      "host" => @host,
+      "path" => path,
+      "issued_at" => now,
+      "deadline" => now + 30_000,
+      "scopes" => scopes,
+      "api_version" => "1",
+      "headers_sha256" => Assertion.Headers.sha256(@headers),
+      "body" => %{"length" => byte_size(bytes), "sha256" => digest(bytes)}
+    }
+
+    headers = [{"exos-assertion", Assertion.sign(Map.merge(claims, extra), key)} | @headers]
+
+    forwarded = [
+      {"x-forwarded-method", "POST"},
+      {"x-forwarded-host", @host},
+      {"x-forwarded-uri", path}
+    ]
+
+    {204, admission, ""} = request("GET /admission", headers ++ forwarded, "")
+    sequence = Map.fetch!(admission, "exos-journal-sequence")
+
+    {status, _, body} =
+      request("POST " <> path, [{"exos-journal-sequence", sequence} | headers], bytes)
+
+    {status, Jason.decode!(body)}
+  end
+
+  defp request(line, headers, body) do
+    socket = System.fetch_env!("EXOS_HTTP_SOCKET")
+    {:ok, conn} = :gen_tcp.connect({:local, socket}, 0, [:binary, active: false], 5000)
+
+    try do
+      :ok =
+        :gen_tcp.send(conn, [
+          line,
+          " HTTP/1.1\r\nhost: ",
+          @host,
+          "\r\nconnection: close\r\n",
+          Enum.map(headers, fn {k, v} -> [k, ": ", v, "\r\n"] end),
+          "content-length: ",
+          Integer.to_string(byte_size(body)),
+          "\r\n\r\n",
+          body
+        ])
+
+      [head, data] = :binary.split(receive_all(conn, ""), "\r\n\r\n")
+      ["HTTP/1.1 " <> status | fields] = String.split(head, "\r\n")
+      {code, _} = Integer.parse(status)
+
+      response =
+        Map.new(fields, fn field ->
+          [name, value] = String.split(field, ": ", parts: 2)
+          {String.downcase(name), value}
+        end)
+
+      {code, response, data}
+    after
+      :gen_tcp.close(conn)
+    end
+  end
+
+  defp receive_all(conn, acc) when byte_size(acc) <= 131_072 do
+    case :gen_tcp.recv(conn, 0, 10000) do
+      {:ok, data} -> receive_all(conn, acc <> data)
+      {:error, :closed} -> acc
+    end
+  end
+
+  def echo(key, caller, owner) do
+    path = System.fetch_env!("EXOS_TEST_ECHO")
+    sha = digest(File.read!(path))
+    resources = %{"workspace" => "project", "sha256" => sha}
+
+    input =
+      Map.merge(resources, %{"directory" => "demo", "first" => "two words", "second" => "*.txt"})
+
+    op = "process.echo"
+    :ok = Registry.register(ExOS.Process.Echo)
+    Application.put_env(:exos, ExOS.Process.Echo, %{path: path, sha256: sha})
+    requester = %{caller | scopes: [op]}
+
+    for {policy, actor} <- [{Dispatcher, requester}, {Approvals, owner}] do
+      grant = %{resources: resources, permissions: actor.scopes}
+      binding = {actor.gateway, actor.principal, actor.target, op, "2"}
+
+      Application.put_env(
+        :exos,
+        policy,
+        Map.put(Application.fetch_env!(:exos, policy), binding, [grant])
+      )
+    end
+
+    allow([{op, "2", input}])
+    refused(key, op, input)
+    {:ok, %{result: plan}} = Dispatcher.dry_run(requester, op, "2", input)
+    {:ok, :approve} = Approvals.decide(owner, plan, :approve)
+    {:ok, %{result: result}} = Dispatcher.dispatch(requester, op, "2", input, plan.approval_id)
+
+    %{
+      "reason" => "exited",
+      "exit_status" => 0,
+      "stdout_truncated" => false,
+      "stderr_base64" => ""
+    } = result
+
+    "two words *.txt\n" = Base.decode64!(result["stdout_base64"])
+    IO.puts("preflight local process.echo verified literal operands")
+  end
+
+  defp digest(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+end

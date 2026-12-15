@@ -169,6 +169,8 @@ Run `nix build -L --no-update-lock-file .#checks.x86_64-linux.service` on a Linu
 
 The operator stops `exos.service`, verifies that its socket has gone away and checks that the agent cannot read the credential, replace its directory entry or write policy. The operator starts the service again, verifies preserved journal identities and submits a fresh signed request. On a managed VM, provision a separate administrative console before enabling mutations. The generic VM's automatic observer login has no administrative privileges.
 
+The same service check runs the [VM agent workflow preflight](vm-agent-workflow.md) with an isolated release and a disposable signing key. External agent qualification remains a separate step.
+
 ## Bootstrap evidence
 
 The Docker, LXC and generic VM checks ran on 2026-12-15 against commit `8df9fe9` (ExOS `0.1.0-dev`). Both Nix targets used the locked NixOS `26.05.20261129.9aa1957`. The generic VM booted Linux `6.18.65`. These checks cover startup and lifecycle with no seed or capability policy. The independent recovery check above exercises signed admission separately.
