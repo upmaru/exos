@@ -1,59 +1,52 @@
-# Only the VM test driver and the operator can access this exchange. The
-# gateway signs the complete request outside the VM. This relay checks the
-# workflow against the operator's expectations, then delivers the original
-# bytes to the release. Neither approvals nor private keys cross the exchange.
+# The gateway signs outside QEMU. Only this test operator can use the
+# guest serial port. The relay checks the expected route and step before
+# forwarding the original signed bytes to the release's private socket.
 defmodule Exchange do
   def keys(entry) do
-    if directory() do
-      %{"public_key" => public} = receive_file("public")
-      [entry, %{"key_id" => "external", "public_key" => public}]
-    else
-      [entry]
+    case System.get_env("EXOS_TEST_CHANNEL") do
+      nil ->
+        [entry]
+
+      address ->
+        port =
+          Port.open({:spawn_executable, System.fetch_env!("EXOS_TEST_SOCAT")}, [
+            :binary,
+            :exit_status,
+            {:line, 131_072},
+            {:args, ["STDIO", address]}
+          ])
+
+        Process.put(__MODULE__, port)
+        send_frame(%{ready: true})
+        %{"public_key" => public} = frame()
+        [entry, %{"key_id" => "external", "public_key" => public}]
     end
   end
 
-  def publish_pin(operation, input) do
-    if directory() do
-      send_file(operation, Map.take(input, ["sha256", "source"]))
-    end
-  end
-
-  def enabled?, do: directory() != nil
+  def enabled?, do: is_port(Process.get(__MODULE__))
 
   def relay(path, expected, deliver) do
-    send_file("ticket", %{dispatch_id: expected[:dispatch_id]})
-    %{"assertion" => signature, "body" => bytes, "path" => route} = receive_file("request")
+    ticket = %{dispatch_id: expected[:dispatch_id], pins: Process.delete(:resource_pin)}
+    send_frame(ticket)
+    %{"assertion" => signature, "body" => bytes, "path" => route} = frame()
     true = route == path and Jason.decode!(bytes) == Jason.decode!(Jason.encode!(expected))
     true = byte_size(signature) <= 16_384 and not String.contains?(signature, ["\r", "\n"])
     {status, body} = deliver.(path, signature, bytes)
-    send_file("response", %{status: status, body: body})
+    send_frame(%{status: status, body: body})
     {status, body}
   end
 
-  defp directory, do: System.get_env("EXOS_TEST_CHANNEL")
+  defp send_frame(data), do: Port.command(Process.get(__MODULE__), [Jason.encode!(data), "\n"])
 
-  defp send_file(name, value) do
-    path = Path.join(directory(), name)
-    File.write!(path <> ".tmp", Jason.encode!(value), [:exclusive])
-    File.rename!(path <> ".tmp", path)
-  end
+  defp frame do
+    port = Process.get(__MODULE__)
 
-  defp receive_file(name), do: poll(Path.join(directory(), name), 1_500)
-
-  defp poll(_, 0), do: raise("standalone gateway timed out")
-
-  defp poll(path, remaining) do
-    case File.read(path) do
-      {:ok, bytes} when byte_size(bytes) <= 131_072 ->
-        File.rm!(path)
-        Jason.decode!(bytes)
-
-      {:error, :enoent} ->
-        Process.sleep(40)
-        poll(path, remaining - 1)
-
-      _ ->
-        raise "invalid gateway exchange"
+    receive do
+      {^port, {:data, {:eol, bytes}}} -> Jason.decode!(bytes)
+      {^port, {:data, {:noeol, _}}} -> raise "oversized gateway frame"
+      {^port, {:exit_status, _}} -> raise "gateway disconnected"
+    after
+      60_000 -> raise "standalone gateway timed out"
     end
   end
 end
@@ -120,7 +113,7 @@ defmodule Preflight do
   end
 
   def refused(key, op, input) do
-    if op in ["git.clone", "process.echo"], do: Exchange.publish_pin(op, input)
+    if Exchange.enabled?(), do: Process.put(:resource_pin, Map.take(input, ["sha256", "source"]))
 
     [%{"operation_id" => ^op, "contract_version" => version, "approval" => "required"}] =
       discover(key, op, [op])

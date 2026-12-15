@@ -54,6 +54,11 @@ pkgs.testers.runNixOSTest {
   nodes.machine = {
     imports = [ ../modules/exos.nix ];
     services.exos.enable = true;
+    virtualisation.qemu.options = [
+      "-device virtio-serial-pci,id=exchange"
+      "-chardev socket,id=standalone,path=$TMPDIR/standalone.sock,server=on,wait=off"
+      "-device virtserialport,bus=exchange.0,chardev=standalone,name=exos.standalone"
+    ];
     users.users.agent.isNormalUser = true;
     systemd.tmpfiles.rules = [
       "d /var/lib/exos-seed 0700 root root -"
@@ -66,6 +71,7 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     import os
     import subprocess
+    import time
 
     socket = "/run/exos/http.sock"
     forwarded = "-H 'x-forwarded-method: GET' -H 'x-forwarded-host: docker.macus.internal' -H 'x-forwarded-uri: /containers/json'"
@@ -133,31 +139,37 @@ pkgs.testers.runNixOSTest {
         )
 
     with subtest("External OpenCode uses only standalone MCP search and execute"):
-        # The default 9P share preserves the builder's IDs, not guest IDs.
-        # Keep both parents private and remove the original mount before
-        # allowing the service account to write the nested exchange.
-        exchange = machine.shared_dir / "qualification"
-        exchange.mkdir(mode=0o700)
-        t.assertEqual(machine.shared_dir.stat().st_mode & 0o077, 0)
+        exchange = machine.state_dir / "standalone.sock"
+        t.assertTrue(exchange.is_socket())
+        t.assertEqual(machine.state_dir.stat().st_mode & 0o077, 0)
+        machine.succeed("install -d -m 0700 -o exos -g exos /var/lib/git-test")
         machine.succeed(
-            "install -d -m 0700 -o exos -g exos /var/lib/git-test /var/lib/git-test/channel && "
-            "mount --bind /tmp/shared/qualification /var/lib/git-test/channel && umount /tmp/shared"
+            "port=$(grep -lx exos.standalone /sys/class/virtio-ports/*/name) && "
+            "device=/dev/$(basename $(dirname $port)) && test -c $device && "
+            "chmod 0600 $device && chown exos $device && ln -s $device /var/lib/git-test/port"
         )
-        exchange.chmod(0o733)
         machine.succeed(
             "${pkgs.util-linux}/bin/setpriv --reuid=agent --regid=users --init-groups "
-            "sh -ec 'test ! -x /tmp/shared/qualification && test ! -x /var/lib/git-test/channel'"
+            "sh -ec 'test ! -x /var/lib/git-test'"
         )
         env = dict(os.environ, PATH="${pkgs.lib.makeBinPath [ pkgs.opencode pkgs.openssl pkgs.python3 pkgs.coreutils ]}:" + os.environ["PATH"])
         with subprocess.Popen(
             ["${pkgs.python3}/bin/python3", "-B", "${./standalone}/client.py", str(exchange)],
             env=env, stdout=subprocess.PIPE, text=True,
         ) as client:
+            for attempt in range(600):
+                if exchange.with_suffix(".sock.connected").exists() or client.poll() is not None:
+                    break
+                time.sleep(0.1)
+            t.assertTrue(exchange.with_suffix(".sock.connected").exists())
             try:
-                output = profile_run("install", "EXOS_TEST_CHANNEL=/var/lib/git-test/channel")
+                output = profile_run(
+                    "install",
+                    "EXOS_TEST_CHANNEL=OPEN:/var/lib/git-test/port,rdwr "
+                    "EXOS_TEST_SOCAT=${pkgs.socat}/bin/socat",
+                )
             finally:
                 transcript, _ = client.communicate(timeout=180)
-                exchange.chmod(0o700)
                 print(transcript)
             t.assertEqual(client.returncode, 0)
             t.assertIn("agent complete 20 calls", transcript)

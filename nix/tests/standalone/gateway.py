@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import socket
 
 
 def encode(value):
@@ -23,23 +24,16 @@ def digest(value):
     return hashlib.sha256(value).hexdigest()
 
 
-def publish(path, data):
-    pending = path.with_name(path.name + ".pending")
-    pending.write_text(json.dumps(data))
-    # The mapped guest service account must be able to read these files.
-    # Both sides restrict traversal of the containing directory.
-    pending.chmod(0o644)
-    pending.replace(path)
+def publish(stream, data):
+    stream.write(json.dumps(data).encode() + b"\n")
+    stream.flush()
 
 
-def take(path):
-    for _ in range(1500):
-        if path.is_file():
-            value = json.loads(path.read_bytes())
-            path.unlink()
-            return value
-        time.sleep(0.04)
-    raise TimeoutError(path.name)
+def take(stream):
+    line = stream.readline(131_073)
+    if not line.endswith(b"\n"):
+        raise ValueError
+    return json.loads(line)
 
 
 def tool(name, description, **fields):
@@ -111,14 +105,14 @@ class Gateway:
                 ]
             )
         publish(
-            self.exchange / "request",
+            self.exchange,
             {
                 "path": path,
                 "body": body.decode(),
                 "assertion": f"v1.{encode(data)}.{encode(signature)}",
             },
         )
-        response = take(self.exchange / "response")
+        response = take(self.exchange)
         return response["status"], response["body"]
 
     def call(self, name, args):
@@ -137,7 +131,7 @@ class Gateway:
         if op not in ALLOWED:
             raise ValueError
         scopes = ["host.inspect" if op == "system.sample" else op]
-        ticket = take(self.exchange / "ticket")
+        ticket = take(self.exchange)
         if search:
             status, body = self.post("/catalog/search", scopes, args)
             # Supply only the operator's public resource pin, and only after
@@ -145,7 +139,7 @@ class Gateway:
             if status == 200 and op in {"git.clone", "process.echo"}:
                 if [r["operation_id"] for r in body["results"]] == [op]:
                     field = "source" if op == "git.clone" else "sha256"
-                    body["bindings"] = {field: take(self.exchange / op)[field]}
+                    body["bindings"] = {field: ticket["pins"][field]}
             return status, body
         scopes += ["executions.read", "executions.submit"]
         if op in WRITES:
@@ -160,7 +154,7 @@ class Gateway:
         status, body = self.post("/executions", scopes, payload)
         if op in WRITES and status == 202 and body["stage"] == "succeeded":
             # Exercise lost-response recovery under a fresh signature.
-            if take(self.exchange / "ticket")["dispatch_id"] != payload["dispatch_id"]:
+            if take(self.exchange)["dispatch_id"] != payload["dispatch_id"]:
                 raise ValueError
             code, retry = self.post("/executions", scopes, payload)
             if code != 202 or retry != {k: v for k, v in body.items() if k != "result"}:
@@ -211,6 +205,12 @@ if __name__ == "__main__":
         key = Path(private) / "key.pem"
         subprocess.run(["openssl", "genpkey", "-algorithm", "ML-DSA-65", "-out", key], check=True)
         der = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])
-        channel = Path(sys.argv[1])
-        publish(channel / "public", {"public_key": encode(der[-1952:])})
-        Gateway(channel, key).serve()
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(60)
+            sock.connect(sys.argv[1])
+            Path(sys.argv[1] + ".connected").touch()
+            with sock.makefile("rwb") as stream:
+                if take(stream) != {"ready": True}:
+                    raise ValueError
+                publish(stream, {"public_key": encode(der[-1952:])})
+                Gateway(stream, key).serve()
