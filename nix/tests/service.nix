@@ -1,4 +1,4 @@
-{ pkgs, packageIndex }:
+{ pkgs, packageIndex, lua53, lua54 }:
 
 let
   release = pkgs.callPackage ../package.nix {};
@@ -85,6 +85,20 @@ pkgs.testers.runNixOSTest {
             "EXOS_TEST_SYSTEM=x86_64-linux EXOS_TEST_LOCK=${../../flake.lock} EXOS_TEST_INDEX=${packageIndex} "
             "${release}/bin/exos eval 'Code.eval_file(\"${./package.exs}\")'"
         )
+
+    with subtest("Approved Lua selections are isolated from each other and the host"):
+        host = "readlink -f /run/current-system; command -v lua || true"
+        before = machine.succeed(host)
+        machine.succeed(
+            "install -d -m 0700 -o exos -g exos /var/lib/profile-test && "
+            "${pkgs.util-linux}/bin/setpriv --reuid=exos --regid=exos --clear-groups "
+            "env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/var/lib/profile-test "
+            "EXOS_STATE_DIRECTORY=/var/lib/profile-test EXOS_HTTP_SOCKET=/var/lib/profile-test/http.sock "
+            "EXOS_TEST_SYSTEM=x86_64-linux EXOS_TEST_LOCK=${../../flake.lock} "
+            "EXOS_TEST_LUA53=${lua53} EXOS_TEST_LUA54=${lua54} "
+            "${release}/bin/exos eval 'Code.eval_file(\"${./profiles.exs}\")'"
+        )
+        t.assertEqual(machine.succeed(host), before)
 
     with subtest("Serves the gateway API on its Unix socket only"):
         machine.wait_until_succeeds(f"test -S {socket}")

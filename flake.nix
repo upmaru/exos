@@ -16,6 +16,7 @@
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };
         service = import ./nix/tests/service.nix {
+          inherit (self.packages.x86_64-linux) lua53 lua54;
           packageIndex = self.packages.x86_64-linux.package-index;
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };
@@ -32,17 +33,15 @@
           }).config.system.build;
           lxc = host ./nix/hosts/lxc.nix;
           pkgs = nixpkgs.legacyPackages.${system};
+          catalog = packages: import ./nix/catalog.nix { inherit nixpkgs pkgs packages; };
+          defaultCatalog = catalog { inherit (pkgs) git jq ripgrep; };
         in {
           default = pkgs.callPackage ./nix/package.nix {};
-          # Metadata only. No package closures or profile activations.
-          package-index = pkgs.writeText "exos-package-index.json" (builtins.toJSON {
-            inherit system;
-            inherit (nixpkgs) rev narHash;
-            packages = builtins.mapAttrs (_: package: {
-              inherit (package) version;
-              inherit (package.meta) description;
-            }) { inherit (pkgs) git jq ripgrep; };
-          });
+          package-index = defaultCatalog.index;
+          package-bundle = defaultCatalog.bundle;
+          # Small, separately provisioned profiles for the service test.
+          lua53 = (catalog { lua = pkgs.lua5_3; }).bundle;
+          lua54 = (catalog { lua = pkgs.lua5_4; }).bundle;
           vm = (host ./nix/hosts/vm.nix).vm;
           vz-image = (host ./nix/hosts/vz.nix).image;
           lxc-rootfs = lxc.tarball;
