@@ -301,8 +301,13 @@ defmodule ExOS.Process.ProgramTest do
       assert {:error, %{code: :unavailable}} = run_approved(writable)
     end
 
-    test "the shipped echo binding accepts the workspace root", %{root: root} do
-      input = pin(Echo, "/usr/bin/echo") |> Map.put("directory", ".")
+    test "the shipped echo binding accepts the workspace root", %{root: root, tmp_dir: tmp} do
+      # Ubuntu 26.04 ships /usr/bin/echo as a symlink. Pin a regular, read-only
+      # installation outside the workspace, as required by the process helper.
+      path = Path.join(tmp, "echo")
+      File.cp!("/usr/bin/echo", path)
+      File.chmod!(path, 0o500)
+      input = pin(Echo, path) |> Map.put("directory", ".")
       File.write!(Path.join(root, "match.txt"), "")
 
       outcome =
