@@ -155,11 +155,16 @@ case phase do
     %{"change" => "install", "approval_required" => true, "revision" => ^rev} = plan
     File.write!(checkpoint, plan["base_generation"])
 
+    IO.puts(
+      "preflight ExOS #{Application.spec(:exos, :vsn)} Elixir #{System.version()} OTP #{System.otp_release()}"
+    )
+
     install = Map.put(selection, "plan_sha256", plan["plan_sha256"])
     Preflight.allow([{"package.install", "1", install}])
     Preflight.refused(key, "package.install", install)
     {:ok, %{generation: before}} = Package.snapshot(caller, resource)
     true = before == plan["base_generation"]
+    IO.puts("preflight profile base #{before} bundle pin #{bundle_pin}")
     result = Preflight.approved(key, caller, owner, "package.install", "1", install)
     %{"name" => "git", "change" => "install", "version" => "2.54.0"} = result
     IO.puts("preflight signed package.install activated Git 2.54.0")
@@ -320,4 +325,5 @@ case phase do
       )
 
     hidden.()
+    IO.puts("preflight profile rolled back to #{original}")
 end
