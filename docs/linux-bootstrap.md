@@ -35,29 +35,115 @@ The last command logs the ExOS release version and serves the API on `.integrati
 
 ## Docker
 
+Run the image with a read-only root, no network and temporary state. This smoke test uses a disposable container. For persistent journals, mount a volume owned by UID 10001 at `/var/lib/exos`.
+
 ```sh
 docker build -t exos:bootstrap .
-docker run --rm --name exos --read-only --tmpfs /tmp --tmpfs /var/lib/exos:uid=10001,gid=10001,mode=0700 --cap-drop ALL --network none exos:bootstrap
+container=$(docker run -d --read-only --tmpfs /tmp \
+  --tmpfs /var/lib/exos:uid=10001,gid=10001,mode=0700 \
+  --cap-drop ALL --network none exos:bootstrap)
+docker exec "$container" timeout 60 sh -c 'until test -S /tmp/exos/http.sock; do sleep 1; done'
+docker exec "$container" stat -c '%U %a %n' /var/lib/exos/exos.db
 ```
 
-Expect `Starting ExOS 0.1.0-dev`. In another terminal, `docker exec exos id` shows the service user and `docker stop exos` requests a graceful shutdown. ExOS needs no host devices or Docker socket. The journal lives in `/var/lib/exos`: use a volume owned by UID 10001 instead of the tmpfs to keep it. The API socket is `/tmp/exos/http.sock` inside the container.
+Once the socket is ready, check PID 1, request a graceful shutdown and inspect the exit code before removing the container.
+
+```sh
+docker exec "$container" cat /proc/1/comm
+docker exec "$container" grep '^Uid:' /proc/1/status
+docker stop --timeout 15 "$container"
+docker logs "$container" 2>&1 | grep 'SIGTERM received'
+docker inspect --format '{{.State.ExitCode}}' "$container"
+docker rm "$container"
+```
 
 ## NixOS, LXC and virtual machines
 
 Use Nix with `nix-command` and `flakes` enabled. The flake exposes release, VM and LXC packages for `aarch64-linux` and `x86_64-linux`. From macOS, use a Linux builder for the desired architecture. The Pi SD image requires an ARM64 Linux builder or equivalent build support. Allow disk space for both unpacked closures and image assembly.
 
-- **Existing NixOS host.** Import `nixosModules.exos` from this flake, set `services.exos.enable = true;` in the host configuration and activate it through the host's usual deployment process. The service starts at multi-user boot, runs as `exos`, owns the private state directory `/var/lib/exos` and serves `/run/exos/http.sock`. Set `services.exos.seedFile` to the appliance seed written outside the Nix store; systemd passes it with `LoadCredential=`, and the file must exist when the service starts.
-- **Generic Linux VM.** Run `nix build .#vm -o result-vm` on a Linux builder matching the guest architecture. On that Linux host run `result-vm/bin/run-*-vm` from a writable directory. The text console logs in an unprivileged observer with journal access. Use `journalctl -b -u exos` to see startup. The VM uses its own kernel and virtual disk.
-- **LXC system container.** The flake builds a root filesystem with systemd and separate metadata for import with Incus. The container uses the Linux kernel of its host. Run the following with the intended local Incus remote selected.
+### Existing NixOS host
+
+Import `nixosModules.exos` from this flake, set `services.exos.enable = true;` in the host configuration and activate it through the host's usual deployment process. The service starts at multi-user boot, runs as `exos`, owns the private state directory `/var/lib/exos` and serves `/run/exos/http.sock`. Set `services.exos.seedFile` to the appliance seed written outside the Nix store; systemd passes it with `LoadCredential=`, and the file must exist when the service starts.
+
+### Generic Linux VM
+
+Build the flake's QEMU runner on a matching Linux host. Start it in a fresh private directory so the virtual disk and monitor socket belong to this run. Keep the directory path short and free of spaces or commas.
 
 ```sh
-nix build .#lxc-rootfs -o result-lxc-build
-nix build .#lxc-metadata -o result-meta-build
-incus image import result-meta-build/tarball/*.tar.xz result-lxc-build/tarball/*.tar.xz --alias exos-bootstrap
-incus launch exos-bootstrap exos-dev
-incus exec exos-dev -- systemctl status exos
-incus exec exos-dev -- journalctl -b -u exos
+nix build --no-update-lock-file .#vm -o result-vm
+runner=$(realpath result-vm/bin/run-exos-vm-vm)
+work=$(mktemp -d) || exit 1
+echo "$work"
+(
+  cd "$work" || exit 1
+  NIX_DISK_IMAGE="$PWD/exos-vm.qcow2" QEMU_NET_OPTS=restrict=on \
+  QEMU_KERNEL_PARAMS="systemd.show_status=1 systemd.log_target=console" \
+    "$runner" -qmp "unix:$PWD/qmp,server=on,wait=off"
+)
+echo "QEMU exit code $?"
 ```
+
+The serial console logs in as `observer`, an unprivileged member of `systemd-journal`. Systemd can report an active unit while the application is still starting. Wait for the endpoint line and verify the identity of the unit's main process.
+
+```sh
+id
+uname -rm
+systemd-detect-virt
+nixos-version
+timeout 180 sh -c 'until journalctl -b -u exos --no-pager -o cat | grep -F "Running ExOS.Web.Endpoint"; do sleep 2; done'
+systemctl show --no-pager exos -p UnitFileState -p ActiveState -p MainPID -p NRestarts
+ps -p "$(systemctl show exos -p MainPID --value)" -o pid=,user=,uid=,comm=
+stat -c '%U:%G %a %n' /var/lib/exos
+```
+
+Request shutdown from a second **host** terminal. In the directory printed above, run `socat - UNIX-CONNECT:qmp`. After the QEMU greeting, send these QMP commands one line at a time, waiting for an empty success response after each.
+
+```jsonl
+{"execute":"qmp_capabilities"}
+{"execute":"system_powerdown"}
+```
+
+Verify `exos.service: Deactivated successfully` on the console, a `SHUTDOWN` event with `guest=true` and `reason=guest-shutdown` on the monitor, and a zero runner exit code. The disposable disk remains in the temporary directory.
+
+### LXC system container
+
+Use a disposable Linux Incus host with an initialized storage pool and a root disk in the default profile. The container shares its host's kernel. Run these commands on that host with unused names. Stop if the import or launch fails.
+
+```sh
+nix build --no-update-lock-file .#lxc-rootfs -o result-lxc-build
+nix build --no-update-lock-file .#lxc-metadata -o result-meta-build
+incus image import result-meta-build/tarball/*.tar.xz result-lxc-build/tarball/*.tar.xz local: --alias exos-bootstrap
+incus launch local:exos-bootstrap local:exos-dev
+```
+
+Run this probe before and after the restart.
+
+```sh
+incus exec local:exos-dev -- sh -ec '
+  timeout 120 sh -c "until test -S /run/exos/http.sock; do sleep 1; done"
+  systemctl show --no-pager exos -p UnitFileState -p ActiveState -p MainPID -p NRestarts
+  pid=$(systemctl show exos -p MainPID --value)
+  ps -p "$pid" -o pid=,user=,uid=,comm=
+  stat -c "%U:%G %a %n" /var/lib/exos /var/lib/exos/exos.db /run/exos/http.sock
+  journalctl -b -u exos --no-pager -o cat | grep -F "Running ExOS.Web.Endpoint"
+'
+```
+
+In this test container only, terminate the main BEAM to exercise systemd's restart policy.
+
+```sh
+incus exec local:exos-dev -- systemctl kill --kill-whom=main --signal=KILL exos
+```
+
+Wait for the restart counter to increase, then repeat the probe.
+
+```sh
+incus exec local:exos-dev -- timeout 60 sh -c '
+  until test "$(systemctl show exos -p NRestarts --value)" -ge 1; do sleep 1; done
+'
+```
+
+Expect a different main PID under the same user, a second endpoint log entry and the socket back in place. Finish with `incus stop local:exos-dev` before discarding the test host.
 
 ## Apple Virtualization.framework guests
 
@@ -92,12 +178,14 @@ For an operator with sudo on the Pi, inspect with `systemctl status exos` and `j
 
 ## Bootstrap evidence
 
-| Target | Verified in this checkout |
+The Docker, LXC and generic VM checks ran on 2026-12-15 against commit `8df9fe9` (ExOS `0.1.0-dev`). Both Nix targets used the locked NixOS `26.05.20261129.9aa1957`. The generic VM booted Linux `6.18.65`. These checks cover startup and lifecycle with no seed or capability policy. Authenticated execution and physical Pi qualification have separate checks.
+
+| Target | Observations |
 | --- | --- |
 | Local release | Mix tests and production release assembly on Apple silicon macOS |
-| Docker | ARM64 Linux, version logged, BEAM as PID 1 and UID 10001, read-only root, no network, clean exit on stop |
-| LXC | Built the pinned ARM64 Nix package and container image, imported it into local Incus and booted the instance. systemd enabled the service, the BEAM ran as UID 998 and the state directory was mode 0700. Killing the main process produced a new PID and one automatic restart |
-| Generic VM | Evaluated the ARM64 QEMU runner derivation. Building and booting the VM still require verification |
+| Docker | ARM64, Docker 29.8.2. With a read-only root, no network and all capabilities dropped, PID 1 was `beam.smp` with UID 10001. The socket appeared, the journal database was mode 0600, and SIGTERM produced exit 0. |
+| LXC | ARM64, Incus 7.0.2, no container network. The enabled service started `beam.smp` as `exos` (UID 998). After SIGKILL, the PID changed from 338 to 596 and `NRestarts` rose from 0 to 1. The endpoint started twice. The socket returned with mode 0660 and the database stayed mode 0600. |
+| Generic VM | ARM64, QEMU 10.2.4 (TCG), 1 vCPU, 1 GiB RAM, fresh disk. The observer saw the enabled service running `beam.smp` as `exos` (PID 509, UID 998), state mode 0700 and Bandit listening on the Unix socket. Systemd deactivated ExOS successfully, QMP reported `guest-shutdown` and QEMU exited 0. |
 | VZ guest image | Built the x86-64 image and booted it under QEMU UEFI in the NixOS test: UKI boot, root growth, DHCPv4, exOS service, no SSH. Evaluated the ARM64 image. Booting on Virtualization.framework still requires verification on Apple silicon |
 | Raspberry Pi | Evaluated the pinned ARM64 SD image derivation. Image build, digest, physical boot and independent recovery still require verification |
 
