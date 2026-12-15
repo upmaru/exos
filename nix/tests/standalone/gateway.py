@@ -60,7 +60,7 @@ TOOLS = [
     ),
 ]
 WRITES = {"package.install", "git.clone", "process.echo"}
-ALLOWED = WRITES | {"package.search", "package.plan", "workspace.read", "system.sample"}
+ALLOWED = WRITES | {"package.search", "package.plan", "workspace.read", "system.sample", "git.version"}
 
 
 class Gateway:
@@ -201,16 +201,15 @@ class Gateway:
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as private:
-        key = Path(private) / "key.pem"
-        subprocess.run(["openssl", "genpkey", "-algorithm", "ML-DSA-65", "-out", key], check=True)
-        der = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])
-        with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(60)
-            sock.connect(sys.argv[1])
-            Path(sys.argv[1] + ".connected").touch()
-            with sock.makefile("rwb") as stream:
-                if take(stream) != {"ready": True}:
-                    raise ValueError
-                publish(stream, {"public_key": encode(der[-1952:])})
-                Gateway(stream, key).serve()
+    # The driver retains one disposable identity across both gateway sessions.
+    key = Path(sys.argv[1]).with_suffix(".pem")
+    der = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(60)
+        sock.connect(sys.argv[1])
+        Path(sys.argv[1] + ".connected").touch()
+        with sock.makefile("rwb") as stream:
+            if take(stream) != {"ready": True}:
+                raise ValueError
+            publish(stream, {"public_key": encode(der[-1952:])})
+            Gateway(stream, key).serve()

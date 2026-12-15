@@ -72,18 +72,67 @@ end
 checkpoint = Path.join(parent, "before-git")
 hidden.()
 
-case System.fetch_env!("EXOS_TEST_PHASE") do
+phase = System.fetch_env!("EXOS_TEST_PHASE")
+workspace = Path.join(parent, "workspace")
+revision = "72b1930baaa387ef03df18c020991b9ae2247b08"
+:ok = Registry.register(ExOS.Inspection.Host)
+:ok = Registry.register(ExOS.Workspace.Read)
+Application.put_env(:exos, ExOS.Workspace.Resolver, %{"project" => workspace})
+
+grants =
+  Map.merge(grants, %{
+    {"local", "agent", "vm", "system.sample", "2"} => ["host.inspect"],
+    {"local", "agent", "vm", "workspace.read", "1"} => [
+      %{permissions: ["workspace.read"], resources: %{"workspace" => "project"}}
+    ]
+  })
+
+Application.put_env(:exos, Dispatcher, grants)
+
+verify_checkout = fn key ->
+  clone = %{caller | scopes: ["workspace.read"]}
+  files = [{"demo/README.md", "ExOS offline fixture\n"}, {"demo/.git/HEAD", revision <> "\n"}]
+
+  reads =
+    for {path, _} <- files,
+        do: {"workspace.read", "1", %{"workspace" => "project", "path" => path}}
+
+  Preflight.allow([{"system.sample", "2", %{}} | reads])
+
+  for {path, expected} <- files do
+    read = %{"workspace" => "project", "path" => path}
+
+    {:ok, %{result: %{"content_base64" => encoded}}} =
+      Dispatcher.dispatch(clone, "workspace.read", "1", read)
+
+    ^expected = Base.decode64!(encoded)
+
+    %{"content_base64" => ^encoded} =
+      Preflight.read(key, "workspace.read", read, "workspace.read")
+  end
+
+  %{
+    "memory_total_bytes" => memory,
+    "uptime_ms" => uptime,
+    "beam_process_count" => count,
+    "service_state" => "running"
+  } = Preflight.read(key, "system.sample", %{}, "host.inspect")
+
+  true = Enum.all?([memory, uptime, count], &(is_integer(&1) and &1 > 0))
+  IO.puts("preflight verified Linux, BEAM and service measurements")
+  Preflight.echo(key, caller, owner, phase)
+end
+
+case phase do
   "install" ->
     key = Preflight.start()
     :ok = Registry.register(ExOS.Package.Search)
-    :ok = Registry.register(ExOS.Inspection.Host)
 
     grants =
       Map.merge(grants, %{
         {"local", "agent", "vm", "package.search", "1"} => [
           %{permissions: ["package.search"], resources: resource}
-        ],
-        {"local", "agent", "vm", "system.sample", "2"} => ["host.inspect"]
+        ]
       })
 
     Application.put_env(:exos, Dispatcher, grants)
@@ -122,7 +171,6 @@ case System.fetch_env!("EXOS_TEST_PHASE") do
     # published bundle digest and destination are supplied to the dispatcher.
     git = Path.join(config.state.root, "current/git/bin/git")
     repo = Path.join(parent, "fixture")
-    workspace = Path.join(parent, "workspace")
     File.mkdir!(workspace)
     {_, 0} = System.cmd(git, ~w(init -q -b main) ++ [repo])
     File.write!(Path.join(repo, "README.md"), "ExOS offline fixture\n")
@@ -138,8 +186,7 @@ case System.fetch_env!("EXOS_TEST_PHASE") do
       )
 
     {head, 0} = System.cmd(git, ~w(rev-parse HEAD), cd: repo)
-    revision = String.trim(head)
-    "72b1930baaa387ef03df18c020991b9ae2247b08" = revision
+    ^revision = String.trim(head)
 
     {_, 0} =
       System.cmd(git, ~w(bundle create --version=2 fixture.bundle refs/heads/main), cd: repo)
@@ -149,10 +196,8 @@ case System.fetch_env!("EXOS_TEST_PHASE") do
     resources = Map.merge(resource, %{"source" => source, "workspace" => "project"})
     input = Map.put(resources, "destination", "demo")
     clone = %{caller | scopes: ["git.clone", "workspace.read"]}
-    Application.put_env(:exos, ExOS.Workspace.Resolver, %{"project" => workspace})
     Application.put_env(:exos, ExOS.Git.Clone, %{{"vm", source} => bytes})
     :ok = Registry.register(ExOS.Git.Clone)
-    :ok = Registry.register(ExOS.Workspace.Read)
 
     Application.put_env(
       :exos,
@@ -160,9 +205,6 @@ case System.fetch_env!("EXOS_TEST_PHASE") do
       Map.merge(grants, %{
         {"local", "agent", "vm", "git.clone", "1"} => [
           %{permissions: ["git.clone"], resources: resources}
-        ],
-        {"local", "agent", "vm", "workspace.read", "1"} => [
-          %{permissions: ["workspace.read"], resources: %{"workspace" => "project"}}
         ]
       })
     )
@@ -232,37 +274,7 @@ case System.fetch_env!("EXOS_TEST_PHASE") do
     {:error, %{code: :unavailable}} = run_clone.(input)
 
     IO.puts("preflight signed git.clone verified #{revision}")
-    files = [{"demo/README.md", "ExOS offline fixture\n"}, {"demo/.git/HEAD", head}]
-
-    reads =
-      for {path, _} <- files,
-          do: {"workspace.read", "1", %{"workspace" => "project", "path" => path}}
-
-    Preflight.allow([{"system.sample", "2", %{}} | reads])
-
-    for {path, expected} <- files do
-      read = %{"workspace" => "project", "path" => path}
-
-      {:ok, %{result: %{"content_base64" => encoded}}} =
-        Dispatcher.dispatch(clone, "workspace.read", "1", read)
-
-      ^expected = Base.decode64!(encoded)
-
-      %{"content_base64" => ^encoded} =
-        Preflight.read(key, "workspace.read", read, "workspace.read")
-    end
-
-    %{
-      "memory_total_bytes" => memory,
-      "uptime_ms" => uptime,
-      "beam_process_count" => count,
-      "service_state" => "running"
-    } = Preflight.read(key, "system.sample", %{}, "host.inspect")
-
-    true = Enum.all?([memory, uptime, count], &(is_integer(&1) and &1 > 0))
-    IO.puts("preflight verified Linux, BEAM and service measurements")
-    Preflight.echo(key, caller, owner)
-
+    verify_checkout.(key)
     false = File.read!(Path.join(workspace, "demo/.git/config")) |> String.contains?(parent)
     Application.delete_env(:exos, ExOS.Git.Clone)
     {:ok, %{results: []}} = Catalog.search(clone, %{"query" => "git.clone"})
@@ -274,6 +286,19 @@ case System.fetch_env!("EXOS_TEST_PHASE") do
   "restart" ->
     Application.put_env(:exos, Adapter, enabled)
     visible.()
+
+    if System.get_env("EXOS_TEST_CHANNEL") do
+      key = Preflight.reconnect()
+      Preflight.allow([{"git.version", "1", resource}])
+
+      %{"version" => "2.54.0", "pin" => ^bundle_pin} =
+        Preflight.read(key, "git.version", resource, "git.version")
+
+      verify_checkout.(key)
+      [] = Preflight.discover(key, "git.clone", ["git.clone"])
+      Preflight.verify_audit(caller, owner, System.fetch_env!("EXOS_TEST_CLONE_ID"))
+      IO.puts("preflight reboot complete")
+    end
 
     Application.put_env(
       :exos,
