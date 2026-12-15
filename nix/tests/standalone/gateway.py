@@ -139,7 +139,14 @@ class Gateway:
         scopes = ["host.inspect" if op == "system.sample" else op]
         ticket = take(self.exchange / "ticket")
         if search:
-            return self.post("/catalog/search", scopes, args)
+            status, body = self.post("/catalog/search", scopes, args)
+            # Supply only the operator's public resource pin, and only after
+            # ExOS has disclosed that exact contract to this principal.
+            if status == 200 and op in {"git.clone", "process.echo"}:
+                if [r["operation_id"] for r in body["results"]] == [op]:
+                    field = "source" if op == "git.clone" else "sha256"
+                    body["bindings"] = {field: take(self.exchange / op)[field]}
+            return status, body
         scopes += ["executions.read", "executions.submit"]
         if op in WRITES:
             scopes.append("executions.mutate")

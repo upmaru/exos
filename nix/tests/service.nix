@@ -54,9 +54,6 @@ pkgs.testers.runNixOSTest {
   nodes.machine = {
     imports = [ ../modules/exos.nix ];
     services.exos.enable = true;
-    # Preserve guest permissions on the private test-driver exchange even
-    # when QEMU itself runs as an unprivileged Nix builder.
-    virtualisation.sharedDirectories.shared.securityModel = pkgs.lib.mkForce "mapped-xattr";
     users.users.agent.isNormalUser = true;
     systemd.tmpfiles.rules = [
       "d /var/lib/exos-seed 0700 root root -"
@@ -136,20 +133,31 @@ pkgs.testers.runNixOSTest {
         )
 
     with subtest("External OpenCode uses only standalone MCP search and execute"):
-        machine.succeed("chmod 0711 /tmp/shared && install -d -m 0700 -o exos -g exos /var/lib/git-test /tmp/shared/qualification")
+        # The default 9P share preserves the builder's IDs, not guest IDs.
+        # Keep both parents private and remove the original mount before
+        # allowing the service account to write the nested exchange.
+        exchange = machine.shared_dir / "qualification"
+        exchange.mkdir(mode=0o700)
+        t.assertEqual(machine.shared_dir.stat().st_mode & 0o077, 0)
+        machine.succeed(
+            "install -d -m 0700 -o exos -g exos /var/lib/git-test /var/lib/git-test/channel && "
+            "mount --bind /tmp/shared/qualification /var/lib/git-test/channel && umount /tmp/shared"
+        )
+        exchange.chmod(0o733)
         machine.succeed(
             "${pkgs.util-linux}/bin/setpriv --reuid=agent --regid=users --init-groups "
-            "sh -ec 'test ! -x /tmp/shared/qualification && test ! -r /var/lib/git-test'"
+            "sh -ec 'test ! -x /tmp/shared/qualification && test ! -x /var/lib/git-test/channel'"
         )
         env = dict(os.environ, PATH="${pkgs.lib.makeBinPath [ pkgs.opencode pkgs.openssl pkgs.python3 pkgs.coreutils ]}:" + os.environ["PATH"])
         with subprocess.Popen(
-            ["${pkgs.python3}/bin/python3", "-B", "${./standalone}/client.py", str(machine.shared_dir / "qualification")],
+            ["${pkgs.python3}/bin/python3", "-B", "${./standalone}/client.py", str(exchange)],
             env=env, stdout=subprocess.PIPE, text=True,
         ) as client:
             try:
-                output = profile_run("install", "EXOS_TEST_CHANNEL=/tmp/shared/qualification")
+                output = profile_run("install", "EXOS_TEST_CHANNEL=/var/lib/git-test/channel")
             finally:
                 transcript, _ = client.communicate(timeout=180)
+                exchange.chmod(0o700)
                 print(transcript)
             t.assertEqual(client.returncode, 0)
             t.assertIn("agent complete 20 calls", transcript)

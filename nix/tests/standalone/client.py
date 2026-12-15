@@ -15,8 +15,6 @@ import sys
 import tempfile
 import threading
 
-from gateway import take
-
 
 HEAD = "72b1930baaa387ef03df18c020991b9ae2247b08"
 TOOLS = ["standalone_execute", "standalone_search"]
@@ -28,7 +26,7 @@ def check(condition):
         raise ValueError("unexpected acceptance result")
 
 
-def workflow(channel):
+def workflow():
     def invoke(op, arguments):
         result = yield "search", {"query": op}
         (contract,) = result["results"]
@@ -37,7 +35,10 @@ def workflow(channel):
         check(version == ("2" if op in {"process.echo", "system.sample"} else "1"))
         print(f"agent search {op} v{version}", flush=True)
         if op in {"git.clone", "process.echo"}:
-            arguments.update(take(channel / op))
+            field = "source" if op == "git.clone" else "sha256"
+            pin = result["bindings"][field]
+            check(re.fullmatch("[a-f0-9]{64}", pin))
+            arguments[field] = pin
         step = {"operation": op, "version": version, "input": arguments}
         if op in WRITES:
             check(contract["approval"] == "required")
@@ -106,7 +107,7 @@ def workflow(channel):
     )
     print("agent verified literal operands and exit 0", flush=True)
     withdrawn = yield "search", {"query": "git.clone"}
-    check(withdrawn["results"] == [])
+    check(withdrawn["results"] == [] and "bindings" not in withdrawn)
     print("agent search git.clone hidden after withdrawal", flush=True)
 
 
@@ -146,9 +147,9 @@ class Model(BaseHTTPRequestHandler):
 
 
 class Session(HTTPServer):
-    def __init__(self, channel):
+    def __init__(self):
         super().__init__(("127.0.0.1", 0), Model)
-        self.workflow = workflow(channel)
+        self.workflow = workflow()
         self.turn = 0
         self.failed = self.complete = False
         self.calls = []
@@ -248,5 +249,5 @@ def run(home, channel, model):
 
 if __name__ == "__main__":
     exchange = Path(sys.argv[1]).resolve()
-    with tempfile.TemporaryDirectory() as tmp, Session(exchange) as session:
+    with tempfile.TemporaryDirectory() as tmp, Session() as session:
         run(Path(tmp), exchange, session)
