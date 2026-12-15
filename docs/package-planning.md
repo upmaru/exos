@@ -79,7 +79,7 @@ Reopen with the same settings on restart. The active generation determines which
 | `package.metadata` | `profile`, exact `name`, `revision` from search | Version and description at that revision. |
 | `package.plan` | Same selection as metadata | Target, base generation, selected name and version, change, approval requirement and plan digest. |
 | `package.list` | `profile` | Generation and sorted `name=version` selections. |
-| `package.install` | Same selection as metadata plus `plan_sha256` | Newly active generation, name and version. Requires a live profile and one-use approval. |
+| `package.install` | Same selection as metadata plus `plan_sha256` | Active generation, name, version and `change` (`install` or `unchanged`). Requires a live profile and one-use approval. |
 | `package.generations` | `profile`, `after` | Active generation and pin, allowed pin IDs and up to 32 valid retained generation IDs in lexical order. Start with `""`, then pass the last ID until the page is empty. |
 | `package.preview` | `profile`, `change`, `selection` | Base and destination generations, destination pin and full package list, target, approval requirement and plan digest. |
 | `package.update` | `profile`, `pin`, `plan_sha256` | Switch every installed name together to an operator-allowed pin. Fails if any name or output is missing. |
@@ -105,7 +105,29 @@ Each write requires its own grant and fresh approval. Rollback is a separate app
 
 ExOS keeps complete generation directories, including empty selections, without automatic pruning. Returning to a selection reuses its generation. Keep every referenced bundle rooted in Nix and allowed in the profile for the qualification window. Profile links alone do not protect Nix outputs from garbage collection. A missing or disallowed bundle, invalid directory or redirected package link prevents restoration. Reopening fails if the active generation cannot be verified.
 
-Rollback changes the profile's package links and source selection only. It leaves workspace files, clones, running processes, grants, the host and other profiles untouched. Adapter reconciliation and interrupted activation recovery have separate qualification tasks.
+Rollback changes the profile's package links and source selection only. It leaves workspace files, clones, running processes, grants, the host and other profiles untouched. Adapter reconciliation follows in task 9.1.
+
+## Activation and restart recovery
+
+One local runtime owns a profile. The operator must keep the profile on a filesystem that supports atomic rename within the directory. Writers take the same per-profile lock for installation, removal, updates, rollback and reopening. A competing writer gets `unavailable`. Obtain a new plan and approval for a change that still needs to be made. Readers resolve `current` once and validate its complete set of package links against the operator's catalog.
+
+The worker creates a private `pending` symlink before staging. Its text records the base and destination generation IDs, whether the destination is new or retained, and the dispatch correlation ID. ExOS reads that text without following it. After preparing a complete directory, the worker verifies the outputs, the proposed link and the base again, then renames the proposed link over `current`. This rename is the activation point.
+
+Reopening a profile and entering the next write both reconcile unfinished work under the lock.
+
+| Observed state | Recovery |
+| --- | --- |
+| Valid base still active | Discard the abandoned staging data and any newly prepared, unpublished directory. Preserve an existing rollback target. |
+| Valid destination active | Keep the destination and finish cleanup. |
+| Invalid marker, unverifiable current generation or any other selection | Refuse the write. Preserve the evidence for operator inspection. |
+
+The host can observe `[:exos, :package, :activation, phase]` telemetry with the dispatch correlation ID. The normal phases are `:prepared` and `:published`. Reconciliation reports `:aborted` or `:committed`. The audit journal still reports `indeterminate` for an intent left without an outcome at restart. Recovery never replays that intent or reauthorizes a spent approval.
+
+### Retry an install
+
+Check `package.plan` first. If it reports `unchanged`, no further action is needed. If a caller resubmits an install with a separate valid approval, the handler accepts either the current unchanged digest or the original digest when adding exactly that name to the retained base at the same pin yields the active selection. It returns `unchanged` with the active generation and leaves the link in place. Unrelated digests and conflicting stale plans fail closed.
+
+The recovery guarantee covers worker and runtime termination on the single-writer host. Storage loss, sudden power loss and multiple runtimes sharing a profile are outside this qualification.
 
 ## Verification
 
@@ -117,5 +139,9 @@ EXOS_TEST_SYSTEM=aarch64-linux EXOS_TEST_LOCK=flake.lock EXOS_TEST_INDEX=result-
 ```
 
 The [profile test](../nix/tests/profiles.exs) runs with disposable state and the packaged release. On ARM64 Linux it installed, listed and ran Lua 5.3.6 in `legacy` and 5.4.7 in `dev`, denied a cross-profile request and left both `/run/current-system` and host Lua lookup unchanged. It updated `legacy` to 5.4.7, removed Lua, restored the pre-update generation and ran 5.3.6 again. The other profile still ran 5.4.7. Both real bundles use the same nixpkgs revision. A separate dispatcher test changes the revision and NAR hash and checks that rollback restores both. The NixOS service check repeats the Lua sequence as the service user on x86-64.
+
+The [recovery test](../nix/tests/recovery.exs) runs three release processes against one disposable profile and journal. The first two halt immediately before and after the rename. The next invocation checks the selection, restart outcome and spent approval. The final invocation runs Lua and verifies the retry left the link inode unchanged. The [NixOS service test](../nix/tests/service.nix) runs this sequence under the service account.
+
+On ARM64 Linux, an intentionally failing operator-side Nix build exited 42. The previous Lua 5.3.6 selection still ran at generation `f56bce1d3b4af3d37f9586c9015cea4e96cb6fed1d5a7c43fb9ce66c9ffbc22e`. Nix logs record build failures before provisioning. Dispatcher tests separately verify the journal outcome for a missing package output and the unchanged profile if an output disappears after staging.
 
 The ARM64 and x86-64 Linux outputs from nixpkgs `9aa1957a97793db1ac0df0b9f6a9d1da286a24f9` resolved Git 2.54.0. Each produced identical previews on repeated calls and rejected an unknown package.

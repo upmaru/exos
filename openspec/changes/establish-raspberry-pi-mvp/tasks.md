@@ -51,7 +51,7 @@ Groups identify prerequisites. Tasks within a group are ordered. Use portable fi
 - [x] 8.1 Choose the pinned Nix interface and implement package search, metadata and plan generation. Verify reproducible plans, explicit inputs, an unknown package failure and no activation during planning.
 - [x] 8.2 Provision two independently addressed profiles and constrain the activation boundary to the assigned profile. Install and list pinned versions in both, verify the host selection stays fixed and test a cross-profile denial.
 - [x] 8.3 Add approved removal, pinned updates, retained generation selection and rollback. Verify each transition and restored version in a disposable profile. Document rollback scope and retention.
-- [ ] 8.4 Detect stale or duplicate requests and reconcile interrupted activation. Test concurrent writers, realization failure and restart either side of activation. Verify readers see complete generations and retries avoid redundant activation.
+- [x] 8.4 Detect stale or duplicate requests and reconcile interrupted activation. Test concurrent writers, realization failure and restart either side of activation. Verify readers see complete generations and retries avoid redundant activation.
 
 ## 9. Git adapter (requires 4, 6, 7 and 8)
 

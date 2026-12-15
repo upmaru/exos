@@ -100,6 +100,19 @@ pkgs.testers.runNixOSTest {
         )
         t.assertEqual(machine.succeed(host), before)
 
+    with subtest("Recover the actual selection after stopping immediately before and after activation"):
+        machine.succeed("install -d -m 0700 -o exos -g exos /var/lib/profile-recovery")
+        for phase, expected in [("prepared", 86), ("published", 86), ("verify", 0)]:
+            status, output = machine.execute(
+                "${pkgs.util-linux}/bin/setpriv --reuid=exos --regid=exos --clear-groups "
+                "env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/var/lib/profile-recovery "
+                "EXOS_STATE_DIRECTORY=/var/lib/profile-recovery EXOS_HTTP_SOCKET=/var/lib/profile-recovery/http.sock "
+                "EXOS_TEST_SYSTEM=x86_64-linux EXOS_TEST_LOCK=${../../flake.lock} "
+                f"EXOS_TEST_LUA53=${lua53} EXOS_TEST_PHASE={phase} "
+                "${release}/bin/exos eval 'Code.eval_file(\"${./recovery.exs}\")'"
+            )
+            t.assertEqual(status, expected, output)
+
     with subtest("Serves the gateway API on its Unix socket only"):
         machine.wait_until_succeeds(f"test -S {socket}")
         machine.succeed(f"test \"$(stat -c '%U:%G %a' {socket})\" = 'exos:exos 660'")

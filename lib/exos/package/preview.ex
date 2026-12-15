@@ -25,19 +25,25 @@ defmodule ExOS.Package.Preview do
 
   @impl true
   def execute(context, %{"change" => change, "selection" => selection} = input) do
-    with {:ok, plan, _} <- build(context, input, change, selection), do: {:ok, plan}
+    with {:ok, %{state: _} = current} <- Package.snapshot(context, input),
+         {:ok, plan, _} <- build(context, current, change, selection) do
+      {:ok, plan}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :unavailable}
+    end
   end
 
   @doc false
   def apply_change(
         context,
-        %{"profile" => profile, "plan_sha256" => digest} = input,
+        %{"profile" => profile, "plan_sha256" => digest},
         change,
         selection
       ) do
-    Package.exclusive(context, profile, fn ->
-      with {:ok, %{"plan_sha256" => ^digest}, next} <- build(context, input, change, selection),
-           {:ok, _} <- Profile.commit(change, next) do
+    Package.exclusive(context, profile, fn current ->
+      with {:ok, %{"plan_sha256" => ^digest}, next} <- build(context, current, change, selection),
+           {:ok, _} <- Profile.commit(current, next, context.correlation_id) do
         {:ok, Package.List.result(next)}
       else
         {:error, reason} -> {:error, reason}
@@ -46,9 +52,8 @@ defmodule ExOS.Package.Preview do
     end)
   end
 
-  defp build(context, input, change, selection) do
-    with {:ok, %{state: _} = current} <- Package.snapshot(context, input),
-         {:ok, next} <- Profile.change(current, change, selection),
+  defp build(context, current, change, selection) do
+    with {:ok, next} <- Profile.change(current, change, selection),
          true <- next.generation != current.generation do
       plan =
         Map.merge(Package.List.result(next), %{
