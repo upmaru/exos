@@ -82,7 +82,7 @@ The agent workflow uses a separate instance of the packaged release under the Ex
 | Access | Repeat the same `process.echo` request without fresh approval. Require HTTP 403 and `approval_required`. The withdrawn clone source stays unavailable. |
 | Operator | Use the saved clone ID with [Audit.lookup/2](capability-dispatch.md#operator-lookup). Require the original agent, gateway and target, an allowed intent and its linked successful outcome. Deny the same lookup to the agent even with a claimed read scope. |
 
-Only then does the fixture test grant revocation and roll back the profile. Failure recovery and the final qualification record remain separate tasks.
+Only then does the fixture test grant revocation and roll back the profile. The [failure recovery check](linux-bootstrap.md#independent-recovery-in-a-nixos-vm) then exercises the systemd-managed release.
 
 ### Redacted reboot evidence
 
