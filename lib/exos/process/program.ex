@@ -6,6 +6,7 @@ defmodule ExOS.Process.Program do
   """
 
   alias ExOS.Capability.Schema
+  alias ExOS.Process.Session
   alias ExOS.Workspace.Resolver
 
   @reasons %{
@@ -41,8 +42,13 @@ defmodule ExOS.Process.Program do
       def descriptor, do: unquote(__MODULE__).descriptor(@program)
 
       @impl true
-      def execute(_context, input) do
-        unquote(__MODULE__).execute(@program, Application.get_env(:exos, __MODULE__), input)
+      def execute(context, input) do
+        unquote(__MODULE__).execute(
+          @program,
+          Application.get_env(:exos, __MODULE__),
+          input,
+          context
+        )
       end
     end
   end
@@ -102,7 +108,12 @@ defmodule ExOS.Process.Program do
     do: Map.put(fields, key, %{"type" => "integer"})
 
   @doc false
-  def execute(program, %{path: "/" <> _ = path, sha256: sha} = pin, %{"sha256" => sha} = input)
+  def execute(
+        program,
+        %{path: "/" <> _ = path, sha256: sha} = pin,
+        %{"sha256" => sha} = input,
+        context
+      )
       when map_size(pin) == 2 and byte_size(sha) == 64 do
     with true <- Schema.accepts?(descriptor(program).input_schema, input),
          false <- String.contains?(path, <<0>>),
@@ -110,7 +121,13 @@ defmodule ExOS.Process.Program do
          {:ok, digest} <- Base.decode16(sha, case: :lower),
          {:ok, argv} <- arguments(program.argv, input),
          payload = IO.iodata_to_binary([digest, path, 0, argv]),
-         {:ok, bytes} <- Resolver.run_program(input["workspace"], input["directory"], payload) do
+         {:ok, bytes} <-
+           Resolver.run_program(
+             input["workspace"],
+             input["directory"],
+             payload,
+             &Session.watch(&1, context, input)
+           ) do
       decode_result(bytes)
     else
       {:error, code} when code in [:not_found, :failed] -> {:error, code}
@@ -118,7 +135,7 @@ defmodule ExOS.Process.Program do
     end
   end
 
-  def execute(_, _, _), do: {:error, :unavailable}
+  def execute(_, _, _, _), do: {:error, :unavailable}
 
   # The helper frames the two binary prefixes separately from the wait status.
   @doc false

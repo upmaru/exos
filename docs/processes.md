@@ -117,4 +117,70 @@ The one-shot helper acts as a Linux child subreaper and requires readable
 `/proc/thread-self/children`. It terminates and reaps remaining descendants
 even after a session change, on ordinary exit, signal, timeout or Port loss.
 A normal result is published only after cleanup and final pipe draining.
-Managed process inspection and explicit termination are tracked in task 7.3.
+
+## Operator allowlist
+
+The allowlist has three parts. Trusted host code registers the reviewed
+bindings, configures the workspace roots and executable pins, and grants
+each operation to specific identities. This example shows the complete
+shape for one workspace. Supply the real path and digest from a trusted
+build. Merge these entries with existing policy when provisioning a host.
+
+```elixir
+alias ExOS.Capability.{Approvals, Registry}
+alias ExOS.Process.{Control, Echo}
+alias ExOS.Workspace.Resolver
+
+Application.put_env(:exos, Resolver, %{"project" => "/srv/exos/project"})
+Application.put_env(:exos, Echo, %{path: absolute_path, sha256: reviewed_digest})
+resources = %{"workspace" => "project", "sha256" => reviewed_digest}
+grant = fn permission -> [%{permissions: [permission], resources: resources}] end
+
+Application.put_env(:exos, ExOS.Dispatcher, %{
+  {"local", "worker", "pi", "process.echo", "2"} => grant.("process.echo"),
+  {"local", "worker", "pi", "process.list", "1"} => grant.("process.list"),
+  {"local", "worker", "pi", "process.inspect", "1"} => grant.("process.inspect"),
+  {"local", "worker", "pi", "process.terminate", "1"} => grant.("process.terminate")
+})
+Application.put_env(:exos, Approvals, %{
+  {"local", "owner", "pi", "process.echo", "2"} => grant.("approvals.decide"),
+  {"local", "owner", "pi", "process.terminate", "1"} => grant.("approvals.decide")
+})
+for module <- [Echo | Control.modules()], do: :ok = Registry.register(module)
+```
+
+The authenticated caller also needs the corresponding scopes. Omit
+unneeded capabilities and grants. The approver must be a distinct
+principal on the same target. The registry starts empty after a runtime
+restart. Re-register only reviewed bindings.
+
+## Inspect and stop a running child
+
+The launching call waits for the terminal outcome. Use a second concurrent
+dispatch while it runs. Leave at least two global and per-principal worker
+slots available. Short calls such as `echo` may finish before inspection.
+The two-second deadline stays in effect throughout inspection and approval.
+
+| Operation | Input in addition to workspace and SHA-256 | Result |
+| --- | --- | --- |
+| `process.list` | None | Up to 32 sorted live `handles` and a `truncated` flag |
+| `process.inspect` | `handle` | Handle, elapsed wall time in milliseconds (`elapsed_ms`), leader CPU time in microseconds (`cpu_us`) and estimated resident memory (`resident_bytes`) |
+| `process.terminate` | `handle` and separate approval of the exact plan | Handle and `terminated: true` after the helper confirms SIGKILL and reaps the remaining tree |
+
+The handle is the launch correlation ID. The launching worker publishes it
+through the live registry after exec. A handle is visible only within the
+same gateway, principal, target, workspace and executable digest. The
+helper takes measurements of its own unreaped leader on demand. List
+results expose no host PIDs, arguments or environment variables.
+
+For termination, preview `process.terminate` version `1` with the selected
+handle and both resources. After the separate approval, dispatch that
+same input with the approval ID. The original launch returns its usual
+version 2 result with reason `signalled` and signal 9. The handle connects
+that result to its original audit correlation ID.
+
+A handle can expire between listing, preview and execution. Missing,
+out-of-scope and expired handles cannot be used to select another process.
+If a launch has ended, obtain a fresh listing. Neither an OS PID nor a
+caller-selected signal is accepted. The management service and unrelated
+host processes never enter the registry.

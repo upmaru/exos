@@ -23,6 +23,7 @@ defmodule ExOS.Capability.Runtime do
     # through reconciliation, with no surviving workers or reservations.
     Supervisor.init(
       [
+        {Elixir.Registry, keys: :duplicate, name: ExOS.Process.Instances},
         {Task.Supervisor, name: ExOS.DispatchWorkers, max_children: 64},
         Budget,
         Registry
