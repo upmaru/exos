@@ -8,44 +8,14 @@ let
     $CC -O2 -Wall -Werror ${../../test/fixtures/process/echo.c} -o $out/bin/echo
   '';
 
-  # A throwaway gateway key generated at build time for this test only, and the seed
-  # that trusts its public key.
-  gateway = pkgs.runCommand "exos-test-gateway" { nativeBuildInputs = [ pkgs.openssl pkgs.jq ]; } ''
-    mkdir $out
-    openssl genpkey -algorithm ML-DSA-65 -out $out/key.pem
-    public=$(openssl pkey -in $out/key.pem -pubout -outform DER | tail -c 1952 | base64 -w0 | tr '+/' '-_' | tr -d '=')
-    jq -n --arg key "$public" '{
-      version: 1, host_id: "exos-test", domain: "macus.internal",
-      gateways: [{id: "macus", keys: [{key_id: "k1", public_key: $key}]}]
-    }' > $out/seed.json
+  probe = pkgs.writeShellScript "service-gateway" ''
+    exec ${pkgs.python3}/bin/python3 ${./service_gateway.py} ${pkgs.openssl}/bin/openssl /var/lib/exos-seed/key.pem "$@"
   '';
 
-  # Signs an owner's `docker ps` the way a gateway does: canonical JSON (sorted keys, no
-  # whitespace, ASCII only) signed with ML-DSA-65 under the exos-assertion/1 prefix.
-  sign = pkgs.writeScript "sign-assertion" ''
-    #!${pkgs.python3}/bin/python3
-    import base64, hashlib, json, subprocess, sys, tempfile, time
-    now = int(time.time() * 1000)
-    empty = hashlib.sha256(b"").hexdigest()
-    claims = {
-        "gateway": "macus", "key_id": "k1", "id": sys.argv[1], "audience": "exos-test",
-        "issued_at": now, "deadline": now + 120000, "principal": "owner",
-        "scopes": ["docker.engine"], "target": "exos-test", "method": "GET",
-        "host": "docker.macus.internal", "path": "/containers/json",
-        "headers_sha256": empty, "body": {"length": 0, "sha256": empty},
-    }
-    payload = json.dumps(claims, sort_keys=True, separators=(",", ":")).encode()
-    # Give OpenSSL the entire domain-separated message in one file.
-    with tempfile.NamedTemporaryFile() as message:
-        message.write(b"exos-assertion/1\x00" + payload)
-        message.flush()
-        signature = subprocess.run(
-            ["${pkgs.openssl}/bin/openssl", "pkeyutl", "-sign", "-rawin",
-             "-inkey", "${gateway}/key.pem", "-in", message.name],
-            capture_output=True, check=True,
-        ).stdout
-    encode = lambda data: base64.urlsafe_b64encode(data).rstrip(b"=").decode()
-    print("v1." + encode(payload) + "." + encode(signature))
+  # Run the test-only registration after OTP boots. Keep the production
+  # ExecStart, service account, restart policy and socket unchanged.
+  inspectionArgs = pkgs.writeText "inspection.vm.args" ''
+    -eval "'Elixir.Code':eval_file(atom_to_binary('${./inspection.exs}'))."
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -54,16 +24,40 @@ pkgs.testers.runNixOSTest {
   nodes.machine = {
     imports = [ ../modules/exos.nix ];
     services.exos.enable = true;
+    systemd.services.exos.environment.RELEASE_VM_ARGS = "${inspectionArgs}";
     virtualisation.qemu.options = [
       "-device virtio-serial-pci,id=exchange"
       "-chardev socket,id=standalone,path=$TMPDIR/standalone.sock,server=on,wait=off"
       "-device virtserialport,bus=exchange.0,chardev=standalone,name=exos.standalone"
     ];
     users.users.agent.isNormalUser = true;
-    systemd.tmpfiles.rules = [
-      "d /var/lib/exos-seed 0700 root root -"
-      "C /var/lib/exos-seed/seed.json 0600 root root - ${gateway}/seed.json"
-    ];
+    # Provision this VM's disposable signing key outside the shared Nix store.
+    systemd.services.exos-test-seed = {
+      before = [ "exos.service" ];
+      requiredBy = [ "exos.service" ];
+      path = [ pkgs.openssl pkgs.jq ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        StateDirectory = "exos-seed";
+        StateDirectoryMode = "0700";
+        UMask = "0077";
+      };
+      script = ''
+        set -euo pipefail
+        cd /var/lib/exos-seed
+        if [[ ! -e key.pem && ! -e seed.json ]]; then
+          openssl genpkey -algorithm ML-DSA-65 -out key.pem
+          public=$(openssl pkey -in key.pem -pubout -outform DER | tail -c 1952 | base64 -w0 | tr '+/' '-_' | tr -d '=')
+          jq -n --arg key "$public" '{
+            version: 1, host_id: "exos-test", domain: "macus.internal",
+            gateways: [{id: "macus", keys: [{key_id: "k1", public_key: $key}]}]
+          }' > seed.json
+        fi
+        test -s key.pem
+        test -s seed.json
+      '';
+    };
     services.exos.seedFile = "/var/lib/exos-seed/seed.json";
     environment.systemPackages = [ pkgs.curl pkgs.iproute2 pkgs.jq pkgs.sqlite ];
   };
@@ -217,9 +211,10 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(machine.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' --unix-socket {socket} http://localhost/mcp"), "404")
 
     with subtest("Admits a signed request once and journals it"):
-        assertion = machine.succeed("${sign} vm-test-assertion-0001").strip()
-        t.assertEqual(admission(f"-H 'exos-assertion: {assertion}'"), "204")
-        t.assertEqual(admission(f"-H 'exos-assertion: {assertion}'"), "401")
+        machine.succeed("(umask 077; ${probe} sign vm-test-assertion-0001 > /run/replay.header)")
+        replay = "-H @/run/replay.header"
+        t.assertEqual(admission(replay), "204")
+        t.assertEqual(admission(replay), "401")
         machine.succeed("jq -e '.error.code == \"assertion_replayed\"' /tmp/body")
 
     def actors() -> str:
@@ -239,17 +234,35 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"test \"$(stat -c %U /proc/{pid})\" = exos")
         return pid
 
+    def inspect_service(phase: str) -> str:
+        pid = beam_pid()
+        machine.wait_until_succeeds(
+            f"journalctl -b _SYSTEMD_UNIT=exos.service _PID={pid} -o cat | grep -F 'ExOS test inspection ready'",
+            timeout=30,
+        )
+        receipt = machine.succeed(f"${probe} inspect {socket}").strip()
+        t.assertEqual(beam_pid(), pid)
+        t.assertEqual(actors(), identities)
+        print(f"recovery {phase} signed system.sample v2 succeeded {receipt}")
+        return receipt
+
+    baseline = inspect_service("baseline")
+
     with subtest("Restarts after its BEAM is killed and keeps the replay window"):
         original = beam_pid()
+        restarts = int(machine.succeed("systemctl show exos -p NRestarts --value"))
         machine.succeed("systemctl kill --kill-whom=main --signal=KILL exos")
-        machine.wait_until_succeeds("test \"$(systemctl show exos -p NRestarts --value)\" -ge 1")
+        machine.wait_until_succeeds(f"test $(systemctl show exos -p NRestarts --value) -gt {restarts}", timeout=30)
         # Count the version line of the release, not the systemd job line for the unit.
-        machine.wait_until_succeeds("journalctl -b -u exos | grep -c 'Starting ExOS [0-9]' | grep -x 2")
-        assert beam_pid() != original
+        machine.wait_until_succeeds("journalctl -b -u exos | grep -c 'Starting ExOS [0-9]' | grep -x 2", timeout=30)
+        t.assertNotEqual(beam_pid(), original)
         t.assertEqual(actors(), identities)
         machine.wait_until_succeeds(f"curl -s --unix-socket {socket} http://localhost/admission")
-        t.assertEqual(admission(f"-H 'exos-assertion: {assertion}'"), "401")
+        t.assertEqual(admission(replay), "401")
         machine.succeed("jq -e '.error.code == \"assertion_replayed\"' /tmp/body")
+
+        restarted = inspect_service("automatic restart")
+        t.assertNotEqual(restarted, baseline)
 
     with subtest("Operator recovers independently while agent access stays restricted"):
         machine.succeed("systemctl stop exos.service")
@@ -259,13 +272,46 @@ pkgs.testers.runNixOSTest {
         machine.succeed(
             "${pkgs.util-linux}/bin/setpriv --reuid=agent --regid=users --init-groups "
             "sh -ec 'test $(id -un) = agent; test ! -r /etc/shadow; "
+            "test ! -r /var/lib/exos-seed/key.pem; test ! -r /run/replay.header; "
             "test ! -r /var/lib/exos-seed/seed.json; test ! -w /var/lib/exos-seed/seed.json; "
             "test ! -w /var/lib/exos-seed; test ! -w /var/lib/exos'"
         )
-        machine.succeed("systemctl start exos.service")
-        machine.wait_until_succeeds(f"curl -s --unix-socket {socket} http://localhost/admission")
-        t.assertEqual(actors(), identities)
-        fresh = machine.succeed("${sign} vm-test-after-recovery").strip()
-        t.assertEqual(admission(f"-H 'exos-assertion: {fresh}'"), "204")
+
+        # A runtime-only override fails the real release's private-directory
+        # check before SQLite opens. Leave the known-good database untouched.
+        dropin = "/run/systemd/system/exos.service.d/90-test-recovery.conf"
+        machine.succeed(
+            "install -d -m 0755 /run/systemd/system/exos.service.d && "
+            "printf '%s\\n' '[Service]' 'Restart=no' "
+            f"'Environment=EXOS_DATABASE_PATH=/run/exos-recovery-test.db' > {dropin} && "
+            "systemctl daemon-reload"
+        )
+        machine.succeed("test $(systemctl show exos -p Restart --value) = no")
+        journal = "journalctl -b -u exos.service -o cat --cursor-file=/run/exos-test.cursor"
+        for attempt in (1, 2):
+            # Inspect only new messages, even if Erlang repeats the same error.
+            machine.succeed(f"{journal} > /dev/null")
+            machine.succeed("systemctl reset-failed exos.service && systemctl start exos.service")
+            machine.wait_until_succeeds("systemctl is-failed --quiet exos.service", timeout=30)
+            machine.succeed(
+                "test $(systemctl show exos -p Result --value) = exit-code && "
+                "test $(systemctl show exos -p MainPID --value) = 0 && "
+                f"test ! -e {socket} && test ! -e /run/exos-recovery-test.db"
+            )
+            machine.wait_until_succeeds(
+                f"{journal} | grep -q 'ExOS cannot prepare its state:.*unsafe_state_directory'",
+                timeout=15,
+            )
+            print(f"recovery failed start {attempt} unsafe_state_directory, no BEAM or socket")
+
+        # Only the independent NixOS driver can undo the injected fault.
+        machine.succeed(
+            f"unlink {dropin} && systemctl daemon-reload && systemctl reset-failed exos.service && "
+            "test $(systemctl show exos -p Restart --value) = on-failure && "
+            "systemctl start exos.service"
+        )
+        machine.wait_until_succeeds(f"test -S {socket}", timeout=30)
+        repaired = inspect_service("operator repair")
+        t.assertEqual(len({baseline, restarted, repaired}), 3)
   '';
 }
