@@ -110,10 +110,42 @@ static int64_t now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-enum outcome { EXITED, SIGNALLED, TIMED_OUT, CPU_LIMIT, FILE_SIZE_LIMIT, LOST };
+// Control frames use this one launcher's Port. No client PID or signal
+// crosses the boundary. The helper is the only waiter, so the leader's
+// PID cannot be reused until this helper reaps it.
+static int sample_child(pid_t child, int64_t elapsed) {
+    clockid_t clock;
+    struct timespec cpu;
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/statm", child);
+    FILE *statm = fopen(path, "re");
+    if (!statm)
+        return reply("N", 1);
+    unsigned long long pages;
+    int fields = fscanf(statm, "%*s %llu", &pages);
+    fclose(statm);
+    long page_size = sysconf(_SC_PAGESIZE);
+    siginfo_t state = {0};
+    if (fields != 1 || page_size <= 0 || clock_getcpuclockid(child, &clock) ||
+        clock_gettime(clock, &cpu) ||
+        waitid(P_PID, child, &state, WEXITED | WNOHANG | WNOWAIT) || state.si_pid)
+        return reply("N", 1);
+    uint64_t metrics[] = {
+        htobe64(elapsed),
+        htobe64((uint64_t)cpu.tv_sec * 1000000 + cpu.tv_nsec / 1000),
+        htobe64(pages * page_size)
+    };
+    unsigned char packet[1 + sizeof(metrics)] = {'P'};
+    memcpy(packet + 1, metrics, sizeof(metrics));
+    return reply(packet, sizeof(packet));
+}
+
+enum outcome { EXITED, SIGNALLED, TIMED_OUT, CPU_LIMIT, FILE_SIZE_LIMIT, LOST, TERMINATED };
 
 static enum outcome monitor(pid_t child, int64_t deadline, struct stream *out,
-                            struct stream *err, int *status) {
+                            struct stream *err, int setup, int *status) {
+    unsigned char command[3];
+    size_t used = 0;
     for (;;) {
         pid_t done = waitpid(child, status, WNOHANG);
         if (done == child) {
@@ -133,12 +165,35 @@ static enum outcome monitor(pid_t child, int64_t deadline, struct stream *out,
         struct pollfd fds[] = {
             {STDIN_FILENO, POLLIN, 0},
             {out->fd[0], POLLIN, 0},
-            {err->fd[0], POLLIN, 0}
+            {err->fd[0], POLLIN, 0},
+            {setup, POLLIN, 0}
         };
         int remaining = deadline - now;
-        if (poll(fds, 3, remaining > 20 ? 20 : remaining) < 0 || fds[0].revents ||
+        if (poll(fds, 4, remaining > 20 ? 20 : remaining) < 0 ||
             (fds[1].revents && capture(out)) || (fds[2].revents && capture(err)))
             return LOST;
+        if (fds[3].revents) {
+            // Only a clean EOF on the close-on-exec pipe publishes the handle.
+            // Leave any setup error byte for launch() to classify.
+            if (fds[3].revents == POLLHUP && reply("ready", 5))
+                return LOST;
+            setup = -1;
+        }
+        if (fds[0].revents) {
+            ssize_t n = read(STDIN_FILENO, command + used, sizeof(command) - used);
+            if (n <= 0)
+                return LOST;
+            used += n;
+            if (used < sizeof(command))
+                continue;
+            used = 0;
+            if (command[0] || command[1] != 1 || setup >= 0)
+                return LOST;
+            if (command[2] == 'T')
+                return TERMINATED;
+            if (command[2] != 'I' || sample_child(child, now_ms() - (deadline - WALL_MS)))
+                return LOST;
+        }
     }
 }
 
@@ -192,10 +247,16 @@ static int launch(int binary, char **argv) {
     close(err.fd[1]);
     close(setup[1]);
     int status = 0;
-    enum outcome reason = monitor(child, start + WALL_MS, &out, &err, &status);
-    if (reason == TIMED_OUT) {
+    // A disconnected Port must not kill the subreaper while it is sending
+    // readiness or metrics. Only the parent ignores SIGPIPE.
+    enum outcome reason = LOST;
+    if (signal(SIGPIPE, SIG_IGN) != SIG_ERR)
+        reason = monitor(child, start + WALL_MS, &out, &err, setup[0], &status);
+    if (reason == TIMED_OUT || reason == TERMINATED) {
         if (kill(child, SIGKILL) || waitpid(child, &status, 0) != child)
             reason = LOST;
+        else if (reason == TERMINATED && (!WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL))
+            reason = WIFEXITED(status) ? EXITED : SIGNALLED;
     }
     if (reap_tree(children) || reason == LOST)
         return UNCERTAIN;

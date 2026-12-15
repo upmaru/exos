@@ -56,15 +56,25 @@ defmodule ExOS.Workspace.Resolver do
   def operate(_, _, _, _), do: {:error, :invalid_path}
 
   @doc false
-  def run_program(workspace, directory, payload)
+  def run_program(workspace, directory, payload, on_ready)
       when is_binary(directory) and byte_size(payload) <= 4096 do
     with {:ok, root} <- root(workspace),
          :ok <- validate_operation_path(?E, directory) do
-      request(:os.type(), [?E, root, 0, directory, 0, payload])
+      with_port(:os.type(), fn port ->
+        Port.command(port, [?E, root, 0, directory, 0, payload])
+
+        receive do
+          {^port, {:data, <<0, "ready">>}} -> on_ready.(port)
+          {^port, {:data, <<0, result::binary>>}} -> receive_result(port, result)
+          {^port, {:exit_status, code}} -> exit_error(code)
+        after
+          4_000 -> {:error, :failed}
+        end
+      end)
     end
   end
 
-  def run_program(_, _, _), do: {:error, :invalid_path}
+  def run_program(_, _, _, _), do: {:error, :invalid_path}
 
   defp validate_operation_path(op, ".") when op in [?L, ?S, ?E], do: :ok
   defp validate_operation_path(_, path), do: validate(path)
