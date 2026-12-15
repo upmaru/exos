@@ -33,6 +33,10 @@ Both schemas use string keys, with exactly `type: "object"`, `properties`, `requ
 
 Registration returns `:ok`, `{:error, :invalid_capability}` or `{:error, :duplicate_operation}`. A rejected registration leaves the current binding intact. `Registry.withdraw(operation_id)` removes a binding for subsequent lookups. Already admitted reads may finish. Re-register trusted modules after a registry restart. Registration declares behavior and cannot sandbox code in the host VM.
 
+### Package-backed operations
+
+The [Git adapter](package-planning.md#enable-the-git-adapter) requires a `profile` resource and a permission matching the full operation ID for every `git.*` declaration. The registry resolves a handler only in a compatible, explicitly enabled profile. Registration alone never grants access. Normal scope checks, approvals and complete resource bindings still apply.
+
 ### Approved binary input
 
 A destructive handler that implements `execute_stream/4` receives the trusted

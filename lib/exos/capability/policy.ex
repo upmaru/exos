@@ -5,12 +5,16 @@ defmodule ExOS.Capability.Policy do
   """
 
   alias ExOS.{Capability, Dispatcher}
+  alias ExOS.Package.Adapter
 
   @doc "Returns the complete resource bindings authorized for this caller and operation."
   def bindings(%{scopes: scopes} = caller, descriptor) do
-    if permits?(scopes, descriptor.permissions),
-      do: host_bindings(caller, descriptor, Dispatcher),
-      else: []
+    with true <- permits?(scopes, descriptor.permissions),
+         [_ | _] = grants <- host_bindings(caller, descriptor, Dispatcher) do
+      Enum.filter(grants, &Adapter.active?(descriptor, caller.target, &1))
+    else
+      _ -> []
+    end
   end
 
   def bindings(_, _), do: []

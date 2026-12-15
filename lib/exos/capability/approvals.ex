@@ -62,13 +62,14 @@ defmodule ExOS.Capability.Approvals do
   def decide(approver, %{approval_id: id, operation_id: op, input: input} = plan, decision)
       when decision in [:approve, :deny] and byte_size(id) == 36 and byte_size(op) <= 128 do
     with {:ok, ^id} <- UUIDv7.cast(id),
-         {:ok, {%{effects: :destructive} = descriptor, module}} <- Registry.resolve(op),
+         {:ok, {%{effects: :destructive} = descriptor, module}} <-
+           Registry.resolve(op, plan[:target], input),
          true <- reviewable?(approver, plan, descriptor) do
       hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
       resources = Map.take(input, descriptor.resource_fields)
 
       transaction(fn ->
-        record_decision(approver, descriptor, resources, id, hash, decision)
+        record_decision(approver, {descriptor, module}, resources, id, hash, decision)
       end)
     else
       _ -> @required
@@ -93,9 +94,11 @@ defmodule ExOS.Capability.Approvals do
 
   defp reviewable?(_, _, _), do: false
 
-  defp record_decision(approver, descriptor, input, id, hash, decision) do
+  defp record_decision(approver, {descriptor, module}, input, id, hash, decision) do
     with %Approval{decision: nil, plan_sha256: ^hash} = approval <-
            Projection.checked(Approval, id),
+         {:ok, {^descriptor, ^module}} <-
+           Registry.resolve(descriptor.operation_id, approver.target, input),
          true <- Policy.can_decide?(approver, descriptor, input),
          {:active, now} <- check_expiry(approval, approver, descriptor) do
       metadata = %{
