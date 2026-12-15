@@ -2,8 +2,8 @@
 
 ExOS ships one opt-in foreground capability, `ExOS.Process.Echo`. The registry
 and policy start empty. A trusted local adapter can invoke `process.echo` through
-the [single-use approval flow](capability-dispatch.md). HTTP execution intake
-still accepts reads only.
+the [single-use approval flow](capability-dispatch.md). For signed calls, the host must also
+[bind the approval to the dispatch](execution-intake.md#approved-writes).
 
 ## Provision and approve
 

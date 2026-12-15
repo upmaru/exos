@@ -8,7 +8,7 @@ Lets a gateway such as Macus or Opsmaru, which authenticates agents and serves t
 
 ### Requirement: Gateway-only access
 
-ExOS core SHALL accept requests only from configured gateways over an authenticated private transport. A configured gateway is Macus, Opsmaru, or the local agent gateway `exos-agent-gateway`, which serves only the host's own instances through per-instance channels and SHALL be unreachable from outside the host. Each request SHALL meet the [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) contract. ExOS core SHALL NOT serve MCP or authenticate agents directly. Nothing outside the host SHALL reach ExOS except through Macus or Opsmaru. Operator recovery SHALL stay available through its own route.
+ExOS core SHALL accept requests only from configured gateways over an authenticated private transport. A configured gateway is an operator-provisioned standalone gateway, Macus, Opsmaru, or the local agent gateway `exos-agent-gateway`, which serves only the host's own instances through per-instance channels and SHALL be unreachable from outside the host. Each request SHALL meet the [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) contract. ExOS core SHALL NOT serve MCP or authenticate agents directly. External agents SHALL reach ExOS only through an authenticated external gateway. Standalone qualification SHALL use operator-provisioned gateway keys without an enrollment generation. Operator recovery SHALL stay available through its own route.
 
 #### Scenario: Request through a configured gateway
 
@@ -49,9 +49,21 @@ ExOS SHALL keep its operation catalog in a Dex index built from verified operati
 
 `POST /executions` SHALL accept an operation ID and structured input, validate the input against the operation's schema, resolve it through the registry and return a machine-readable result or error with request correlation. ExOS SHALL enforce policy on every execution, including when the caller names an ID it never searched for or a stale search result.
 
+#### Scenario: Approved standalone submission
+
+- **WHEN** a standalone gateway submits a destructive step with the required scopes and grants
+- **THEN** ExOS requires a separate operator's single-use approval for that exact requester, target, operation, contract and input, bound by the host to this dispatch
+- **AND** consumption, the mutation intent and the receipt transition commit together before invocation
+- **AND** retries recover only the receipt and never repeat the effect
+
+#### Scenario: Agent asserts approval
+
+- **WHEN** a gateway includes approval fields in a submission or lacks a matching host decision for a destructive step
+- **THEN** ExOS refuses the request without invoking the handler
+
 #### Scenario: Install Git without a shell
 
-- **WHEN** a gateway submits package.install with a name of git for an authorized agent's bound profile
+- **WHEN** a gateway submits an independently approved package.install with a name of git for an authorized agent's bound profile
 - **THEN** the result identifies the package and active generation without requiring the client to parse command output
 
 #### Scenario: Unavailable or hidden ID

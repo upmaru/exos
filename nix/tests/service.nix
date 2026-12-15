@@ -118,7 +118,7 @@ pkgs.testers.runNixOSTest {
             )
             t.assertEqual(status, expected, output)
 
-    with subtest("VM preflight verifies signed reads, local writes, restart, grant revocation and rollback"):
+    with subtest("VM preflight verifies signed reads and approved writes, restart, grant revocation and rollback"):
         machine.succeed("install -d -m 0700 -o exos -g exos /var/lib/git-test")
         for phase in ["install", "restart"]:
             output = machine.succeed(

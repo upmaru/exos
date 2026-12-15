@@ -250,10 +250,17 @@ defmodule ExOS.Capability.Approvals do
           a.id == ^approval.id and is_nil(a.intent_sequence) and is_nil(a.expiry_sequence) and
             a.expires_at > ^now
 
-    with {:ok, entry} <- append(context, "capability_intent", metadata, now),
+    attrs =
+      context
+      |> Map.take([:gateway, :principal, :target])
+      |> Map.merge(%{kind: "capability_intent", metadata: metadata})
+
+    with true <- is_nil(context[:execution_id]) or context.live?.(),
+         {:ok, entry} <- Audit.append_and_project(attrs, now),
          {1, _} <- Repo.update_all(available, set: [intent_sequence: entry.sequence]) do
       {:ok, {entry, approval}}
     else
+      false -> @required
       {0, _} -> @required
       error -> error
     end

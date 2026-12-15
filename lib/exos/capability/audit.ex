@@ -37,7 +37,7 @@ defmodule ExOS.Capability.Audit do
 
   @doc false
   def intent(context, %{effects: :read_only} = descriptor) do
-    metadata = link(intent_metadata(context, descriptor), context[:execution_id])
+    metadata = intent_metadata(context, descriptor)
     append(context, "capability_intent", metadata)
   end
 
@@ -52,6 +52,7 @@ defmodule ExOS.Capability.Audit do
       "correlation_id" => context.correlation_id,
       "decision" => "allow"
     }
+    |> link(context[:execution_id])
   end
 
   @doc false
@@ -157,10 +158,13 @@ defmodule ExOS.Capability.Audit do
 
   defp commit(attrs), do: Journal.append(attrs)
 
-  defp append_and_project(attrs) do
+  defp append_and_project(attrs), do: append_and_project(attrs, System.os_time(:millisecond))
+
+  @doc false
+  def append_and_project(attrs, now) do
     attrs = bind_step(attrs)
 
-    with {:ok, entry} <- Journal.append_in_transaction(attrs, System.os_time(:millisecond)),
+    with {:ok, entry} <- Journal.append_in_transaction(attrs, now),
          :ok <- Execution.project(entry, attrs.metadata) do
       {:ok, entry}
     end

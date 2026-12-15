@@ -1,6 +1,6 @@
 # Gateway access
 
-Macus or Opsmaru authenticates the caller and signs each request. ExOS core verifies the gateway, checks the signed principal against host policy and records the decision. Core has no MCP endpoint. A client sending `initialize` to `/mcp` gets `404 unknown_route`.
+An operator-provisioned standalone gateway, Macus or Opsmaru authenticates the caller and signs each request. ExOS core verifies the gateway, checks the signed principal against host policy and records the decision. Core has no MCP endpoint. A client sending `initialize` to `/mcp` gets `404 unknown_route`.
 
 ## Protect the transport
 

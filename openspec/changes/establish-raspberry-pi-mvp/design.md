@@ -38,7 +38,7 @@ Start the QEMU runner from a fresh disk. Record the system, memory, boot path, l
 
 | Decision point | Alternatives and selection evidence |
 | --- | --- |
-| Qualifying gateway | Use Opsmaru in enrolled mode for the external agent on the reference VM. The test gateway exists only in the contract suite. The local agent gateway remains restricted to instances on this host. |
+| Qualifying gateway | Use the standalone gateway with operator-provisioned trust for the external agent on the reference VM. Defer enrolled Opsmaru to the later integration. Keep approval decisions with a separate operator. A contract fixture alone cannot qualify. The local agent gateway remains restricted to instances on this host. |
 | Dex integration and index | Evaluate the available Dex API and packaging against the two-tool contract served by a gateway. In-memory search simplifies startup for a small catalog. SQLite FTS5 can improve ranking and indexing at the cost of a rebuildable on-disk index. Compare latency, memory and permission filtering on the VM |
 | Gateway trust and approval transport | Operator-provisioned gateway keys keep bring-up small. A delegated authority enables revocation and multiple gateways. Use `gateway-assertions` for signing and rotation. Select the protected transport and an independent approval path for authorized actors. Agent authentication belongs to the gateway |
 | Durable state backend | ExOS uses the Phoenix default stack, so durable state is an Ecto repository on SQLite. Qualify restart, full-disk and corruption behaviour on the VM |

@@ -71,10 +71,45 @@ defmodule Preflight do
     IO.puts("preflight signed write #{op} denied without approval")
   end
 
-  defp submit(key, op, version, input, permission) do
-    scopes = Enum.sort([permission, "executions.read", "executions.submit"])
+  # The fixture operator approves only the independently constructed inputs.
+  # The signer receives a dispatch ID, never a decision or approval handle.
+  def approved(key, caller, owner, op, version, input) do
+    dispatch = UUIDv7.generate()
+    {:ok, %{result: plan}} = Dispatcher.dry_run(caller, op, version, input)
+    {:ok, :approve} = Approvals.decide(owner, plan, :approve)
+    grants = Application.fetch_env!(:exos, Executions)
+    binding = {caller.gateway, caller.principal, caller.target}
+    policy = put_in(grants, [binding, :approved], %{dispatch => plan.approval_id})
+    Application.put_env(:exos, Executions, policy)
+
+    try do
+      {202, %{"stage" => "succeeded", "execution_id" => id, "result" => result}} =
+        submit(key, op, version, input, op, dispatch)
+
+      {:ok, ^id} = UUIDv7.cast(id)
+
+      {202, %{"stage" => "succeeded", "execution_id" => ^id} = retry} =
+        submit(key, op, version, input, op, dispatch)
+
+      false = Map.has_key?(retry, "result")
+      IO.puts("preflight signed write #{op} succeeded, retry recovered receipt only")
+      result
+    after
+      Application.put_env(:exos, Executions, grants)
+    end
+  end
+
+  defp submit(key, op, version, input, permission, dispatch \\ UUIDv7.generate()) do
+    scopes = [permission, "executions.read", "executions.submit"]
+
+    scopes =
+      if op in ~w(package.install git.clone process.echo),
+        do: ["executions.mutate" | scopes],
+        else: scopes
+
+    scopes = Enum.sort(scopes)
     step = %{step_id: "one", operation_id: op, contract_version: version, input: input}
-    post(key, "/executions", scopes, %{dispatch_id: UUIDv7.generate(), steps: [step]})
+    post(key, "/executions", scopes, %{dispatch_id: dispatch, steps: [step]})
   end
 
   defp post(key, path, scopes, payload, extra \\ %{}) do
@@ -183,9 +218,7 @@ defmodule Preflight do
 
     allow([{op, "2", input}])
     refused(key, op, input)
-    {:ok, %{result: plan}} = Dispatcher.dry_run(requester, op, "2", input)
-    {:ok, :approve} = Approvals.decide(owner, plan, :approve)
-    {:ok, %{result: result}} = Dispatcher.dispatch(requester, op, "2", input, plan.approval_id)
+    result = approved(key, requester, owner, op, "2", input)
 
     %{
       "reason" => "exited",
@@ -195,7 +228,7 @@ defmodule Preflight do
     } = result
 
     "two words *.txt\n" = Base.decode64!(result["stdout_base64"])
-    IO.puts("preflight local process.echo verified literal operands")
+    IO.puts("preflight signed process.echo verified literal operands")
   end
 
   defp digest(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)

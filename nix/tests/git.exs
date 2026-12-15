@@ -111,9 +111,9 @@ case System.fetch_env!("EXOS_TEST_PHASE") do
     Preflight.refused(key, "package.install", install)
     {:ok, %{generation: before}} = Package.snapshot(caller, resource)
     true = before == plan["base_generation"]
-    result = write.("package.install", install)
+    result = Preflight.approved(key, caller, owner, "package.install", "1", install)
     %{"name" => "git", "change" => "install", "version" => "2.54.0"} = result
-    IO.puts("preflight local package.install activated Git 2.54.0")
+    IO.puts("preflight signed package.install activated Git 2.54.0")
     hidden.()
     Application.put_env(:exos, Adapter, enabled)
     true = visible.() == result["generation"]
@@ -225,10 +225,13 @@ case System.fetch_env!("EXOS_TEST_PHASE") do
     System.put_env("GIT_CONFIG_KEY_0", "protocol.file.allow")
     System.put_env("GIT_CONFIG_VALUE_0", "never")
     System.put_env("GIT_ALLOW_PROTOCOL", "https")
-    {:ok, %{result: %{"revision" => ^revision, "destination" => "demo"}}} = run_clone.(input)
+
+    %{"revision" => ^revision, "destination" => "demo"} =
+      Preflight.approved(key, clone, owner, "git.clone", "1", input)
+
     {:error, %{code: :unavailable}} = run_clone.(input)
 
-    IO.puts("preflight local git.clone verified #{revision}")
+    IO.puts("preflight signed git.clone verified #{revision}")
     files = [{"demo/README.md", "ExOS offline fixture\n"}, {"demo/.git/HEAD", head}]
 
     reads =

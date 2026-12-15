@@ -71,7 +71,7 @@ defmodule ExOS.Dispatcher do
   @doc false
   # Only the creator of a durable receipt enters here. No caller-supplied
   # approval is accepted on this path.
-  def dispatch_recorded(caller, step, execution_id, still_allowed?) do
+  def dispatch_recorded(caller, step, execution_id, still_allowed?, approval) do
     receipt = %{id: execution_id, check: still_allowed?}
 
     attempt(
@@ -79,15 +79,17 @@ defmodule ExOS.Dispatcher do
       step.operation_id,
       step.contract_version,
       step.input,
-      {:execute, nil},
+      {:execute, approval},
       receipt
     )
   end
 
   @doc false
-  def readable?(caller, step) do
+  def readable?(caller, step, approval) do
+    effects = if is_nil(approval), do: :read_only, else: :destructive
+
     match?(
-      {:ok, %{effects: :read_only}, _},
+      {:ok, %{effects: ^effects}, _},
       authorize(caller, step.operation_id, step.contract_version, step.input)
     )
   end
@@ -152,7 +154,10 @@ defmodule ExOS.Dispatcher do
       invoke(caller, context, descriptor, module, input, permit, receipt, stream)
     end
 
-    admission = if receipt, do: Map.put(context, :execution_id, receipt.id), else: context
+    admission =
+      if receipt,
+        do: Map.merge(context, %{execution_id: receipt.id, live?: receipt.check}),
+        else: context
 
     Budget.reserve(context, fn lease, limits ->
       case admit(approval_id, admission, descriptor, module, input) do
