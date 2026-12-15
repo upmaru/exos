@@ -26,7 +26,7 @@ def check(condition):
         raise ValueError("unexpected acceptance result")
 
 
-def workflow():
+def workflow(previous_generation=None):
     def invoke(op, arguments):
         result = yield "search", {"query": op}
         (contract,) = result["results"]
@@ -45,6 +45,8 @@ def workflow():
             denied = yield "execute", step
             check(denied["stage"] == "denied" and denied["error"]["code"] == "approval_required")
             print(f"agent execute {op} denied approval_required", flush=True)
+            if previous_generation is not None:
+                return
         receipt = yield "execute", step
         check(receipt["stage"] == "succeeded")
         correlation = receipt["execution_id"]
@@ -56,27 +58,32 @@ def workflow():
         print(f"agent execute {op} succeeded {correlation}", flush=True)
         return receipt["result"]
 
-    git = yield from invoke("package.search", {"profile": "dev", "query": "git"})
-    check(git["names"] == ["git"] and re.fullmatch("[0-9a-f]{40}", git["revision"]))
-    selection = {"profile": "dev", "name": "git", "revision": git["revision"]}
-    plan = yield from invoke("package.plan", selection)
-    check(plan["approval_required"] is True and plan["revision"] == git["revision"])
-    install = yield from invoke(
-        "package.install", {**selection, "plan_sha256": plan["plan_sha256"]}
-    )
-    check(install["name"] == "git" and install["version"] == "2.54.0")
-    generation = install["generation"]
-    check(generation != plan["base_generation"] and re.fullmatch("[0-9a-f]{64}", generation))
-    print(f"agent Git 2.54.0 generation {generation}", flush=True)
-    clone = yield from invoke(
-        "git.clone",
-        {
-            "profile": "dev",
-            "workspace": "project",
-            "destination": "demo",
-        },
-    )
-    check(clone["revision"] == HEAD and clone["destination"] == "demo")
+    if previous_generation is not None:
+        git = yield from invoke("git.version", {"profile": "dev"})
+        check(git["version"] == "2.54.0" and git["generation"] == previous_generation)
+        print(f"agent reboot verified Git 2.54.0 generation {previous_generation}", flush=True)
+    else:
+        git = yield from invoke("package.search", {"profile": "dev", "query": "git"})
+        check(git["names"] == ["git"] and re.fullmatch("[0-9a-f]{40}", git["revision"]))
+        selection = {"profile": "dev", "name": "git", "revision": git["revision"]}
+        plan = yield from invoke("package.plan", selection)
+        check(plan["approval_required"] is True and plan["revision"] == git["revision"])
+        install = yield from invoke(
+            "package.install", {**selection, "plan_sha256": plan["plan_sha256"]}
+        )
+        check(install["name"] == "git" and install["version"] == "2.54.0")
+        generation = install["generation"]
+        check(generation != plan["base_generation"] and re.fullmatch("[0-9a-f]{64}", generation))
+        print(f"agent Git 2.54.0 generation {generation}", flush=True)
+        clone = yield from invoke(
+            "git.clone",
+            {
+                "profile": "dev",
+                "workspace": "project",
+                "destination": "demo",
+            },
+        )
+        check(clone["revision"] == HEAD and clone["destination"] == "demo")
     for path, expected in [("README.md", "ExOS offline fixture"), (".git/HEAD", HEAD)]:
         result = yield from invoke(
             "workspace.read", {"workspace": "project", "path": "demo/" + path}
@@ -100,12 +107,13 @@ def workflow():
             "second": "*.txt",
         },
     )
-    check(
-        process["reason"] == "exited"
-        and process["exit_status"] == 0
-        and base64.b64decode(process["stdout_base64"], validate=True) == b"two words *.txt\n"
-    )
-    print("agent verified literal operands and exit 0", flush=True)
+    if previous_generation is None:
+        check(
+            process["reason"] == "exited"
+            and process["exit_status"] == 0
+            and base64.b64decode(process["stdout_base64"], validate=True) == b"two words *.txt\n"
+        )
+        print("agent verified literal operands and exit 0", flush=True)
     withdrawn = yield "search", {"query": "git.clone"}
     check(withdrawn["results"] == [] and "bindings" not in withdrawn)
     print("agent search git.clone hidden after withdrawal", flush=True)
@@ -147,9 +155,10 @@ class Model(BaseHTTPRequestHandler):
 
 
 class Session(HTTPServer):
-    def __init__(self):
+    def __init__(self, previous_generation):
         super().__init__(("127.0.0.1", 0), Model)
-        self.workflow = workflow()
+        self.workflow = workflow(previous_generation)
+        self.reboot = previous_generation is not None
         self.turn = 0
         self.failed = self.complete = False
         self.calls = []
@@ -232,7 +241,9 @@ def run(home, channel, model):
             "local/scripted",
             "--format",
             "json",
-            "Install and verify Git, clone the approved bundle, inspect Linux and BEAM and check echo.",
+            "Verify Git, the checkout, service health and denial of unapproved echo after reboot."
+            if model.reboot
+            else "Install and verify Git, clone the approved bundle, inspect Linux and BEAM and check echo.",
         ],
         cwd=home,
         env=env,
@@ -242,12 +253,14 @@ def run(home, channel, model):
     check(result.returncode == 0 and model.complete and not model.failed)
     events = [json.loads(line) for line in result.stdout.splitlines()]
     calls = [e["part"] for e in events if e["type"] == "tool_use"]
-    check([c["tool"] for c in calls] == model.calls and len(calls) == 20)
+    expected = 11 if model.reboot else 20
+    check([c["tool"] for c in calls] == model.calls and len(calls) == expected)
     check(any(e["type"] == "text" and e["part"]["text"] == "VERIFIED" for e in events))
-    print("agent complete 20 calls", flush=True)
+    print(f"agent complete {expected} calls", flush=True)
 
 
 if __name__ == "__main__":
     exchange = Path(sys.argv[1]).resolve()
-    with tempfile.TemporaryDirectory() as tmp, Session() as session:
+    generation = sys.argv[2] if len(sys.argv) == 3 else None
+    with tempfile.TemporaryDirectory() as tmp, Session(generation) as session:
         run(Path(tmp), exchange, session)

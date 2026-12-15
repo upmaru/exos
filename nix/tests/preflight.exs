@@ -2,10 +2,10 @@
 # guest serial port. The relay checks the expected route and step before
 # forwarding the original signed bytes to the release's private socket.
 defmodule Exchange do
-  def keys(entry) do
+  def connect() do
     case System.get_env("EXOS_TEST_CHANNEL") do
       nil ->
-        [entry]
+        []
 
       address ->
         port =
@@ -19,7 +19,7 @@ defmodule Exchange do
         Process.put(__MODULE__, port)
         send_frame(%{ready: true})
         %{"public_key" => public} = frame()
-        [entry, %{"key_id" => "external", "public_key" => public}]
+        [%{"key_id" => "external", "public_key" => public}]
     end
   end
 
@@ -54,7 +54,7 @@ end
 # Test-only client of the packaged Unix socket. No MCP or enrolled authority.
 defmodule Preflight do
   alias ExOS.{Assertion, Dispatcher, Executions, UUIDv7}
-  alias ExOS.Capability.{Approvals, Registry}
+  alias ExOS.Capability.{Approvals, Audit, Registry}
   alias ExOS.Gateway.{Keys, Seed}
 
   @host "fixture.internal"
@@ -65,16 +65,60 @@ defmodule Preflight do
     {:ok, public} = Teals.MLDSA65.public_key(key)
     entry = %{"key_id" => "test", "public_key" => Base.url_encode64(public, padding: false)}
 
-    {:ok, seed} =
-      Seed.parse(%{
-        "version" => 1,
-        "host_id" => "vm",
-        "domain" => @host,
-        "gateways" => [%{"id" => "local", "keys" => Exchange.keys(entry)}]
-      })
+    keys = [entry | Exchange.connect()]
 
+    document = %{
+      "version" => 1,
+      "host_id" => "vm",
+      "domain" => @host,
+      "gateways" => [%{"id" => "local", "keys" => keys}]
+    }
+
+    {:ok, seed} = Seed.parse(document)
     :ok = Keys.put(seed)
+
+    if Exchange.enabled?() do
+      # Persist only the external public key. The in-guest negative control
+      # must have no signing authority on the second boot.
+      [^entry, external] = keys
+      gateway = %{"id" => "local", "keys" => [external]}
+      path = Path.join(System.fetch_env!("EXOS_STATE_DIRECTORY"), "seed.json")
+      File.write!(path, Jason.encode!(%{document | "gateways" => [gateway]}), [:exclusive])
+    end
+
     key
+  end
+
+  def reconnect do
+    # Require the original key loaded by the release from EXOS_SEED_FILE.
+    {:ok, seed} = Keys.current()
+    {:ok, %{public_key: trusted}} = Seed.key(seed, "local", "external")
+    [%{"public_key" => encoded}] = Exchange.connect()
+    true = Base.url_decode64!(encoded, padding: false) == trusted
+    :external
+  end
+
+  def verify_audit(caller, owner, id) do
+    operator = %{owner | scopes: ["journal.read"]}
+    Application.put_env(:exos, Audit, %{{"local", "owner", "vm"} => operator.scopes})
+    {:error, :unavailable} = Audit.lookup(%{caller | scopes: operator.scopes}, id)
+    {:ok, [intent, outcome]} = Audit.lookup(operator, id)
+
+    for entry <- [intent, outcome] do
+      %{
+        gateway: "local",
+        principal: "agent",
+        target: "vm",
+        metadata: %{"operation_id" => "git.clone", "correlation_id" => ^id, "execution_id" => ^id}
+      } = entry
+    end
+
+    %{kind: "capability_intent", sequence: seq, metadata: %{"decision" => "allow"}} = intent
+
+    %{kind: "capability_outcome", metadata: %{"intent_sequence" => ^seq, "code" => "ok"}} =
+      outcome
+
+    IO.puts("preflight operator verified git.clone intent and outcome #{id}")
   end
 
   # Remove this negative control when the host verifies enrolled policy.
@@ -259,7 +303,7 @@ defmodule Preflight do
     end
   end
 
-  def echo(key, caller, owner) do
+  def echo(key, caller, owner, phase) do
     path = System.fetch_env!("EXOS_TEST_ECHO")
     sha = digest(File.read!(path))
     resources = %{"workspace" => "project", "sha256" => sha}
@@ -285,17 +329,20 @@ defmodule Preflight do
 
     allow([{op, "2", input}])
     refused(key, op, input)
-    result = approved(key, requester, owner, op, "2", input)
 
-    %{
-      "reason" => "exited",
-      "exit_status" => 0,
-      "stdout_truncated" => false,
-      "stderr_base64" => ""
-    } = result
+    if phase == "install" do
+      result = approved(key, requester, owner, op, "2", input)
 
-    "two words *.txt\n" = Base.decode64!(result["stdout_base64"])
-    IO.puts("preflight signed process.echo verified literal operands")
+      %{
+        "reason" => "exited",
+        "exit_status" => 0,
+        "stdout_truncated" => false,
+        "stderr_base64" => ""
+      } = result
+
+      "two words *.txt\n" = Base.decode64!(result["stdout_base64"])
+      IO.puts("preflight signed process.echo verified literal operands")
+    end
   end
 
   defp digest(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)

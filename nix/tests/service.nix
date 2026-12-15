@@ -70,6 +70,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     import os
+    import re
     import subprocess
     import time
 
@@ -138,48 +139,71 @@ pkgs.testers.runNixOSTest {
             "${release}/bin/exos eval 'Code.require_file(\"${./preflight.exs}\"); Code.eval_file(\"${./git.exs}\")'"
         )
 
-    with subtest("External OpenCode uses only standalone MCP search and execute"):
-        exchange = machine.state_dir / "standalone.sock"
+    exchange = machine.state_dir / "standalone.sock"
+    env = dict(os.environ, PATH="${pkgs.lib.makeBinPath [ pkgs.opencode pkgs.openssl pkgs.python3 pkgs.coreutils ]}:" + os.environ["PATH"])
+
+    def agent_run(generation: str = "", clone_id: str = "") -> str:
         t.assertTrue(exchange.is_socket())
         t.assertEqual(machine.state_dir.stat().st_mode & 0o077, 0)
-        machine.succeed("install -d -m 0700 -o exos -g exos /var/lib/git-test")
         machine.succeed(
             "port=$(grep -lx exos.standalone /sys/class/virtio-ports/*/name) && "
             "device=/dev/$(basename $(dirname $port)) && test -c $device && "
-            "chmod 0600 $device && chown exos $device && ln -s $device /var/lib/git-test/port"
+            "chmod 0600 $device && chown exos $device && ln -sfn $device /var/lib/git-test/port"
         )
         machine.succeed(
             "${pkgs.util-linux}/bin/setpriv --reuid=agent --regid=users --init-groups "
             "sh -ec 'test ! -x /var/lib/git-test'"
         )
-        env = dict(os.environ, PATH="${pkgs.lib.makeBinPath [ pkgs.opencode pkgs.openssl pkgs.python3 pkgs.coreutils ]}:" + os.environ["PATH"])
+        marker = exchange.with_suffix(".sock.connected")
+        marker.unlink(missing_ok=True)
+        command = ["${pkgs.python3}/bin/python3", "-B", "${./standalone}/client.py", str(exchange)]
+        channel = "EXOS_TEST_CHANNEL=OPEN:/var/lib/git-test/port,rdwr EXOS_TEST_SOCAT=${pkgs.socat}/bin/socat"
+        if generation:
+            command.append(generation)
+            channel += f" EXOS_SEED_FILE=/var/lib/git-test/seed.json EXOS_TEST_CLONE_ID={clone_id}"
         with subprocess.Popen(
-            ["${pkgs.python3}/bin/python3", "-B", "${./standalone}/client.py", str(exchange)],
+            command,
             env=env, stdout=subprocess.PIPE, text=True,
         ) as client:
             for attempt in range(600):
-                if exchange.with_suffix(".sock.connected").exists() or client.poll() is not None:
+                if marker.exists() or client.poll() is not None:
                     break
                 time.sleep(0.1)
-            t.assertTrue(exchange.with_suffix(".sock.connected").exists())
+            t.assertTrue(marker.exists())
             try:
-                output = profile_run(
-                    "install",
-                    "EXOS_TEST_CHANNEL=OPEN:/var/lib/git-test/port,rdwr "
-                    "EXOS_TEST_SOCAT=${pkgs.socat}/bin/socat",
-                )
+                output = profile_run("restart" if generation else "install", channel)
             finally:
                 transcript, _ = client.communicate(timeout=180)
                 print(transcript)
             t.assertEqual(client.returncode, 0)
-            t.assertIn("agent complete 20 calls", transcript)
-            t.assertIn("preflight complete", output)
+            t.assertIn("agent complete 11 calls" if generation else "agent complete 20 calls", transcript)
+            t.assertIn("preflight reboot complete" if generation else "preflight complete", output)
             for line in output.splitlines():
                 if line.startswith("preflight "):
                     print(line)
+            return transcript
 
-    with subtest("Profile restart, grant revocation and rollback"):
-        profile_run("restart")
+    with subtest("External OpenCode uses only standalone MCP search and execute"):
+        machine.succeed("install -d -m 0700 -o exos -g exos /var/lib/git-test")
+        key = exchange.with_suffix(".pem")
+        subprocess.run(["${pkgs.openssl}/bin/openssl", "genpkey", "-algorithm", "ML-DSA-65", "-out", key], check=True)
+        first = agent_run()
+        generation, = re.findall(r"^agent Git 2[.]54[.]0 generation ([0-9a-f]{64})$", first, re.M)
+        clone_id, = re.findall(r"^agent execute git[.]clone succeeded ([0-9a-f-]{36})$", first, re.M)
+
+    with subtest("Cold boot on the same disk preserves the selection, checkout, denial and audit"):
+        boot = "cat /proc/sys/kernel/random/boot_id"
+        previous = machine.succeed(boot).strip()
+        machine.shutdown()
+        machine.start()
+        machine.wait_for_unit("exos.service")
+        machine.wait_until_succeeds(f"test -S {socket}")
+        t.assertNotEqual(previous, machine.succeed(boot).strip())
+        machine.succeed("test -s /var/lib/git-test/exos.db && test -s /var/lib/git-test/seed.json")
+        # The existing restart phase also checks grant revocation and rollback
+        # after the gateway and operator have verified the original state.
+        agent_run(generation, clone_id)
+        key.unlink()
 
     with subtest("Serves the gateway API on its Unix socket only"):
         machine.wait_until_succeeds(f"test -S {socket}")
