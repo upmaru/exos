@@ -100,6 +100,17 @@ pkgs.testers.runNixOSTest {
             "true = :mldsa65 in :crypto.supports(:public_keys)'"
         )
 
+    with subtest("Inspection and approved writes work without standard shells"):
+        machine.succeed(
+            "systemd-run --quiet --wait --pipe -p User=exos -p Group=exos "
+            "-p StateDirectory=exos-structured -p StateDirectoryMode=0700 "
+            "-p 'InaccessiblePaths=/bin /run/current-system/sw/bin' "
+            "${pkgs.coreutils}/bin/env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused "
+            "RELEASE_TMP=/var/lib/exos-structured EXOS_STATE_DIRECTORY=/var/lib/exos-structured "
+            "EXOS_HTTP_SOCKET=/var/lib/exos-structured/http.sock "
+            "${release}/bin/exos eval 'Code.eval_file(\"${./structured.exs}\")'"
+        )
+
     with subtest("The packaged planner reads the locked Nix catalog without activation"):
         machine.succeed(
             "RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/tmp "
