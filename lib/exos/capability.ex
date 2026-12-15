@@ -7,8 +7,10 @@ defmodule ExOS.Capability do
   alias ExOS.Capability.Schema
 
   @type context :: %{
+          optional(:current?) => (-> boolean()),
           optional(:package) => %{
             executable: Path.t(),
+            root: Path.t(),
             version: String.t(),
             generation: String.t(),
             pin: String.t()

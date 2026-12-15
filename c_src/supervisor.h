@@ -20,9 +20,8 @@ static int limit(int resource, rlim_t soft, rlim_t hard) {
     return setrlimit(resource, &budget);
 }
 
-static void run_child(pid_t parent, int binary, char **argv, int null,
+static void run_child(pid_t parent, int binary, char **argv, char **env, int null,
                       int out, int err, int failure_fd) {
-    char *env[] = {"LANG=C", "LC_ALL=C", NULL};
     sigset_t empty;
     sigemptyset(&empty);
     umask(0077);
@@ -220,7 +219,7 @@ static int report(enum outcome reason, int status, struct stream *out, struct st
     return reply(packet, 6 + out->used + err->used);
 }
 
-static int launch(int binary, char **argv) {
+static int launch(int binary, char **argv, char **env) {
     struct stream out = {0}, err = {0};
     int setup[2];
     int null = open("/dev/null", O_RDONLY | O_CLOEXEC);
@@ -241,7 +240,7 @@ static int launch(int binary, char **argv) {
     if (child < 0)
         return UNAVAILABLE;
     if (!child)
-        run_child(parent, binary, argv, null, out.fd[1], err.fd[1], setup[1]);
+        run_child(parent, binary, argv, env, null, out.fd[1], err.fd[1], setup[1]);
 
     close(out.fd[1]);
     close(err.fd[1]);

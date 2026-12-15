@@ -60,21 +60,40 @@ defmodule ExOS.Workspace.Resolver do
       when is_binary(directory) and byte_size(payload) <= 4096 do
     with {:ok, root} <- root(workspace),
          :ok <- validate_operation_path(?E, directory) do
-      with_port(:os.type(), fn port ->
-        Port.command(port, [?E, root, 0, directory, 0, payload])
-
-        receive do
-          {^port, {:data, <<0, "ready">>}} -> on_ready.(port)
-          {^port, {:data, <<0, result::binary>>}} -> receive_result(port, result)
-          {^port, {:exit_status, code}} -> exit_error(code)
-        after
-          4_000 -> {:error, :failed}
-        end
-      end)
+      supervised([?E, root, 0, directory, 0, payload], on_ready)
     end
   end
 
   def run_program(_, _, _, _), do: {:error, :invalid_path}
+
+  @doc false
+  def clone_bundle(stage, executable)
+      when byte_size(stage) < 4096 and byte_size(executable) < 4096 do
+    supervised([?G, stage, 0, executable, 0], &receive_result(&1, nil))
+  end
+
+  defp supervised(request, on_ready) do
+    with_port(:os.type(), fn port ->
+      Port.command(port, request)
+
+      receive do
+        {^port, {:data, <<0, "ready">>}} -> on_ready.(port)
+        {^port, {:data, <<0, result::binary>>}} -> receive_result(port, result)
+        {^port, {:exit_status, code}} -> exit_error(code)
+      after
+        4_000 -> {:error, :failed}
+      end
+    end)
+  end
+
+  @doc false
+  def publish_clone(workspace, path, %{kind: :missing, device: dev, inode: ino}, stage)
+      when byte_size(stage) < 4096 do
+    with {:ok, root} <- root(workspace),
+         :ok <- validate(path) do
+      request(:os.type(), [?N, root, 0, path, 0, <<dev::64, ino::64>>, stage, 0])
+    end
+  end
 
   defp validate_operation_path(op, ".") when op in [?L, ?S, ?E], do: :ok
   defp validate_operation_path(_, path), do: validate(path)

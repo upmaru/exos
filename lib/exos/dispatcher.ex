@@ -259,13 +259,24 @@ defmodule ExOS.Dispatcher do
            authorize(caller, descriptor.operation_id, descriptor.contract_version, input),
          true <- is_nil(permit) or Approvals.valid_permit?(permit, context, descriptor, input),
          :ok <- check_receipt(receipt) do
+      current? = fn ->
+        match?(
+          {:ok, ^descriptor, ^module},
+          authorize(caller, descriptor.operation_id, descriptor.contract_version, input)
+        ) and
+          Approvals.valid_permit?(permit, context, descriptor, input) and
+          check_receipt(receipt) == :ok and connected?(stream)
+      end
+
       result =
         case stream do
+          nil when is_map_key(context, :package) and not is_nil(permit) ->
+            module.execute(Map.put(context, :current?, current?), input)
+
           nil ->
             module.execute(context, input)
 
-          {owner, chunks} ->
-            current? = stream_check(owner, caller, context, descriptor, module, input, permit)
+          {_owner, chunks} ->
             module.execute_stream(context, input, chunks, current?)
         end
 
@@ -276,15 +287,8 @@ defmodule ExOS.Dispatcher do
     end
   end
 
-  defp stream_check(owner, caller, context, descriptor, module, input, permit) do
-    fn ->
-      match?(
-        {:ok, ^descriptor, ^module},
-        authorize(caller, descriptor.operation_id, descriptor.contract_version, input)
-      ) and
-        Approvals.valid_permit?(permit, context, descriptor, input) and Process.alive?(owner)
-    end
-  end
+  defp connected?(nil), do: true
+  defp connected?({owner, _}), do: Process.alive?(owner)
 
   defp check_receipt(nil), do: :ok
   defp check_receipt(receipt), do: if(receipt.check.(), do: :ok, else: :revoked)

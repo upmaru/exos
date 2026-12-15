@@ -56,7 +56,7 @@ Groups identify prerequisites. Tasks within a group are ordered. Use portable fi
 ## 9. Git adapter (requires 4, 6, 7 and 8)
 
 - [x] 9.1 Bind explicit adapter enablement to compatible installed packages. Verify discovery and dispatch across install, no-adapter install, rollback, permission revocation and service restart.
-- [ ] 9.2 Add git.clone with a permitted repository source, constrained Git configuration and workspace destination. Verify fixture revision and destination, existing-file preservation and denial of unapproved transports or destinations before external effects. Document the searchable usage example.
+- [x] 9.2 Add git.clone with a permitted repository source, constrained Git configuration and workspace destination. Verify fixture revision and destination, existing-file preservation and denial of unapproved transports or destinations before external effects. Document the searchable usage example.
 
 ## 10. NixOS VM end-to-end acceptance (requires 1–9)
 

@@ -131,7 +131,53 @@ The adapter configuration is a complete map. Preserve other profiles when changi
 
 ExOS reserves the `git.*` namespace for profile-bound operations. The registry stores contract definitions. The catalog filters these against live profile availability and complete caller grants before ranking, including on a cached index. A metadata-only snapshot, a missing or non-executable Git binary, an incompatible version, a pending activation or a withdrawn grant hides the operation and blocks dispatch. The final check and handler run under the same per-profile lock as activation. A handler receives the immutable bundle executable in its private context. It never has to search the host PATH or resolve a movable profile link.
 
-After a service restart the operator reopens profiles, restores trusted configuration and grants, and registers handlers again. Availability comes from the verified current generation. No independent adapter state is persisted. The [lifecycle test](../test/exos/package/adapter_test.exs) uses a test-only `git.clone` handler to exercise workspace grants and approval withdrawal. The real clone operation is task 9.2.
+After a service restart the operator reopens profiles, restores trusted configuration and grants, and registers handlers again. Availability comes from the verified current generation. No independent adapter state is persisted. The [lifecycle test](../test/exos/package/adapter_test.exs) uses a test-only handler to exercise workspace grants and approval withdrawal.
+
+## Clone an approved repository
+
+Search for `git.clone` after enabling the [Git adapter](#enable-the-git-adapter) on Linux. An authorized caller gets a closed schema and a usage example. The source is the lowercase SHA-256 of a reviewed offline bundle. The operator supplies this ID to the agent. This first operation accepts only a complete v2 SHA-1 Git bundle containing the single ref `refs/heads/main`. It accepts no URL, local path, credentials, extra options or alternate transport.
+
+### Provision a source
+
+In a trusted repository, run `git bundle create --version=2 /secure/demo.bundle refs/heads/main`. Review **all** bundled history and contents for disclosure and expanded size before granting access. Use small fixtures with a bounded checkout on a quota-controlled filesystem. The input limit of 1 MiB applies to compressed bytes. Provision the profile and a dedicated workspace on the same filesystem, with the private profile outside every workspace. The operator owns the roots and their ancestors.
+
+For a fresh host with the Git profile already enabled, load the reviewed bytes and provide the exact same resource binding to the requester and independent approver. Preserve any existing bindings when adding to a running host.
+
+```elixir
+alias ExOS.Capability.{Approvals, Registry}
+alias ExOS.Git.Clone
+alias ExOS.Workspace.Resolver
+
+bytes = File.read!("/secure/demo.bundle")
+source = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+Application.put_env(:exos, Clone, %{{"vm", source} => bytes})
+Application.put_env(:exos, Resolver, %{"project" => "/srv/exos/project"})
+:ok = Registry.register(Clone)
+resources = %{"profile" => "dev", "workspace" => "project", "source" => source}
+
+for {policy, principal, permission} <- [
+      {ExOS.Dispatcher, "agent", "git.clone"},
+      {Approvals, "owner", "approvals.decide"}
+    ] do
+  key = {"local", principal, "vm", "git.clone", "1"}
+  grants = [%{permissions: [permission], resources: resources}]
+  Application.put_env(:exos, policy, Map.put(Application.get_env(:exos, policy, %{}), key, grants))
+end
+```
+
+Restore trusted sources and registrations on restart. Removing the source or changing its bytes invalidates its previous digest. The caller and reviewer also need their corresponding authenticated scopes.
+
+### Search and execute
+
+Search with `{"query":"git.clone"}`. Replace the digest below with your granted source. Use these exact arguments for the [preview, independent approval and single-use execution](capability-dispatch.md).
+
+```json
+{"profile":"dev","workspace":"project","source":"f95450dacfca191edaa736221481eceb9b167a1f41accf3427d52ca9af3a47a9","destination":"demo"}
+```
+
+The [packaged fixture](../nix/tests/git.exs) returns `{"revision":"72b1930baaa387ef03df18c020991b9ae2247b08","destination":"demo"}`. With a separate `workspace.read` grant, read `demo/.git/HEAD` and `demo/README.md` and decode the Base64 results. This verifies a detached checkout. Profile rollback leaves it intact.
+
+Choose one new top-level name of 1–128 ASCII letters, digits, dots, underscores or hyphens starting with a letter or digit. The service checks that the name is absent before launching Git. The [supervised helper](../c_src/git.h) runs only the selected Git with fixed arguments, a clean environment, no hooks, templates or recursive submodules, and the existing two-second wall and 1 MiB per-file limits. Git works in a fresh private directory. ExOS checks the detached HEAD against the approved ref, removes the private remote configuration, rechecks authorization and publishes using a single no-replace rename under the original workspace root. A changed root or competing creation fails closed. After an interrupted call, inspect the destination and audit record before retrying. A hard stop can leave a private `clone-<correlation ID>` staging directory for operator cleanup while the service is stopped.
 
 ## Activation and restart recovery
 

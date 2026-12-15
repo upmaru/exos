@@ -5,6 +5,7 @@ defmodule ExOS.Package.Adapter do
   or version is selected by the caller.
   """
 
+  alias ExOS.Git.Clone
   alias ExOS.Package
 
   # Qualify new versions alongside the corresponding pinned Nix bundle.
@@ -25,8 +26,14 @@ defmodule ExOS.Package.Adapter do
   @doc false
   def active?(descriptor, target, resources) do
     case package(descriptor) do
-      nil -> true
-      name -> enabled?(target, resources, name)
+      nil ->
+        true
+
+      "git" when descriptor.operation_id == "git.clone" ->
+        Clone.available?(target, resources) and enabled?(target, resources, "git")
+
+      name ->
+        enabled?(target, resources, name)
     end
   end
 
@@ -73,7 +80,14 @@ defmodule ExOS.Package.Adapter do
          path = Path.join([state.bundle, "packages", name, "bin", name]),
          {:ok, %{type: :regular, mode: mode}} when Bitwise.band(mode, 0o111) != 0 <-
            File.lstat(path) do
-      {:ok, %{executable: path, version: version, generation: snapshot.generation, pin: pin}}
+      {:ok,
+       %{
+         executable: path,
+         root: state.root,
+         version: version,
+         generation: snapshot.generation,
+         pin: pin
+       }}
     else
       _ -> :error
     end
