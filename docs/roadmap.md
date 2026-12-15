@@ -18,7 +18,9 @@ The NixOS VM foundation and the subsequent macOS and Linux execution milestone h
 | 5 · Workload isolation | Qualify namespace or liblxc containment, OCI images, then Cloud Hypervisor on KVM-capable hosts | Exercise workload creation, quotas, network/storage provisioning, teardown and denial of host access. Qualify native library failures outside the management VM |
 | 6 · Agent environments and portability | Combine confinement with workspace manifests. Qualify additional ARM64 and x86-64 boards, VMs and cloud targets individually | Replay an execution from its recorded exact package configuration, workspace, environment, CPU/memory limits, network/filesystem grants and expiry policy. Verify confinement and expiry on the qualified platform |
 
-Raspberry Pi testing is deferred. Keep the SD image profile available and repeat boot, recovery and the agent workflow on a documented board before claiming hardware support.
+## Future hardware qualification
+
+[Raspberry Pi 4](raspberry-pi.md) is a separate post-MVP target. Record the board, RAM, medium, firmware and image digest and repeat cold boot, independent recovery and the agent workflow before claiming support. No SD image build or hardware check gates the VM milestone.
 
 Use separate proposals for later phases as requirements mature. Capabilities that depend on hardware features such as GPIO, ZFS or KVM need explicit availability checks on each claimed platform.
 

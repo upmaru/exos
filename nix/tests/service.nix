@@ -113,7 +113,7 @@ pkgs.testers.runNixOSTest {
             )
             t.assertEqual(status, expected, output)
 
-    with subtest("Git adapter follows opt-in, release restart, grant revocation and rollback"):
+    with subtest("Git adapter verifies offline git.clone, opt-in, release restart, grant revocation and rollback"):
         machine.succeed("install -d -m 0700 -o exos -g exos /var/lib/git-test")
         for phase in ["install", "restart"]:
             machine.succeed(

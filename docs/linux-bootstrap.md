@@ -59,7 +59,7 @@ docker rm "$container"
 
 ## NixOS, LXC and virtual machines
 
-Use Nix with `nix-command` and `flakes` enabled. The flake exposes release, VM and LXC packages for `aarch64-linux` and `x86_64-linux`. From macOS, use a Linux builder for the desired architecture. The Pi SD image requires an ARM64 Linux builder or equivalent build support. Allow disk space for both unpacked closures and image assembly.
+Use Nix with `nix-command` and `flakes` enabled. The flake exposes release, VM and LXC packages for `aarch64-linux` and `x86_64-linux`. From macOS, use a Linux builder for the desired architecture. Allow disk space for both unpacked closures and image assembly.
 
 ### Existing NixOS host
 
@@ -169,22 +169,9 @@ Run `nix build -L --no-update-lock-file .#checks.x86_64-linux.service` on a Linu
 
 The operator stops `exos.service`, verifies that its socket has gone away and checks that the agent cannot read the credential, replace its directory entry or write policy. The operator starts the service again, verifies preserved journal identities and submits a fresh signed request. On a managed VM, provision a separate administrative console before enabling mutations. The generic VM's automatic observer login has no administrative privileges.
 
-## Deferred Raspberry Pi boot and recovery
-
-The initial image profile targets a Pi 4 Model B and microSD. Board RAM, card capacity and cold-boot evidence are recorded at hardware qualification. The flake lock pins the NixOS source that supplies the ARM64 SD image module, Pi boot firmware and U-Boot. Build and hash the image before writing it to dedicated test media.
-
-```sh
-nix build .#nixosConfigurations.pi4.config.system.build.sdImage -o result-pi
-sha256sum result-pi/sd-image/*.img.zst
-```
-
-Before the first boot, mount the card's Linux root partition on a trusted Linux system. Provision a root-owned, mode-0700 directory `/var/lib/exos-recovery` **on that partition**. Place a login password hash for the `operator` account in `operator.hash` inside it, owned by root with mode 0600. Generate the hash interactively with `mkpasswd -m yescrypt` and store it outside the repository and Nix store. Unmount the card, boot the Pi and sign in as `operator` using a local keyboard and display. Test this login before relying on it for recovery.
-
-For an operator with sudo on the Pi, inspect with `systemctl status exos` and `journalctl -b -u exos`. In a controlled test stop the service, confirm the independent console still works, then run `sudo systemctl start exos`. Check that `sudo -u exos test -r /var/lib/exos-recovery/operator.hash` returns nonzero. Keep the board, image digest, release version and cold-boot and recovery observations with the qualification record.
-
 ## Bootstrap evidence
 
-The Docker, LXC and generic VM checks ran on 2026-12-15 against commit `8df9fe9` (ExOS `0.1.0-dev`). Both Nix targets used the locked NixOS `26.05.20261129.9aa1957`. The generic VM booted Linux `6.18.65`. These checks cover startup and lifecycle with no seed or capability policy. The independent recovery check above exercises signed admission separately. Physical Pi qualification is deferred.
+The Docker, LXC and generic VM checks ran on 2026-12-15 against commit `8df9fe9` (ExOS `0.1.0-dev`). Both Nix targets used the locked NixOS `26.05.20261129.9aa1957`. The generic VM booted Linux `6.18.65`. These checks cover startup and lifecycle with no seed or capability policy. The independent recovery check above exercises signed admission separately.
 
 | Target | Observations |
 | --- | --- |
@@ -194,6 +181,5 @@ The Docker, LXC and generic VM checks ran on 2026-12-15 against commit `8df9fe9`
 | Independent recovery | The [x86-64 NixOS service check](https://github.com/upmaru/exos/actions/runs/49492343085/job/152361830303) stopped the service, verified agent denial and recovered through the test driver. The existing journal identities survived and a new signed request succeeded. |
 | Generic VM | ARM64, QEMU 10.2.4 (TCG), 1 vCPU, 1 GiB RAM, fresh disk. The observer saw the enabled service running `beam.smp` as `exos` (PID 509, UID 998), state mode 0700 and Bandit listening on the Unix socket. Systemd deactivated ExOS successfully, QMP reported `guest-shutdown` and QEMU exited 0. |
 | VZ guest image | Built the x86-64 image and booted it under QEMU UEFI in the NixOS test: UKI boot, root growth, DHCPv4, exOS service, no SSH. Evaluated the ARM64 image. Booting on Virtualization.framework still requires verification on Apple silicon |
-| Raspberry Pi (deferred) | Evaluated the pinned ARM64 SD image derivation. Image build, digest, physical boot and independent recovery still require verification |
 
 The [MVP checklist](../openspec/changes/establish-raspberry-pi-mvp/tasks.md) tracks the remaining implementation and VM acceptance work.

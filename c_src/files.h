@@ -152,8 +152,14 @@ static int change_mode(const struct object *obj, const char *bytes, size_t lengt
 #include "process.h"
 #include "actions.h"
 #include "transfer.h"
+#include "git.h"
 
 static int operate(int root, char op, char *path, char *payload, size_t length) {
+    if (op == 'G')
+        return clone_bundle(root, path, payload, length);
+    if (op == 'N')
+        return publish_clone(root, path, payload, length);
+
     struct object obj = {0};
     if (!*path || (!strcmp(path, ".") && op != 'L' && op != 'S' && op != 'E'))
         return DENIED;

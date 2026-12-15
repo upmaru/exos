@@ -82,9 +82,7 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: Evaluate Linux packages and host profiles
-        run: |
-          nix flake check --all-systems --no-build --no-update-lock-file
-          nix eval --raw --no-update-lock-file .#nixosConfigurations.pi4.config.system.build.sdImage.drvPath
+        run: nix flake check --all-systems --no-build --no-update-lock-file
       - name: Boot NixOS and exercise the service
         run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.service
       - name: Exercise on-demand Caddy ingress and persistent local CA

@@ -18,7 +18,7 @@ defmodule ExOS.Package.AdapterTest do
   }
 
   # Only exercise dispatch to the trusted handler. No repository access.
-  defmodule Clone do
+  defmodule Fixture do
     @behaviour ExOS.Capability
 
     @impl true
@@ -34,9 +34,9 @@ defmodule ExOS.Package.AdapterTest do
 
       %{
         version
-        | operation_id: "git.clone",
-          description: "Clone fixture repository.",
-          permissions: ["git.clone"],
+        | operation_id: "git.fixture",
+          description: "Exercise a fixture repository.",
+          permissions: ["git.fixture"],
           input_schema: schema,
           resource_fields: ["profile", "workspace"],
           effects: :destructive,
@@ -61,12 +61,17 @@ defmodule ExOS.Package.AdapterTest do
     defdelegate execute(context, input), to: Version
   end
 
-  @modules [Generations, Install, Plan, Preview, Remove, Rollback, Update, Version, Clone]
+  @modules [Generations, Install, Plan, Preview, Remove, Rollback, Update, Version, Fixture]
   @pin %{"rev" => String.duplicate("a", 40), "narHash" => "sha256-" <> Base.encode64(<<0::256>>)}
   @dev %{"profile" => "dev"}
   @prod %{"profile" => "prod"}
   @resources Map.put(@dev, "workspace", "one")
-  @caller %{gateway: "local", principal: "agent", target: "vm", scopes: ~w(git.version git.clone)}
+  @caller %{
+    gateway: "local",
+    principal: "agent",
+    target: "vm",
+    scopes: ~w(git.version git.fixture)
+  }
   @owner %{@caller | principal: "owner", scopes: ["approvals.decide"]}
   @operator %{
     @caller
@@ -120,7 +125,7 @@ defmodule ExOS.Package.AdapterTest do
 
         {principal, bindings} =
           case d.operation_id do
-            "git.clone" -> {"agent", [@resources]}
+            "git.fixture" -> {"agent", [@resources]}
             "git.version" -> {"agent", [@dev, @prod]}
             _ -> {"operator", [@dev, @prod]}
           end
@@ -157,8 +162,8 @@ defmodule ExOS.Package.AdapterTest do
     hidden()
     git = install(@dev, "git")
     visible(git)
-    {request, id} = approved(@caller, "git.clone", @resources)
-    task = Task.async(fn -> Dispatcher.dispatch(@caller, "git.clone", "1", request, id) end)
+    {request, id} = approved(@caller, "git.fixture", @resources)
+    task = Task.async(fn -> Dispatcher.dispatch(@caller, "git.fixture", "1", request, id) end)
     assert_receive {:called, binding, worker}, 2_000
     assert {:error, :unavailable} = Package.locked({"vm", "dev"}, fn -> :acquired end)
     assert :acquired = Package.locked({"vm", "prod"}, fn -> :acquired end)
@@ -167,17 +172,17 @@ defmodule ExOS.Package.AdapterTest do
     assert binding.generation == git
     assert binding.executable == Path.join(ctx.bundle, "packages/git/bin/git")
 
-    assert :error = Registry.resolve("git.clone")
-    assert {:ok, {_, Clone}} = Registry.resolve("git.clone", "vm", @resources)
-    assert {:ok, %{result: pending}} = Dispatcher.dry_run(@caller, "git.clone", "1", @resources)
-    {stale, id} = approved(@caller, "git.clone", @resources)
+    assert :error = Registry.resolve("git.fixture")
+    assert {:ok, {_, Fixture}} = Registry.resolve("git.fixture", "vm", @resources)
+    assert {:ok, %{result: pending}} = Dispatcher.dry_run(@caller, "git.fixture", "1", @resources)
+    {stale, id} = approved(@caller, "git.fixture", @resources)
     change("rollback", "generation", ctx.empty)
     hidden()
-    assert :error = Registry.resolve("git.clone", "vm", @resources)
+    assert :error = Registry.resolve("git.fixture", "vm", @resources)
     assert {:error, :approval_required} = Approvals.decide(@owner, pending, :approve)
 
     assert {:error, %{code: :approval_required}} =
-             Dispatcher.dispatch(@caller, "git.clone", "1", stale, id)
+             Dispatcher.dispatch(@caller, "git.fixture", "1", stale, id)
 
     refute_received {:called, _, _}
     change("rollback", "generation", git)
@@ -231,7 +236,7 @@ defmodule ExOS.Package.AdapterTest do
     assert [] == Dispatcher.discover(@caller, %{@resources | "workspace" => "two"})
 
     assert {:error, %{code: :unavailable}} =
-             Dispatcher.dry_run(@caller, "git.clone", "1", %{@resources | "workspace" => "two"})
+             Dispatcher.dry_run(@caller, "git.fixture", "1", %{@resources | "workspace" => "two"})
 
     task =
       queue_dispatch(
@@ -254,7 +259,7 @@ defmodule ExOS.Package.AdapterTest do
   test "disabling Git while a decision is queued leaves the preview undecided", ctx do
     enable([ctx.pin])
     install(@dev, "git")
-    assert {:ok, %{result: plan}} = Dispatcher.dry_run(@caller, "git.clone", "1", @resources)
+    assert {:ok, %{result: plan}} = Dispatcher.dry_run(@caller, "git.fixture", "1", @resources)
 
     task =
       queue_dispatch(
@@ -325,13 +330,13 @@ defmodule ExOS.Package.AdapterTest do
   defp enable(pins), do: Application.put_env(:exos, Adapter, %{{"vm", "dev", "git"} => pins})
 
   defp visible(generation) do
-    assert {:ok, %{results: [%{operation_id: "git.clone"}]}} =
-             Catalog.search(@caller, %{"query" => "git.clone"})
+    assert {:ok, %{results: [%{operation_id: "git.fixture"}]}} =
+             Catalog.search(@caller, %{"query" => "git.fixture"})
 
     assert {:ok, %{results: [_]}} = Catalog.search(@caller, %{"query" => "fixture repository"})
     assert {:ok, %{operations: [_, _]}} = Catalog.list(@caller)
     assert [descriptor] = Dispatcher.discover(@caller, @resources)
-    assert descriptor.operation_id == "git.clone"
+    assert descriptor.operation_id == "git.fixture"
 
     assert {:ok, %{result: %{"generation" => ^generation, "version" => "2.54.0"} = result}} =
              Dispatcher.dispatch(@caller, "git.version", "1", @dev)
@@ -341,14 +346,14 @@ defmodule ExOS.Package.AdapterTest do
 
   defp hidden(caller \\ @caller) do
     assert {:ok, %{operations: []}} = Catalog.list(caller)
-    assert {:ok, %{results: []}} = Catalog.search(caller, %{"query" => "git.clone"})
+    assert {:ok, %{results: []}} = Catalog.search(caller, %{"query" => "git.fixture"})
     assert {:ok, %{results: []}} = Catalog.search(caller, %{"query" => "fixture repository"})
     assert [] == Dispatcher.discover(caller, @resources)
-    assert {:error, :unavailable} = Dispatcher.describe(caller, "git.clone")
+    assert {:error, :unavailable} = Dispatcher.describe(caller, "git.fixture")
     assert {:error, %{code: :unavailable}} = Dispatcher.dispatch(caller, "git.version", "1", @dev)
 
     assert {:error, %{code: :unavailable}} =
-             Dispatcher.dry_run(caller, "git.clone", "1", @resources)
+             Dispatcher.dry_run(caller, "git.fixture", "1", @resources)
   end
 
   defp read(op, input) do

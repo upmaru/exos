@@ -82,6 +82,129 @@ case System.fetch_env!("EXOS_TEST_PHASE") do
     Application.put_env(:exos, Adapter, enabled)
     true = visible.() == result["generation"]
 
+    # The trusted test constructs a repository outside the workspace. Only the
+    # published bundle digest and destination are supplied to the dispatcher.
+    git = Path.join(config.state.root, "current/git/bin/git")
+    repo = Path.join(parent, "fixture")
+    workspace = Path.join(parent, "workspace")
+    File.mkdir!(workspace)
+    {_, 0} = System.cmd(git, ~w(init -q -b main) ++ [repo])
+    File.write!(Path.join(repo, "README.md"), "ExOS offline fixture\n")
+    {_, 0} = System.cmd(git, ~w(add README.md), cd: repo)
+
+    {_, 0} =
+      System.cmd(git, ~w(-c user.name=ExOS -c user.email=test@example.org commit -qm Fixture),
+        cd: repo,
+        env: [
+          {"GIT_AUTHOR_DATE", "2000-01-01T00:00:00Z"},
+          {"GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z"}
+        ]
+      )
+
+    {head, 0} = System.cmd(git, ~w(rev-parse HEAD), cd: repo)
+    revision = String.trim(head)
+    "72b1930baaa387ef03df18c020991b9ae2247b08" = revision
+
+    {_, 0} =
+      System.cmd(git, ~w(bundle create --version=2 fixture.bundle refs/heads/main), cd: repo)
+
+    bytes = File.read!(Path.join(repo, "fixture.bundle"))
+    source = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+    resources = Map.merge(resource, %{"source" => source, "workspace" => "project"})
+    input = Map.put(resources, "destination", "demo")
+    clone = %{caller | scopes: ["git.clone", "workspace.read"]}
+    Application.put_env(:exos, ExOS.Workspace.Resolver, %{"project" => workspace})
+    Application.put_env(:exos, ExOS.Git.Clone, %{{"vm", source} => bytes})
+    :ok = Registry.register(ExOS.Git.Clone)
+    :ok = Registry.register(ExOS.Workspace.Read)
+
+    Application.put_env(
+      :exos,
+      Dispatcher,
+      Map.merge(grants, %{
+        {"local", "agent", "vm", "git.clone", "1"} => [
+          %{permissions: ["git.clone"], resources: resources}
+        ],
+        {"local", "agent", "vm", "workspace.read", "1"} => [
+          %{permissions: ["workspace.read"], resources: %{"workspace" => "project"}}
+        ]
+      })
+    )
+
+    Application.put_env(
+      :exos,
+      Approvals,
+      Map.put(decisions, {"local", "owner", "vm", "git.clone", "1"}, [
+        %{permissions: owner.scopes, resources: resources}
+      ])
+    )
+
+    {:ok, %{results: [%{operation_id: "git.clone", usage: usage}]}} =
+      Catalog.search(clone, %{"query" => "git.clone"})
+
+    true = String.contains?(usage, "destination")
+
+    {:ok, %{results: []}} =
+      Catalog.search(%{clone | principal: "other"}, %{"query" => "git.clone"})
+
+    for rejected <- [
+          %{input | "source" => "ext::helper"},
+          %{input | "source" => "https://example.org"},
+          %{input | "workspace" => "other"}
+        ] do
+      {:error, %{code: :unavailable}} = Dispatcher.dry_run(clone, "git.clone", "1", rejected)
+    end
+
+    run_clone = fn request ->
+      {:ok, %{result: preview}} = Dispatcher.dry_run(clone, "git.clone", "1", request)
+      {:ok, :approve} = Approvals.decide(owner, preview, :approve)
+      Dispatcher.dispatch(clone, "git.clone", "1", request, preview.approval_id)
+    end
+
+    {:error, %{code: :unavailable}} = run_clone.(%{input | "destination" => "../escape"})
+    false = File.exists?(Path.join(parent, "escape"))
+    [] = File.ls!(workspace)
+    File.write!(Path.join(workspace, "existing"), "keep")
+    {:error, %{code: :unavailable}} = run_clone.(%{input | "destination" => "existing"})
+    "keep" = File.read!(Path.join(workspace, "existing"))
+
+    # Withdraw the authorization between checkout and publication.
+    context = %{
+      target: "vm",
+      correlation_id: ExOS.UUIDv7.generate(),
+      current?: fn -> false end,
+      package: %{root: config.state.root, executable: git}
+    }
+
+    {:error, :unavailable} = ExOS.Git.Clone.execute(context, input)
+    false = File.exists?(Path.join(workspace, "demo"))
+    false = File.exists?(Path.join(config.state.root, "clone-" <> context.correlation_id))
+
+    # Inherited Git configuration must not influence the checkout.
+    System.put_env("GIT_CONFIG_COUNT", "1")
+    System.put_env("GIT_CONFIG_KEY_0", "protocol.file.allow")
+    System.put_env("GIT_CONFIG_VALUE_0", "never")
+    System.put_env("GIT_ALLOW_PROTOCOL", "https")
+    {:ok, %{result: %{"revision" => ^revision, "destination" => "demo"}}} = run_clone.(input)
+    {:error, %{code: :unavailable}} = run_clone.(input)
+
+    for {path, expected} <- [
+          {"demo/README.md", "ExOS offline fixture\n"},
+          {"demo/.git/HEAD", head}
+        ] do
+      read = %{"workspace" => "project", "path" => path}
+
+      {:ok, %{result: %{"content_base64" => encoded}}} =
+        Dispatcher.dispatch(clone, "workspace.read", "1", read)
+
+      ^expected = Base.decode64!(encoded)
+    end
+
+    false = File.read!(Path.join(workspace, "demo/.git/config")) |> String.contains?(parent)
+    Application.delete_env(:exos, ExOS.Git.Clone)
+    {:ok, %{results: []}} = Catalog.search(clone, %{"query" => "git.clone"})
+    IO.puts("#{system} verified git.clone #{revision} at demo")
+
   "restart" ->
     Application.put_env(:exos, Adapter, enabled)
     visible.()

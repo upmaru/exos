@@ -8,7 +8,7 @@ ExOS makes this experience a property of the host. Agents reach it through a gat
 
 An operator on a Mac should be able to ask the same agent to open TextEdit on the desktop and run a Linux build in a VM. The agent selects the environment before each action. From a Linux host the operator can run a Linux workload locally or connect to the Mac to launch an app there. The GUI appears in the chosen Mac session.
 
-The first release targets a documented NixOS VM configuration. Success means an external agent, connected through a gateway, performs the supported filesystem, inspection, package and executable operations, the desired software survives reboot, and an operator can regain control when the management service fails. A booted VM must demonstrate the complete workflow. Physical Raspberry Pi qualification can follow when a board is available.
+The first release targets a documented NixOS VM configuration. Success means an external agent, connected through a gateway, performs the supported filesystem, inspection, package and executable operations, the desired software survives reboot, and an operator can regain control when the management service fails. A booted VM must demonstrate the complete workflow.
 
 Later releases can manage services, network and storage configuration, sensors and isolated workloads. Shared capability contracts should carry forward to other ARM64 hosts, x86-64, bare metal, VMs and cloud infrastructure as those targets qualify.
 

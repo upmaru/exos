@@ -73,7 +73,8 @@ static int run_program(const struct object *cwd, char *payload, size_t length) {
         return failure();
     if (!verified_binary(fd, payload) || fchdir(cwd->fd))
         return DENIED;
-    return launch(fd, argv);
+    char *env[] = {"LANG=C", "LC_ALL=C", NULL};
+    return launch(fd, argv, env);
 }
 
 #endif
