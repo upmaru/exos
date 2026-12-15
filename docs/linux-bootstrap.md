@@ -165,11 +165,30 @@ Attach the raw file as a VZ block device with an EFI boot loader and a virtio co
 
 ## Independent recovery in a NixOS VM
 
-Run `nix build -L --no-update-lock-file .#checks.x86_64-linux.service` on a Linux builder with KVM. The NixOS test driver supplies a trusted operator channel independent of the BEAM and gateway. The test uses a disposable agent account and a root-owned gateway seed outside the agent workspace. Only the test uses a generated fixture key.
+Run `nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.service` on a Linux builder with KVM. Add `--rebuild` to repeat a cached test. The [service check](../nix/tests/service.nix) uses the NixOS test driver as an independent operator console. On a managed VM, provision a separate administrative console before enabling mutations. The generic VM's automatic observer login has no administrative privileges.
 
-The operator stops `exos.service`, verifies that its socket has gone away and checks that the agent cannot read the credential, replace its directory entry or write policy. The operator starts the service again, verifies preserved journal identities and submits a fresh signed request. On a managed VM, provision a separate administrative console before enabling mutations. The generic VM's automatic observer login has no administrative privileges.
+### Authenticated inspection
 
-The same service check runs the [two-tool OpenCode workflow](vm-agent-workflow.md) with an isolated release and a disposable gateway key. The CLI, scripted model and standalone MCP gateway run on the test driver outside the guest. A [redacted transcript](vm-agent-workflow.md#redacted-transcript) records the verified results.
+The recovery test exercises the systemd-managed release on `/run/exos/http.sock`. The [OpenCode workflow](vm-agent-workflow.md) on the same VM uses a separate disposable profile and release instance. The recovery test keeps the production start command, service account and private socket. An immutable [test-only startup script](../nix/tests/inspection.exs) registers `system.sample` v2 after OTP boots and grants the owner just that read on `exos-test`. Production deployments must supply their own policy.
+
+On first boot, a fixture unit creates the disposable ML-DSA-65 key and public seed in a root-only directory. Systemd gives ExOS the public seed. The [test gateway](../nix/tests/service_gateway.py) signs a fresh request, obtains a journal sequence from admission and delivers the bound body to `POST /executions`. The test requires a successful receipt, a running service, positive Linux memory and uptime values, and positive BEAM uptime and process count. It compares the stored principal IDs after each recovery.
+
+### Recovery procedure
+
+1. **Transient failure.** The driver records a baseline inspection, kills the main BEAM and waits for systemd's restart counter to increase. It checks that a new BEAM runs as `exos`, the old assertion is still rejected as a replay and a fresh authenticated inspection succeeds.
+2. **Persistent failure.** In the disposable VM only, the driver stops the service and installs a runtime drop-in that sets `Restart=no` and directs SQLite to a file under the non-private `/run` directory. The release rejects two consecutive starts before opening that file. The operator checks the failed unit, zero main PID, missing socket and a new `unsafe_state_directory` diagnostic for each attempt. The agent account cannot read the gateway key, replay header or seed, or write the protected state.
+3. **Independent repair.** From the driver console, inspect `systemctl show exos.service -p Result -p MainPID -p Restart`, `systemctl cat exos.service` and `journalctl -b -u exos.service`. Remove only the injected `/run/systemd/system/exos.service.d/90-test-recovery.conf`. Run `systemctl daemon-reload` and `systemctl reset-failed exos.service`, verify `Restart=on-failure`, then run `systemctl start exos.service`. The original database stays in place. Confirm a new signed inspection succeeds before returning the host to service.
+
+### Recovery evidence
+
+The [x86-64 KVM job](https://github.com/upmaru/exos/actions/runs/49622093365/job/152819849224) at [`59873d1`](https://github.com/upmaru/exos/commit/59873d107e03eb848f7ff9a39aa80c602665da81) recorded these results on 15 December 2026 UTC. The automatic restart subtest took 5.24 seconds. The independent repair subtest took 13.52 seconds including both failed starts. These durations include verification and are specific to this run.
+
+| Phase | Observation | Signed `system.sample` execution ID |
+| --- | --- | --- |
+| Baseline | Service running under the ExOS account | `01a27b17-ba36-74b7-ab59-a8a31c5889dd` |
+| Automatic restart | New BEAM, higher restart count and replay rejected | `01a27b17-ceb2-7301-91a4-bd4f6cc209b8` |
+| Misconfigured starts 1 and 2 | Both reported `unsafe_state_directory` with no main BEAM or API socket | Unavailable |
+| Operator repair | Normal restart policy restored, same principal IDs and healthy release | `01a27b18-0384-7ea4-96f3-deeed95a6210` |
 
 ## Bootstrap evidence
 
