@@ -48,10 +48,5 @@
           lxc-rootfs = lxc.tarball;
           lxc-metadata = lxc.metadata;
         });
-
-      nixosConfigurations.pi4 = nixpkgs.lib.nixosSystem {
-        system = "aarch64-linux";
-        modules = [ ./nix/hosts/pi4.nix ];
-      };
     };
 }

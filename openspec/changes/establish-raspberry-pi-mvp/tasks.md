@@ -1,6 +1,6 @@
 # Implementation tasks
 
-Groups identify prerequisites. Tasks within a group are ordered. Use portable fixtures for contract tests and a pinned NixOS VM for host and end-to-end acceptance. Physical Raspberry Pi qualification is deferred. See the [boot and recovery evidence](../../../docs/linux-bootstrap.md#bootstrap-evidence).
+Groups identify prerequisites. Tasks within a group are ordered. Use portable fixtures for contract tests and a pinned NixOS VM as the sole host for MVP acceptance. See the [boot and recovery evidence](../../../docs/linux-bootstrap.md#bootstrap-evidence).
 
 ## 1. Boot and recover the reference host
 

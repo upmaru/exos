@@ -30,7 +30,7 @@ A client should be able to discover a permitted operation, inspect its contract 
 
 ## Deployment and recovery
 
-Docker runs the release in the foreground under a non-root account. NixOS hosts, LXC system containers and generic QEMU VMs share a service module. Only the SD image imports the Pi boot configuration. Each deployment operates on its own granted resources. Provisioning or managing other workloads is a later capability.
+Docker runs the release in the foreground under a non-root account. NixOS hosts, LXC system containers and generic QEMU VMs share a service module. Each deployment operates on its own granted resources. Provisioning or managing other workloads is a later capability.
 
 Start the QEMU runner from a fresh disk. Record the system, memory, boot path, locked inputs and a known-good host generation. Keep that disk for reboot tests. Provision credentials outside the image and verify independent operator access before enabling remote mutations. The service test uses the NixOS test driver as its trusted operator channel. The generic observer stays unprivileged. Update the host release as a NixOS generation. Keep agent profiles and durable state distinct from that host generation. Rehearse operator repair and boot of a known-good configuration, and check policy, audit history, workspace and agent generation after recovery.
 
@@ -38,7 +38,6 @@ Start the QEMU runner from a fresh disk. Record the system, memory, boot path, l
 
 | Decision point | Alternatives and selection evidence |
 | --- | --- |
-| Deferred hardware | Record board, RAM, medium, firmware and image digest, then repeat cold boot, independent recovery and end-to-end checks before claiming Raspberry Pi support. VM results qualify only the VM. |
 | Qualifying gateway | Use Opsmaru in enrolled mode for the external agent on the reference VM. The test gateway exists only in the contract suite. The local agent gateway remains restricted to instances on this host. |
 | Dex integration and index | Evaluate the available Dex API and packaging against the two-tool contract served by a gateway. In-memory search simplifies startup for a small catalog. SQLite FTS5 can improve ranking and indexing at the cost of a rebuildable on-disk index. Compare latency, memory and permission filtering on the VM |
 | Gateway trust and approval transport | Operator-provisioned gateway keys keep bring-up small. A delegated authority enables revocation and multiple gateways. Use `gateway-assertions` for signing and rotation. Select the protected transport and an independent approval path for authorized actors. Agent authentication belongs to the gateway |

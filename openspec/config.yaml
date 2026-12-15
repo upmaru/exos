@@ -10,7 +10,7 @@ context: |
   Keep the OTP core independent of board, bootloader and deployment topology.
   The Linux runtime targets bare metal, Docker, LXC system containers and VMs.
   Expose only the capabilities available and authorized within that environment.
-  Qualify the MVP on a pinned NixOS VM. Raspberry Pi hardware is deferred. A particular
+  Qualify the MVP only on a pinned NixOS VM. A particular
   LLM or local inference runtime must never be required. A gateway is required,
   and it can be a small local one.
   Gateways reach ExOS over a private HTTP API with REST routes for requests and
