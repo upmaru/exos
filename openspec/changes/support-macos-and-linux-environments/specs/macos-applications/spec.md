@@ -10,9 +10,9 @@ Give agents scoped access to real installed Mac applications in a designated mac
 
 ExOS SHALL launch or reuse an approved installed macOS application bundle in the selected user's graphical session and expose its observed running state, application identity, environment and request correlation. The outcome SHALL distinguish an observed launch or reuse from a pending request.
 
-#### Scenario: Launch from a remote Pi client
+#### Scenario: Launch from a remote Linux client
 
-- **WHEN** an authorized client on a Pi calls the Mac endpoint and selects an eligible Mac session and an approved installed GUI app that is closed
+- **WHEN** an authorized client on a Linux host calls the Mac endpoint and selects an eligible Mac session and an approved installed GUI app that is closed
 - **THEN** that app opens in the designated session, a status query reports it running, and the result and audit event identify the Mac target.
 
 #### Scenario: App already running

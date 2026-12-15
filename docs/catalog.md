@@ -45,4 +45,4 @@ Run `mix run --no-start bench/catalog.exs` to repeat the [comparison](../bench/c
 | In memory | 16.060 ms | 707 µs | 791 µs |
 | SQLite file | 16.477 ms | 718 µs | 806 µs |
 
-Both returned the same ordered IDs. The small measured difference leaves lifecycle as the deciding factor. Live registrations start empty on each boot, so an in-memory index avoids retaining withdrawn documents across restarts. Revisit file-backed storage for persistent provider cassettes and measure on the physical Pi during qualification.
+Both returned the same ordered IDs. The small measured difference leaves lifecycle as the deciding factor. Live registrations start empty on each boot, so an in-memory index avoids retaining withdrawn documents across restarts. Revisit file-backed storage for persistent provider cassettes and measure on the reference VM during qualification.

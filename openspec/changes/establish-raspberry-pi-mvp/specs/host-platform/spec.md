@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines how a reference Raspberry Pi boots, preserves managed state and can be recovered by an operator.
+Defines how a reference NixOS VM boots, preserves managed state and can be recovered by an operator.
 
 ## ADDED Requirements
 
@@ -22,11 +22,11 @@ The ExOS core SHALL start independently of Pi hardware on supported Linux hosts,
 
 ### Requirement: Reproducible reference host
 
-The reference Raspberry Pi SHALL cold boot from a documented, pinned NixOS configuration and automatically start the Elixir/OTP release as a restricted system service.
+The reference VM SHALL boot from a fresh virtual disk using a pinned QEMU runner built from a documented, pinned NixOS configuration and automatically start the Elixir/OTP release as a restricted system service.
 
 #### Scenario: Unattended boot
 
-- **WHEN** an operator boots the recorded image on the documented board with valid provisioned credentials
+- **WHEN** an operator starts the recorded guest configuration with valid provisioned credentials
 - **THEN** the service becomes ready, reports its release identity and accepts an authenticated inspection request without operator intervention.
 
 ### Requirement: Durable host state
@@ -35,7 +35,7 @@ ExOS SHALL preserve workspace contents, active profile generation, policy, and a
 
 #### Scenario: Reboot after clone
 
-- **WHEN** the Pi reboots after the agent installs Git and clones a known revision
+- **WHEN** the reference VM reboots after the agent installs Git and clones a known revision
 - **THEN** the original principal can read the same revision, discover the enabled Git adapter and see the same package generation, and the operator can retrieve the pre-reboot audit records.
 
 #### Scenario: Missing security state
@@ -49,8 +49,13 @@ The host SHALL restart a failed management release and SHALL provide a documente
 
 #### Scenario: Transient failure
 
-- **WHEN** the management VM exits unexpectedly
+- **WHEN** the management BEAM exits unexpectedly
 - **THEN** the host supervisor restarts it and authenticated inspection resumes.
+
+#### Scenario: Operator access with the service stopped
+
+- **WHEN** an operator stops the release on the reference VM
+- **THEN** the operator can restart it through an independent host channel while an unprivileged agent cannot read protected credentials or change the gateway trust policy.
 
 #### Scenario: Persistent start failure
 

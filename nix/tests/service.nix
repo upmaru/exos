@@ -49,7 +49,12 @@ pkgs.testers.runNixOSTest {
   nodes.machine = {
     imports = [ ../modules/exos.nix ];
     services.exos.enable = true;
-    services.exos.seedFile = "${gateway}/seed.json";
+    users.users.agent.isNormalUser = true;
+    systemd.tmpfiles.rules = [
+      "d /var/lib/exos-seed 0700 root root -"
+      "C /var/lib/exos-seed/seed.json 0600 root root - ${gateway}/seed.json"
+    ];
+    services.exos.seedFile = "/var/lib/exos-seed/seed.json";
     environment.systemPackages = [ pkgs.curl pkgs.iproute2 pkgs.jq pkgs.sqlite ];
   };
 
@@ -119,5 +124,22 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(f"curl -s --unix-socket {socket} http://localhost/admission")
         t.assertEqual(admission(f"-H 'exos-assertion: {assertion}'"), "401")
         machine.succeed("jq -e '.error.code == \"assertion_replayed\"' /tmp/body")
+
+    with subtest("Operator recovers independently while agent access stays restricted"):
+        machine.succeed("systemctl stop exos.service")
+        machine.succeed("test $(systemctl show exos -p ActiveState --value) = inactive")
+        machine.succeed(f"test ! -e {socket}")
+        machine.succeed("test -s /var/lib/exos-seed/seed.json && test -d /var/lib/exos")
+        machine.succeed(
+            "${pkgs.util-linux}/bin/setpriv --reuid=agent --regid=users --clear-groups "
+            "sh -ec 'test $(id -un) = agent; "
+            "test ! -r /var/lib/exos-seed/seed.json; test ! -w /var/lib/exos-seed/seed.json; "
+            "test ! -w /var/lib/exos-seed; test ! -w /var/lib/exos'"
+        )
+        machine.succeed("systemctl start exos.service")
+        machine.wait_until_succeeds(f"curl -s --unix-socket {socket} http://localhost/admission")
+        t.assertEqual(actors(), identities)
+        fresh = machine.succeed("${sign} vm-test-after-recovery").strip()
+        t.assertEqual(admission(f"-H 'exos-assertion: {fresh}'"), "204")
   '';
 }

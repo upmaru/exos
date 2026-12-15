@@ -1,4 +1,4 @@
-# Raspberry Pi MVP design
+# NixOS VM MVP design
 
 ## Context
 
@@ -6,7 +6,7 @@ This is a greenfield repository. The [proposal](proposal.md) defines the first d
 
 ## Goals / Non-Goals
 
-A client should be able to discover a permitted operation, inspect its contract and invoke it using the same identity and policy as a local caller. A privileged effect should be attributable even if the release crashes during execution. First qualification covers a single reference Pi, an operator-provisioned agent profile and workspace, and an explicitly enabled Git adapter. System-wide package upgrades, general shell access, arbitrary code workloads and multi-host orchestration are later work.
+A client should be able to discover a permitted operation, inspect its contract and invoke it using the same identity and policy as a local caller. A privileged effect should be attributable even if the release crashes during execution. First qualification covers one pinned NixOS VM, an operator-provisioned agent profile and workspace, and an explicitly enabled Git adapter. System-wide package upgrades, general shell access, arbitrary code workloads and multi-host orchestration are later work.
 
 ## Decisions
 
@@ -22,7 +22,7 @@ A client should be able to discover a permitted operation, inspect its contract 
 
 | Risk | Mitigation and evidence |
 | --- | --- |
-| SD-card space, writes or memory pressure during builds and indexing | Prefer available substitutes, bound search/output and retention, record image size, free space and peak memory for the install/clone run |
+| Virtual disk space, writes or memory pressure during builds and indexing | Prefer available substitutes, bound search/output and retention, record disk size, free space and peak memory for the install/clone run |
 | Partial Nix activation or durable audit failure | Preserve prior generation, fail closed before new effects, exercise a crash across activation and recover without replay |
 | Secret disclosure through package, process or filesystem results | Limit resource scopes, environment inheritance and output, redact configured secrets and exclude protected host paths |
 | Service restart hides a persistent fault | Qualify normal automatic recovery and deliberate operator repair while the service cannot start |
@@ -32,16 +32,16 @@ A client should be able to discover a permitted operation, inspect its contract 
 
 Docker runs the release in the foreground under a non-root account. NixOS hosts, LXC system containers and generic QEMU VMs share a service module. Only the SD image imports the Pi boot configuration. Each deployment operates on its own granted resources. Provisioning or managing other workloads is a later capability.
 
-Start with disposable media on the reference board. Record the board, boot path, image inputs and a known-good host generation. Provision credentials outside the image, establish a local recovery login or serial route, and verify it before enabling remote mutations. Update the host release as a NixOS generation. Keep agent profiles and durable state distinct from that host generation. Rehearse operator repair and boot of a known-good configuration, and check policy, audit history, workspace and agent generation after recovery.
+Start the QEMU runner from a fresh disk. Record the system, memory, boot path, locked inputs and a known-good host generation. Keep that disk for reboot tests. Provision credentials outside the image and verify independent operator access before enabling remote mutations. The service test uses the NixOS test driver as its trusted operator channel. The generic observer stays unprivileged. Update the host release as a NixOS generation. Keep agent profiles and durable state distinct from that host generation. Rehearse operator repair and boot of a known-good configuration, and check policy, audit history, workspace and agent generation after recovery.
 
 ## Open questions
 
 | Decision point | Alternatives and selection evidence |
 | --- | --- |
-| Reference hardware | Pi model, RAM, storage medium and serial versus local console affect image and recovery testing. Record one supported configuration after a cold boot and independent login |
-| Qualifying gateway | Use Opsmaru in enrolled mode for the external agent on the physical Pi. The test gateway exists only in the contract suite. The local agent gateway remains restricted to instances on this host. |
-| Dex integration and index | Evaluate the available Dex API and packaging against the two-tool contract served by a gateway. In-memory search simplifies startup for a small catalog. SQLite FTS5 can improve ranking and indexing at the cost of a rebuildable on-disk index. Compare latency, memory and permission filtering on the Pi |
+| Deferred hardware | Record board, RAM, medium, firmware and image digest, then repeat cold boot, independent recovery and end-to-end checks before claiming Raspberry Pi support. VM results qualify only the VM. |
+| Qualifying gateway | Use Opsmaru in enrolled mode for the external agent on the reference VM. The test gateway exists only in the contract suite. The local agent gateway remains restricted to instances on this host. |
+| Dex integration and index | Evaluate the available Dex API and packaging against the two-tool contract served by a gateway. In-memory search simplifies startup for a small catalog. SQLite FTS5 can improve ranking and indexing at the cost of a rebuildable on-disk index. Compare latency, memory and permission filtering on the VM |
 | Gateway trust and approval transport | Operator-provisioned gateway keys keep bring-up small. A delegated authority enables revocation and multiple gateways. Use `gateway-assertions` for signing and rotation. Select the protected transport and an independent approval path for authorized actors. Agent authentication belongs to the gateway |
-| Durable state backend | ExOS uses the Phoenix default stack, so durable state is an Ecto repository on SQLite. Qualify restart, full-disk and corruption behaviour on the Pi |
+| Durable state backend | ExOS uses the Phoenix default stack, so durable state is an Ecto repository on SQLite. Qualify restart, full-disk and corruption behaviour on the VM |
 | Nix API and generation implementation | A pinned Nix executable with argv and machine-readable output isolates failures. A library helper can expose richer typed results with tighter version coupling. Prove generation selection, interruption handling and rollback before binding to either interface |
-| Packaging and resource budgets | Choose concrete OS, OTP, Phoenix, Dex and Nix revisions plus byte, time and concurrency ceilings during their slices. Publish the tested combination and measured Pi resource use. Budgets must be enforceable and visible to the caller |
+| Packaging and resource budgets | Choose concrete OS, OTP, Phoenix, Dex and Nix revisions plus byte, time and concurrency ceilings during their slices. Publish the tested combination and measured VM resource use. Budgets must be enforceable and visible to the caller |
