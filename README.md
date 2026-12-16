@@ -1,6 +1,6 @@
 # ExOS
 
-ExOS is a proposed open-source governed execution host for Mac apps and Linux workloads. Agents never connect to its core directly. A gateway such as Macus or Opsmaru authenticates them, serves them MCP with two tools, `search` and `execute`, and forwards their calls to ExOS, which enforces policy, runs the operations in the selected environment and records them. Agents running inside the host's own instances use a local agent gateway that is unreachable from outside the host. The [first milestone](docs/vm-qualification.md) qualifies an external agent on a pinned NixOS VM. The next qualifies a native Mac app and a Linux VM side by side on one Apple silicon Mac.
+ExOS is a proposed open-source governed execution host for Mac apps and Linux workloads. Agents never connect to its core directly. A gateway such as Macus or Opsmaru authenticates them, serves them MCP with two tools, `search` and `execute`, and forwards their calls to ExOS, which enforces policy, runs the operations in the selected environment and records them. A planned local agent gateway will serve only instances on the host. The [first milestone](docs/vm-qualification.md) qualifies an external agent on a pinned NixOS VM. The next qualifies a native Mac app and a Linux VM side by side on one Apple silicon Mac.
 
 The first implementation is a hardware-independent Elixir/OTP release. Run it locally with `mix test` or `mix run --no-halt`. For Linux, use the Docker image or the shared NixOS service module in an LXC system container or QEMU VM. The private Phoenix endpoint verifies signed gateway requests, exposes the authorized catalog and dispatches registered reads through the same policy and audit checks as local calls.
 
@@ -17,7 +17,7 @@ See the [Linux bootstrap guide](docs/linux-bootstrap.md) for build, launch and r
 - [Workspace files](docs/workspace.md) covers Linux root provisioning, bounded downloads, verified uploads, content search and approved file changes.
 - [Restricted processes](docs/processes.md) covers pinned Linux executables, workspace-scoped approvals, bounded streams and process limits.
 - [Roadmap](docs/roadmap.md) gives the order of delivery and the evidence for each milestone.
-- [NixOS VM MVP proposal](openspec/changes/establish-nixos-vm-mvp/proposal.md) links the proposed contracts to the implementation checklist.
+- [Archived NixOS VM MVP](openspec/changes/archive/2026-12-16-establish-nixos-vm-mvp/proposal.md) links the original proposal and completed checklist. The [main specifications](openspec/specs) hold the current contracts.
 - [macOS and Linux environments proposal](openspec/changes/support-macos-and-linux-environments/proposal.md) defines target selection, native Mac application launch and Linux workload execution.
 
 ## Database migrations
@@ -40,7 +40,7 @@ From the checkout, use OpenSpec CLI 1.14.0 and the repository's `spec-driven` co
 
 ```sh
 openspec list
-openspec status --change establish-nixos-vm-mvp
+openspec status --change support-macos-and-linux-environments
 openspec validate --all --strict
 ```
 

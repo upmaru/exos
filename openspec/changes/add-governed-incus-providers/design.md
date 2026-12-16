@@ -28,11 +28,11 @@ Use the existing SQLite repository and serialized journal writer for provider wo
 | Responsibility | Owning work and evidence |
 | --- | --- |
 | Persist admission and reject replays | [Gateway assertions](../define-gateway-assertions/tasks.md) 3.1 and 4.2 own the hash chain, replay claim and clock checks. Exercise replay across restart. |
-| Authorize and record before effects | [Host MVP](../establish-nixos-vm-mvp/tasks.md) 3.1–3.4 and 4.1–4.4 own scoped dispatch, atomic approval consumption, audit by correlation and restart reconciliation. Confirm an interrupted intent stays indeterminate without re-execution. |
+| Authorize and record before effects | [Host MVP](../archive/2026-12-16-establish-nixos-vm-mvp/tasks.md) 3.1–3.4 and 4.1–4.4 own scoped dispatch, atomic approval consumption, audit by correlation and restart reconciliation. Confirm an interrupted intent stays indeterminate without re-execution. |
 | Commit lifecycle history | [State machines](../adopt-eventful-state-machines/tasks.md) 1.1–1.2 own actors and atomic transitions. Apply 2.1 to each new lifecycle. |
 | Qualify durable provider history | [Execution journal](../add-execution-journal/tasks.md) sections 1–5 own durable storage, projection rebuild, sealed output, checkpoints, observation, authorized reads, retention and outage recovery. Build the projections alongside provider receipts. |
 
-The existing [approval](../../../test/exos/approvals_test.exs) and [execution](../../../test/exos/web/execution_controller_test.exs) tests cover local interruption and receipt recovery. Before enabling governed create, qualify the provider-specific paths in section 2 of [the checklist](tasks.md) with the journal. Count native submissions across a lost reply and restart. A restored snapshot behind a retained checkpoint must fail closed and cannot revive a spent approval. Exercise the [reference host recovery procedure](../establish-nixos-vm-mvp/tasks.md) (1.3) separately. Preserve hardware measurements and recovery evidence for each deployment.
+The existing [approval](../../../test/exos/approvals_test.exs) and [execution](../../../test/exos/web/execution_controller_test.exs) tests cover local interruption and receipt recovery. Before enabling governed create, qualify the provider-specific paths in section 2 of [the checklist](tasks.md) with the journal. Count native submissions across a lost reply and restart. A restored snapshot behind a retained checkpoint must fail closed and cannot revive a spent approval. Exercise the [reference host recovery procedure](../archive/2026-12-16-establish-nixos-vm-mvp/tasks.md) (1.3) separately. Preserve hardware measurements and recovery evidence for each deployment.
 
 ## Decisions
 
