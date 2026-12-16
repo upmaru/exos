@@ -34,4 +34,7 @@ See [single-step replay evidence and remaining integration work](implementation.
 
 ## 7. End-to-end qualification
 
-- [ ] 7.1 With explicit opt-in, on an isolated Macus appliance, run an agent workflow and an operator CLI change, then open both in the app with full output. Copy the appliance disk and confirm the copy discloses no content. Capture sequences, checkpoints and chain verification results.
+Use explicit opt-in and isolated Macus appliance state. Capture sequences, checkpoints and chain verification results. Verify that a copied disk discloses no content.
+
+- [ ] 7.1 Stage 1. In the authorized app inspect the approved create with start, its sealed input and full result. After recovery and follower resynchronization, have the owner stop and delete the test container through the existing native CLI. Inspect the separate `ungoverned_change` events with the reported requester. Verify zero governed cleanup executions and no invented native request or response.
+- [ ] 7.2 Stage 3. With the native gateway enabled, exercise an owner CLI change and verify the actual routed request and outcome alongside the observed lifecycle event and a governed execution. Open the authorized sealed content in the app and verify the routed content limits and digests.

@@ -14,7 +14,7 @@ After the ExOS MVP ships, Macus and Opsmaru need a common way to govern agent-dr
 - In `baseline` mode, let a designated owner replace the owner grants through the gateway with `PUT /policy/owner-grants`. ExOS refuses grants outside the baseline and reports the active policy at `GET /policy`. Owner grants can name approvers and operator readers.
 - Serve a target-wide activity feed, `GET /activity` and its `activity` channel with a `GET /executions` snapshot, so a gateway UI can follow every visible execution on a host without polling each one.
 - At HTTP 202, claim a durable execution by dispatch ID and request digest. At admission, commit the step receipt, plan digest, intent and single-use approval together. Expose the execution ID and stage to the agent. Recover a lost MCP reply with the same caller key and query status through the gateway cassette.
-- Qualify `incus_instance_create` first, selected by an optional `target_id` input field. While governed mode is active for a target, close every other mutating Incus path to governed credentials.
+- Qualify `incus_instance_create` first, selected by an optional `target_id` input field. While governed mode is active for a target, close every other mutating Incus path to governed credentials. The approved plan can start the container during create. Agent exec belongs to governed instance access. Agent stop and delete require separate governed contracts.
 
 ## Capabilities
 

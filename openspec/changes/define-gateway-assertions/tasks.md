@@ -35,4 +35,8 @@ See [implementation evidence](implementation.md#cross-repository-checks) for the
 
 ## 6. VZ appliance acceptance (requires 2.2, 4.2 and the Macus signer)
 
-- [ ] 6.1 With explicit opt-in and isolated state, boot the VZ appliance with a Macus-written seed, send one signed request per host through the router and check the journal. Verification: a hardware acceptance record with the admission sequences and a refused replay.
+With explicit opt-in, use isolated VZ appliance state and a Macus-written seed. For each host below send a signed request through the router, correlate its admission sequence with the journal and replay the same assertion. Verify `401 assertion_replayed` and no second admission. Keep separate hardware records.
+
+- [ ] 6.1 Stage 1. Qualify the apex host with an authorized catalog request. Record subsequent hosts separately under 6.2 and 6.3.
+- [ ] 6.2 Stage 2. Qualify `docker.<domain>` with `docker.engine` and the enabled Docker gateway.
+- [ ] 6.3 Stage 3. Qualify `incus.<domain>` with `incus.native` and the enabled native gateway. Verify that all three host records are present.

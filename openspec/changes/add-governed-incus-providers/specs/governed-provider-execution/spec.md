@@ -451,7 +451,13 @@ Every governed response about recorded work SHALL identify the execution, stage,
 
 ### Requirement: Closed alternative write paths
 
-While governed mode is active for a target, credentials a gateway issues to agents SHALL reach no mutating Incus operation for that target except through ExOS admission. Mutating operations without a governed provider SHALL be unavailable to those credentials. No path SHALL reach Incus around ExOS. When ExOS is unavailable, management SHALL be refused with `exos_unavailable` while workloads keep running, and recovery SHALL use appliance operations through the host runtime: restart, root upgrade, rollback, backups and NixOS generation rollback.
+Gateway-issued agent credentials SHALL require ExOS admission for every Incus mutation on a governed target. Mutations without a governed provider SHALL be unavailable to agents. Owner routes MUST NOT serve as fallback. On outage, switched surfaces SHALL refuse management with `exos_unavailable`, workloads SHALL keep running and recovery SHALL use the host runtime. After Macus stage 3 no path SHALL reach Incus around ExOS.
+
+#### Scenario: Approved create starts a container
+
+- **WHEN** the owner approves a create plan with `start: true` and the gateway loses the outcome after native submission
+- **THEN** the gateway can recover the original execution and observe the running container after a successful create with exactly one native submission
+- **AND** requests to exec, stop or delete with the same agent credentials are refused before native submission while only create is enabled
 
 #### Scenario: Ungoverned update after a governed create
 
@@ -460,7 +466,7 @@ While governed mode is active for a target, credentials a gateway issues to agen
 
 #### Scenario: Native operator client and governed agent on the same appliance
 
-- **WHEN** the owner inspects an instance using the Incus CLI through `incus.macus.internal`
+- **WHEN** stage 3 routes native Incus and the owner inspects an instance using the Incus CLI through `incus.macus.internal`
 - **THEN** `exos-incus-gateway` serves the request after ExOS admits and journals it, without creating a governed execution
 - **AND** an agent assertion for that host is refused for lacking `incus.native` before reaching Incus
 
@@ -471,6 +477,6 @@ While governed mode is active for a target, credentials a gateway issues to agen
 
 #### Scenario: Guest service failure
 
-- **WHEN** the ExOS service fails to start after a bad release
+- **WHEN** a bad release prevents ExOS from starting on a fully switched Macus appliance
 - **THEN** native, Docker and governed requests are refused with `exos_unavailable` and no path reaches Incus around ExOS
-- **AND** workloads keep running, and the operator recovers by rolling the appliance back through the host runtime
+- **AND** workloads keep running and the operator can recover through the host runtime using restart, root upgrade, rollback, backups or NixOS generation rollback

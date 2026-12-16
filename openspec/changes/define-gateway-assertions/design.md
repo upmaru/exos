@@ -237,7 +237,7 @@ There are two exceptions:
 
 ## Migration
 
-The VZ appliance gets admission before Macus switches any surface. Macus's first stage (agent operations and live data) is the first signer. Until then nothing calls `/admission`, and the router module does not exist yet.
+The VZ appliance gets admission before Macus switches any surface. Qualify a signed request and a refused replay for each host as its route is enabled. Start with the apex in stage 1, add Docker in stage 2 and native Incus in stage 3. Keep the admission sequences for all three. A signature fixture or a request to the apex cannot qualify another host.
 
 ## Open Questions
 

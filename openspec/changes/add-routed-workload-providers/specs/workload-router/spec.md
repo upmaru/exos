@@ -121,11 +121,22 @@ The router SHALL pass WebSocket and hijacked upgrades through unchanged, includi
 
 ### Requirement: No bypass and outage
 
-No route SHALL reach a provider or Incus without admission. When ExOS core cannot be reached, the router SHALL answer every host with `503` and a typed `exos_unavailable` body. Workloads SHALL keep running while ExOS core is down. Recovery SHALL use appliance operations and SHALL NOT open a path that bypasses ExOS.
+Every router path SHALL require admission before reaching a provider or Incus. If core is unreachable, the router SHALL return `503` with `exos_unavailable` on every host. Workloads SHALL keep running. Recovery SHALL use appliance operations without fallback. Macus SHALL test the apex in stage 1, add Docker in stage 2 and add native Incus in stage 3. At final cutover every workload path SHALL require admission.
+
+#### Scenario: Core stops during stage 1
+
+- **WHEN** core stops after an approved create has started a container
+- **THEN** the apex refuses workload requests, the container keeps running and Macus can recover through its host runtime
+- **AND** after restart new admissions succeed, the journal records the gap and subscriptions resume without replaying the create
+
+#### Scenario: Core stops during stage 2
+
+- **WHEN** core stops after Docker has switched to the router
+- **THEN** Docker and apex requests fail with `503 exos_unavailable` at the router and neither reaches a provider
 
 #### Scenario: Core crashed
 
-- **WHEN** ExOS core is stopped and an owner runs `incus list`
+- **WHEN** stage 3 routes native Incus, ExOS core is stopped and an owner runs `incus list`
 - **THEN** the client receives `exos_unavailable`
 - **AND** running instances and containers keep running.
 

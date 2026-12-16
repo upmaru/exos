@@ -98,6 +98,12 @@ ExOS SHALL follow the Incus lifecycle and operation events for the governed proj
 - **WHEN** the owner deletes an instance with the `incus` CLI through the gateway's native route
 - **THEN** the journal holds an `ungoverned_change` naming the deletion, the instance and the requester
 
+#### Scenario: Owner cleans up a stage 1 test container
+
+- **WHEN** the follower has reconnected and the owner stops and deletes the test container through the existing Macus native gateway
+- **THEN** the journal records each observed lifecycle change with the requester Incus reports, separately from the agent's governed create
+- **AND** the follower SHALL NOT infer a routed request, a native response body or a governed execution from either event
+
 #### Scenario: Governed create
 
 - **WHEN** Incus reports the lifecycle event for an instance that a governed step created
