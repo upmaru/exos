@@ -7,6 +7,7 @@ defmodule ExOS.Capability do
   alias ExOS.Capability.Schema
 
   @type context :: %{
+          optional(:scopes) => [String.t()],
           optional(:current?) => (-> boolean()),
           optional(:package) => %{
             executable: Path.t(),

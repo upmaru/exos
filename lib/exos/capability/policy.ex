@@ -82,7 +82,8 @@ defmodule ExOS.Capability.Policy do
 
   defp valid_binding?(_, _), do: false
 
-  defp identifier?(value) do
+  @doc false
+  def identifier?(value) do
     is_binary(value) and byte_size(value) <= 128 and
       Regex.match?(~r/\A[A-Za-z0-9_][A-Za-z0-9._:-]*\z/, value)
   end

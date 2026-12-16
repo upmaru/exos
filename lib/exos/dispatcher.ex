@@ -279,7 +279,7 @@ defmodule ExOS.Dispatcher do
             module.execute(Map.put(context, :current?, current?), input)
 
           nil ->
-            module.execute(context, input)
+            module.execute(handler_context(descriptor, context, caller), input)
 
           {_owner, chunks} ->
             module.execute_stream(context, input, chunks, current?)
@@ -291,6 +291,13 @@ defmodule ExOS.Dispatcher do
       _ -> :revoked
     end
   end
+
+  # Discovery reads intersect supported operations with the authenticated scopes.
+  # Keep scopes out of the intent, journal and approval context.
+  defp handler_context(%{effects: :read_only}, context, caller),
+    do: Map.put(context, :scopes, caller.scopes)
+
+  defp handler_context(_, context, _), do: context
 
   defp connected?(nil), do: true
   defp connected?({owner, _}), do: Process.alive?(owner)
