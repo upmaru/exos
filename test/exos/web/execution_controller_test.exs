@@ -179,6 +179,74 @@ defmodule ExOS.Web.ExecutionControllerTest do
       :ok
     end
 
+    test "signed discovery exposes only granted environment IDs and rechecks grants", %{key: key} do
+      previous = Application.fetch_env(:exos, ExOS.Environment)
+      :ok = Registry.register(ExOS.Environment.List)
+      :ok = Registry.register(ExOS.Environment.Describe)
+
+      on_exit(fn ->
+        Registry.withdraw("environment.list")
+        Registry.withdraw("environment.describe")
+
+        case previous do
+          {:ok, value} -> Application.put_env(:exos, ExOS.Environment, value)
+          :error -> Application.delete_env(:exos, ExOS.Environment)
+        end
+      end)
+
+      entry = %{os: "linux", architecture: "arm64", kind: "guest", ready: true, operations: %{}}
+
+      Application.put_env(:exos, ExOS.Environment, %{
+        host_id() => %{"linux-dev" => entry, "hidden" => entry}
+      })
+
+      input = %{"environment" => "linux-dev"}
+      list = %{"operation_id" => "environment.list", "input" => %{}}
+      describe = %{"operation_id" => "environment.describe", "input" => input}
+      list_grant = {"macus", "owner", host_id(), "environment.list", "1"}
+      describe_grant = {"macus", "owner", host_id(), "environment.describe", "1"}
+
+      Application.put_env(:exos, Dispatcher, %{
+        list_grant => ["environment.read"],
+        describe_grant => [%{permissions: ["environment.read"], resources: input}]
+      })
+
+      GatewayReadFixture.grant([
+        {"environment.list", "1", %{}},
+        {"environment.describe", "1", input}
+      ])
+
+      scopes = %{"scopes" => ["environment.read" | @scopes]}
+
+      for op <- ["environment.list", "environment.describe"] do
+        query = Jason.encode!(%{"query" => op})
+        conn = delivery(key, "POST", "/catalog/search", query, scopes)
+        response = post(conn, "/catalog/search", query)
+
+        assert %{"results" => [%{"operation_id" => ^op, "contract_version" => "1"}]} =
+                 json_response(response, 200)
+
+        refute response.resp_body =~ "linux-dev"
+        refute response.resp_body =~ "hidden"
+      end
+
+      assert %{"result" => %{"environments" => ["linux-dev"]}} =
+               json_response(read(key, list, scopes, "list"), 202)
+
+      assert %{"result" => %{"environment" => "linux-dev", "kind" => "guest", "ready" => true}} =
+               json_response(read(key, describe, scopes, "detail"), 202)
+
+      Application.put_env(:exos, Dispatcher, %{list_grant => ["environment.read"]})
+
+      assert %{"result" => %{"environments" => []}} =
+               json_response(read(key, list, scopes, "after"), 202)
+
+      assert %{"error" => %{"code" => "unavailable"}} =
+               json_response(read(key, describe, scopes, "revoked"), 404)
+
+      for event <- Repo.all(Entry), do: refute(event.metadata =~ "linux-dev")
+    end
+
     test "a host sample requires the inspection scope and stays out of receipt history", %{
       key: key
     } do

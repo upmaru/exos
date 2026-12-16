@@ -2,6 +2,8 @@
 
 The private [gateway endpoint](gateway-access.md) exposes two discovery routes. Use a fresh admission and one-use delivery for each call. ExOS takes the gateway, principal, target and scopes from the verified assertion. Successful responses carry `Cache-Control: no-store`. Gateways serve MCP to agents.
 
+For host and guest selection, see [Discover execution environments](environments.md).
+
 ## Negotiate versions
 
 Send `GET /catalog` on the apex host with an empty signed body. Omit `api_version` for bootstrap. The response lists visible operations in ID order and separates execution API versions from operation contract versions. For example, the [test gateway](../test/exos/web/catalog_controller_test.exs) can see a package installation fixture.

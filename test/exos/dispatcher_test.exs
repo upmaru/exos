@@ -166,7 +166,7 @@ defmodule ExOS.DispatcherTest do
              dispatch(@input)
 
     assert {:ok, ^id} = UUIDv7.cast(id)
-    context = %{gateway: "local", principal: "alice", target: "pi", correlation_id: id}
+    context = Map.put(@caller, :correlation_id, id)
     assert_received {:called, ^context, "example"}
     refute_received {:called, _, _}
     assert {:ok, %{correlation_id: second}} = dispatch(%{"name" => String.duplicate("👋", 8)})
