@@ -1,6 +1,6 @@
 # VM agent workflow
 
-The [VM acceptance test](../openspec/changes/establish-nixos-vm-mvp/tasks.md) runs OpenCode 1.19.3 on the NixOS test driver, outside the x86-64 QEMU guest. The standalone gateway serves exactly two MCP tools over a private stdio pipe. ExOS core has no MCP listener. Opsmaru enrollment is a separate integration.
+The [VM acceptance test](../openspec/changes/archive/2026-12-16-establish-nixos-vm-mvp/tasks.md) runs OpenCode 1.19.3 on the NixOS test driver, outside the x86-64 QEMU guest. The standalone gateway serves exactly two MCP tools over a private stdio pipe. ExOS core has no MCP listener. Opsmaru enrollment is a separate integration.
 
 ```mermaid
 sequenceDiagram

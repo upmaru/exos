@@ -33,4 +33,4 @@ None. This is the initial proposal.
 
 ## Impact
 
-The future implementation will span a host image, release and system service, its public capability contracts, persistent host data, a narrow Nix integration and a Git adapter. The [design](design.md) records boundaries and unresolved choices. The [tasks](tasks.md) split delivery into verifiable increments. Other platforms, general service management, network and storage mutation, remote consoles and workload isolation have separate [roadmap milestones](../../../docs/roadmap.md).
+The future implementation will span a host image, release and system service, its public capability contracts, persistent host data, a narrow Nix integration and a Git adapter. The [design](design.md) records boundaries and unresolved choices. The [tasks](tasks.md) split delivery into verifiable increments. Other platforms, general service management, network and storage mutation, remote consoles and workload isolation have separate [roadmap milestones](../../../../docs/roadmap.md).

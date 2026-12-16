@@ -1,6 +1,6 @@
 # Implementation tasks
 
-Groups identify prerequisites. Tasks within a group are ordered. Use portable fixtures for contract tests and a pinned NixOS VM as the sole host for MVP acceptance. See the [boot and recovery evidence](../../../docs/linux-bootstrap.md#bootstrap-evidence).
+Groups identify prerequisites. Tasks within a group are ordered. Use portable fixtures for contract tests and a pinned NixOS VM as the sole host for MVP acceptance. See the [boot and recovery evidence](../../../../docs/linux-bootstrap.md#bootstrap-evidence).
 
 ## 1. Boot and recover the reference host
 
@@ -60,7 +60,7 @@ Groups identify prerequisites. Tasks within a group are ordered. Use portable fi
 
 ## 10. NixOS VM end-to-end acceptance (requires 1–9)
 
-- [x] 10.1 On the reference VM, connect an external MCP-compatible coding agent with only the two MCP tools served by the operator-provisioned standalone gateway. Capture its redacted transcript from package discovery and planning through Git installation, adapter discovery, clone and workspace verification against a known revision. Include Linux and BEAM inspection and a permitted process call. [Redacted transcript](../../../docs/vm-agent-workflow.md#redacted-transcript)
-- [x] 10.2 Reboot the reference VM and use the gateway to verify release availability, profile generation, adapter, clone contents and continued denial of an unauthorized operation. Retrieve the pre-reboot audit correlation through operator access. [Reboot evidence](../../../docs/vm-agent-workflow.md#reboot-persistence)
-- [x] 10.3 Exercise transient release failure and persistent startup failure on the reference VM. Demonstrate automatic restart for the first, independent repair for the second, and successful authenticated inspection after each. [Recovery evidence](../../../docs/linux-bootstrap.md#recovery-evidence)
-- [x] 10.4 Publish a redacted qualification record with VM configuration, pinned system and package inputs, release and client versions, measured memory and storage use, generation IDs, clone revision, audit correlations and recovery observations. Check the record against the host, gateway interface and domain scenarios before declaring MVP support. [Qualification record](../../../docs/vm-qualification.md)
+- [x] 10.1 On the reference VM, connect an external MCP-compatible coding agent with only the two MCP tools served by the operator-provisioned standalone gateway. Capture its redacted transcript from package discovery and planning through Git installation, adapter discovery, clone and workspace verification against a known revision. Include Linux and BEAM inspection and a permitted process call. [Redacted transcript](../../../../docs/vm-agent-workflow.md#redacted-transcript)
+- [x] 10.2 Reboot the reference VM and use the gateway to verify release availability, profile generation, adapter, clone contents and continued denial of an unauthorized operation. Retrieve the pre-reboot audit correlation through operator access. [Reboot evidence](../../../../docs/vm-agent-workflow.md#reboot-persistence)
+- [x] 10.3 Exercise transient release failure and persistent startup failure on the reference VM. Demonstrate automatic restart for the first, independent repair for the second, and successful authenticated inspection after each. [Recovery evidence](../../../../docs/linux-bootstrap.md#recovery-evidence)
+- [x] 10.4 Publish a redacted qualification record with VM configuration, pinned system and package inputs, release and client versions, measured memory and storage use, generation IDs, clone revision, audit correlations and recovery observations. Check the record against the host, gateway interface and domain scenarios before declaring MVP support. [Qualification record](../../../../docs/vm-qualification.md)

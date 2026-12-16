@@ -42,4 +42,4 @@ Prefer OTP and Linux interfaces first. Native code that must hold a directory de
 
 For observation, prefer Linux `/proc` and `/sys` interfaces, native libraries and Erlang runtime APIs. Report measurement units, timing and unavailable sources explicitly so clients can compare samples across hosts.
 
-The [MVP design](../openspec/changes/establish-nixos-vm-mvp/design.md) records the open implementation decisions and the conditions for resolving them.
+The [MVP design](../openspec/changes/archive/2026-12-16-establish-nixos-vm-mvp/design.md) records the decisions behind the qualified VM and the scope of its evidence.
