@@ -17,7 +17,7 @@ Incus publishes an event stream with `lifecycle`, `operation` and `logging` even
 
 **Non-Goals**
 
-- Recording the full request and response of ungoverned native API calls. ExOS sees only what Incus reports about them.
+- Reconstructing native requests or responses from Incus events. The router records those exchanges separately once the corresponding route is enabled.
 - Recording workload traffic, instance console sessions or anything inside instances that ExOS did not start.
 - Recording gateway-side events, such as MCP sessions and agent sign-in, which belong to the gateway's own records.
 
@@ -112,7 +112,7 @@ After restart, reconcile outstanding attempts and drain their records in ordinal
 
 - **The journal holds secrets.** Command output and environment values often contain tokens. Sealing to an outside key, content-read grants and retention limit the exposure, but an owner who can read the journal can read those secrets.
 - **Storage on small hosts.** Full output for every command fills an SD card. Content budgets prune content first and keep metadata.
-- **Ungoverned changes are recorded as Incus describes them.** ExOS sees no request body and no response for native calls, and a follower gap can only be reconstructed from state.
+- **Observation and admission have different evidence.** Before native cutover the follower sees the Incus lifecycle event and reported requester only. It cannot reconstruct the native request or response. From stage 3 the router also journals the admitted native exchange under `add-routed-workload-providers`. Neither creates a governed execution. A follower gap can only be reconstructed from state.
 - **`exqlite` is a NIF.** A crash in it takes down the BEAM. It is the Phoenix default and widely used. Pin its version and measure it on target hardware.
 - **Losing the reader private key loses content.** Metadata and the chain stay intact. Macus should back the key up through the Keychain's own mechanisms.
 

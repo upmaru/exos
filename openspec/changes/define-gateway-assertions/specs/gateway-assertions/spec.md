@@ -190,6 +190,11 @@ ExOS SHALL require scope `incus.native` for host `incus.<domain>` and `docker.en
 - **WHEN** an assertion for `GET /1.0/instances` on `macus.internal` arrives
 - **THEN** ExOS refuses it with `404 unknown_route`, because Phoenix serves no Incus routes
 
+#### Scenario: Macus qualifies each host at cutover
+
+- **WHEN** Macus qualifies the apex in stage 1, Docker in stage 2 or native Incus in stage 3 with a fresh, correctly scoped assertion for that host
+- **THEN** the admission sequence identifies that host and replaying the same assertion within its validity window returns `401 assertion_replayed` without a second admission
+
 #### Scenario: Unknown host label
 
 - **WHEN** an assertion for `preview.macus.internal` arrives at admission

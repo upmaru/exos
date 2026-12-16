@@ -5,7 +5,7 @@ Start after `establish-nixos-vm-mvp` (as rewritten by upmaru/exos#10) qualifies 
 ## 1. Qualification
 
 - [ ] 1.1 In a NixOS VM test, qualify Caddy as the router: Incus exec, console and operation WebSockets; Docker attach and exec hijacks; chunked request bodies with trailers reaching the upstream; immediate flushing of streamed responses; and `forward_auth` copying response headers. Record any gap and its workaround before task 2.3.
-- [ ] 1.2 Measure the added latency of `forward_auth` admission for short Docker and Incus calls on Macus appliance hardware. Verification: a recorded median and p99 against direct provider access.
+- [ ] 1.2 Measure the added latency of `forward_auth` admission for short Docker and Incus calls on Macus appliance hardware. Verification: a recorded median and p99 against direct provider access. Use isolated test listeners for this benchmark. It does not establish either client cutover.
 - [ ] 1.3 Qualify the provider listener before task 2.1: one Cowboy listener on a temporary Unix socket serving `/provider/...` Plug routes and the libraries' Cowboy dispatch. Verification: a fixture test that relays an Incus SFTP upgrade and a Docker attach hijack as raw bytes in both directions, including bytes coalesced with the handshake and a half-close, while a `/provider/health` request on the same listener succeeds.
 
 ## 2. Foundation
@@ -20,19 +20,19 @@ Start after `establish-nixos-vm-mvp` (as rewritten by upmaru/exos#10) qualifies 
 
 - [ ] 3.1 Move `exos-incus` from gRPC to the HTTP provider protocol, matching the updated `add-governed-incus-providers`. Verification: its receipt-fence tests pass over HTTP, including a restart after submission.
 - [ ] 3.2 Add the `workloads:{target}` and `workload:{target}:{project}/{name}` Channels with `workloads.read` joins, fed by the Incus event follower. Verification: snapshot, change, refused join and revocation tests.
-- [ ] 3.3 With the Macus change, run agent search, execute and the live Channels through the router on isolated Macus appliance state. Verification: hardware acceptance record.
+- [ ] 3.3 With Macus task 2.6 on isolated Apple Silicon, run search, approved create with start and live Channels through the router. Lose the reply and recover the same execution without resubmission. Record the running container, one native create, workload DNS and outage checks 7.2–7.3.
 
 ## 4. Stage 2: Docker
 
 - [ ] 4.1 Create `providers/exos-containers-gateway` with `:opsmaru_containers`, the restricted Docker-project credential, the path table and port activity events. Verification: engine fixture tests, refused bind sources and unsupported endpoints.
 - [ ] 4.2 Stage uploads and commit them only after the trailer digest matches. Verification: tests for a match, a mismatch, a truncated body and a missing trailer.
-- [ ] 4.3 Run `docker build`, `docker compose up`, `docker run -it`, `docker attach` and an image pull and load through Macus on isolated appliance state. Verification: hardware acceptance record, including journal entries with digests for the binary transfers.
+- [ ] 4.3 Run `docker build`, `docker compose up`, `docker run -it`, `docker attach` and an image pull and load through Macus on isolated appliance state. Verification: hardware acceptance record, including journal entries with digests for the binary transfers. Pair with Macus 3.6 and outage check 7.4.
 
 ## 5. Stage 3: native Incus
 
 - [ ] 5.1 Add the `exos_incus_gateway` release to `providers/exos-incus`: the native gateway on `incus.sock`, the ExOS trust store, enrollment, and closing upgraded connections on revocation. Verification: native fixture tests for ETags, operations and untrusted fingerprints.
 - [ ] 5.2 Import the gateway's existing trusted fingerprints before switching. Verification: an enrolled CLI keeps working across the switch without re-enrollment.
-- [ ] 5.3 Run `incus list`, `launch`, `exec`, `console`, `file push` of a large file and `remote add` with a token through Macus on isolated appliance state. Verification: hardware acceptance record.
+- [ ] 5.3 Run `incus list`, `launch`, `exec`, `console`, `file push` of a large file and `remote add` with a token through Macus on isolated appliance state. Verification: hardware acceptance record. Pair with Macus 4.5, governed provider 3.5 and outage check 7.5.
 
 ## 6. Ingress certificate authority
 
@@ -42,8 +42,12 @@ Start after `establish-nixos-vm-mvp` (as rewritten by upmaru/exos#10) qualifies 
 ## 7. Outage and recovery
 
 - [ ] 7.1 Add the read-only, names-only inventory endpoint to the guest helper's host-only port in `nix/modules/vz-guest.nix`, and the host-only bridge from vsock 8446 to `/run/exos-router/router.sock`. Verification: a VM test that the endpoint returns names only, refuses every other request without contacting Incus, and that 8446 refuses nested-instance peers.
-- [ ] 7.2 On isolated appliance state, stop ExOS core while containers and instances run, check `exos_unavailable` from `docker` and `incus`, then start it again. Verification: workloads ran throughout and the journal records the gap.
-- [ ] 7.3 Install a broken ExOS release, roll back to the previous NixOS generation and check that admission resumes. Verification: no workload stopped or changed, and no path bypassed ExOS during the outage.
+Use explicit opt-in and isolated appliance state for 7.2–7.5. At each stage verify workloads ran throughout, the journal records the gap, new requests succeed after recovery and no interrupted write is replayed.
+
+- [ ] 7.2 Stage 1. Stop ExOS core after governed create. Verify `exos_unavailable` for workload execution, host operations still available, unavailable workload topics and `SERVFAIL` for names dependent on the lost feed. Restart core and verify renewed admission, fresh snapshots and DNS recovery.
+- [ ] 7.3 Stage 1. Install a broken ExOS release and roll back to the previous NixOS generation. Verify that no governed request bypassed admission, no workload stopped or changed and admission resumes.
+- [ ] 7.4 Stage 2. Repeat 7.2 with Docker enabled. Verify a Docker 503 with `exos_unavailable` through the gateway port, named endpoint and Mac Unix socket with no direct retry.
+- [ ] 7.5 Stage 3. Repeat 7.4 with native Incus enabled. Verify `incus list` returns an Incus 503 with `exos_unavailable` by name and on the gateway port. Repeat the broken-release rollback in 7.3 across all three surfaces. Verify no path bypasses admission and all recover.
 
 ## 8. Opsmaru
 

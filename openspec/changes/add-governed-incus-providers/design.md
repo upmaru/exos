@@ -148,10 +148,12 @@ flowchart TD
 
 | Macus entry point | Caller and route | Execution and history |
 | --- | --- | --- |
-| `/1.0` on macOS | The owner's Incus client reaches `incus.macus.internal`. Macus terminates TLS and signs an assertion carrying the client-certificate fingerprint. `exos-incus-gateway` serves the native protocol behind the router (`add-routed-workload-providers`). Macus no longer depends on `:opsmaru_incus`. | ExOS admits and journals the native request. Agent policy does not narrow it, and it creates no governed execution. |
+| `/1.0` on macOS after stage 3 | The owner's Incus client reaches `incus.macus.internal`. Macus terminates TLS and signs an assertion carrying the client-certificate fingerprint. `exos-incus-gateway` serves the native protocol behind the router (`add-routed-workload-providers`). Macus no longer depends on `:opsmaru_incus`. | ExOS admits and journals the native request. Agent policy does not narrow it, and it creates no governed execution. |
 | `/mcp` on macOS, governed Incus target | Macus authenticates the agent, searches ExOS's catalog and submits over the private API. | ExOS applies policy and approvals, records the execution in its database, and invokes the guest provider. Macus relays the result and progress. |
 
-For a governed target, ExOS is the sole source for both discovery and execution of Incus reads and writes. Macus omits its direct composite and native Incus MCP executors from that target’s agent catalogue and dispatch table. A missing capability or unavailable guest yields an unavailable operation. The native mount never serves as fallback. Macus still handles outer-VM start, inspection and recovery through its own host operations. Opsmaru applies the same governed workload routing at its control-plane gateway.
+For a governed target, ExOS is the sole source for both discovery and execution of agent Incus reads and writes. Macus omits its direct composite and native Incus MCP executors from that target’s agent catalogue and dispatch table. A missing capability or unavailable guest yields an unavailable operation. The native mount never serves as fallback. Macus still handles outer-VM start, inspection and recovery through its own host operations. Opsmaru applies the same governed workload routing at its control-plane gateway.
+
+In the first Macus stage, the start flag is part of one approved create. No separate command, stop or delete authority follows from it. The owner waits for recovery and a connected journal follower, then cleans up the test container through the existing native gateway port with a separate certificate. The follower records the lifecycle events under the requester Incus reports. The routed CLI read above requires stage 3.
 
 Agents connect to their gateway rather than to each ExOS host. The gateway already owns user and agent authentication, an ExOS inside a Mac guest has no public endpoint, and a fleet agent should not hold one endpoint and credential per host.
 
@@ -333,7 +335,7 @@ Publish a reconciliation window. Retain unfinished and indeterminate executions,
 
 ### 7. Close alternative write paths in governed mode
 
-Governing only `create` would be undone by an ungoverned update or exec. While governed mode is active for a target, gateway credentials issued to agents reach no mutating Incus operation for that target except through ExOS admission. This covers composite and native MCP operations, the native Incus API and Docker. Write operations without a governed provider are unavailable to those credentials. Agent reads require an explicitly registered operation and a policy grant. Operators keep their separate native path for reads and recovery.
+Governing only `create` would be undone by an ungoverned update or exec. While governed mode is active for a target, gateway credentials issued to agents reach no mutating Incus operation for that target except through ExOS admission. This covers composite and native MCP operations, the native Incus API and Docker. Write operations without a governed provider are unavailable to those credentials. Agent reads require an explicitly registered operation and a policy grant. Owners retain their own native client access during migration. From stage 3 it always goes through router admission. Appliance recovery uses the host runtime throughout.
 
 ### 8. Follow-on for governed Caddy previews
 

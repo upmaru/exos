@@ -136,7 +136,7 @@ Before forwarding a request, the router sends its method, host, URI and headers 
 ### 11. When ExOS core is down
 
 - `forward_auth` failing to reach core counts as a refusal. The router answers every host with `503` and a typed `exos_unavailable` body. Docker and Incus clients show it as an error.
-- No route forwards without admission. There is no `incus.sock` relay, no direct port and no fallback.
+- No route forwards without admission. A switched surface never falls back. Stage 3 retires the remaining direct Incus relay.
 - Workloads keep running because Incus is independent of ExOS. Recovery is an appliance operation: a restart, a NixOS generation rollback, or the gateway's own root upgrade and rollback.
 - **Upgrade inventory.** Macus's runtime upgrade compares Incus names before and after replacing the root, today through the 8443 Incus relay that this change retires. The Macus guest helper (`nix/modules/vz-guest.nix`) gains a read-only endpoint on its host-only port that returns project, instance, volume, network and profile names only and accepts no other request. It reads no workload contents and changes nothing, so the check still works when ExOS is the broken part.
 
@@ -155,7 +155,9 @@ Stages match the Macus change `route-workloads-through-exos`:
 2. Docker through `exos-containers-gateway`.
 3. Native `/1.0` through `exos-incus-gateway`, then removal of the gateway's direct Incus path.
 
-Each stage is enabled by its NixOS option, qualified on isolated state, and only then used by the gateway. Rolling back a stage disables its option. The gateway's old path remains until stage 3 is accepted.
+Enable each stage by its NixOS option on isolated state and qualify it before removing the previous implementation for that surface. A failed candidate leaves the previously accepted configuration intact. Rollback is an explicit deployment operation. It cannot redirect a request or give agents access to the owner's unswitched routes.
+
+Repeat the previous outage checks at each stage. Stage 1 exercises the apex, workload feeds and governed create with start. Stage 2 adds the Docker host. Stage 3 adds the native Incus host and qualifies the complete appliance against a broken release. Keep the named native CLI read and its routed journal evidence in stage 3. An observed owner lifecycle event alone cannot prove admission.
 
 ## Open Questions
 
