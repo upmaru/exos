@@ -8,6 +8,17 @@ let
     $CC -O2 -Wall -Werror ${../../test/fixtures/process/echo.c} -o $out/bin/echo
   '';
 
+  # Read the high-water mark before the transient scope disappears. This
+  # includes the release and its children, including short-lived Git helpers.
+  measure = pkgs.writeShellScript "exos-measure-profile" ''
+    set -eu
+    group=$(cut -d: -f3 /proc/self/cgroup)
+    test "$group" = "/system.slice/exos-profile.scope"
+    "$@"
+    read -r peak < "/sys/fs/cgroup$group/memory.peak"
+    printf 'profile peak bytes %s\n' "$peak"
+  '';
+
   probe = pkgs.writeShellScript "service-gateway" ''
     exec ${pkgs.python3}/bin/python3 ${./service_gateway.py} ${pkgs.openssl}/bin/openssl /var/lib/exos-seed/key.pem "$@"
   '';
@@ -62,7 +73,8 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [ pkgs.curl pkgs.iproute2 pkgs.jq pkgs.sqlite ];
   };
 
-  testScript = ''
+  testScript = { nodes, ... }:
+    let vm = nodes.machine.virtualisation; in ''
     import os
     import re
     import subprocess
@@ -86,6 +98,17 @@ pkgs.testers.runNixOSTest {
             "${release}/bin/exos eval ':ok = ExOS.Crypto.check(); "
             "true = :mlkem768 in :crypto.supports(:kems); "
             "true = :mldsa65 in :crypto.supports(:public_keys)'"
+        )
+
+    with subtest("Inspection and approved writes work without standard shells"):
+        machine.succeed(
+            "systemd-run --quiet --wait --pipe -p User=exos -p Group=exos "
+            "-p StateDirectory=exos-structured -p StateDirectoryMode=0700 "
+            "-p 'InaccessiblePaths=/bin /run/current-system/sw/bin' "
+            "${pkgs.coreutils}/bin/env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused "
+            "RELEASE_TMP=/var/lib/exos-structured EXOS_STATE_DIRECTORY=/var/lib/exos-structured "
+            "EXOS_HTTP_SOCKET=/var/lib/exos-structured/http.sock "
+            "${release}/bin/exos eval 'Code.eval_file(\"${./structured.exs}\")'"
         )
 
     with subtest("The packaged planner reads the locked Nix catalog without activation"):
@@ -122,15 +145,27 @@ pkgs.testers.runNixOSTest {
             )
             t.assertEqual(status, expected, output)
 
+    def snapshot(phase: str) -> None:
+        # Byte counts only. du counts allocated blocks without following
+        # profile symlinks into the read-only Nix store.
+        fs = machine.succeed("df -B1 --output=size,used,avail /var/lib/git-test | tail -1")
+        size, used, available = map(int, fs.split())
+        state = int(machine.succeed("du -s -B1 /var/lib/git-test | cut -f1"))
+        memory = int(machine.succeed("awk '/^MemAvailable:/ {print $2}' /proc/meminfo")) * 1024
+        t.assertGreater(min(size, used, available, state, memory), 0)
+        print(f"qualification {phase} bytes fs={size} used={used} available={available} "
+              f"state={state} memory_available={memory}")
+
     def profile_run(phase: str, channel: str = "") -> str:
         return machine.succeed(
+            "systemd-run --scope --quiet --slice=system.slice --unit=exos-profile -p MemoryAccounting=yes "
             "${pkgs.util-linux}/bin/setpriv --reuid=exos --regid=exos --clear-groups "
             "env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/var/lib/git-test "
             "EXOS_STATE_DIRECTORY=/var/lib/git-test EXOS_HTTP_SOCKET=/var/lib/git-test/http.sock "
             "EXOS_TEST_SYSTEM=x86_64-linux EXOS_TEST_LOCK=${../../flake.lock} "
             f"EXOS_TEST_BUNDLE=${packageBundle} EXOS_TEST_PHASE={phase} {channel} "
             "EXOS_TEST_ECHO=${echo}/bin/echo "
-            "${release}/bin/exos eval 'Code.require_file(\"${./preflight.exs}\"); Code.eval_file(\"${./git.exs}\")'"
+            "${measure} ${release}/bin/exos eval 'Code.require_file(\"${./preflight.exs}\"); Code.eval_file(\"${./git.exs}\")'"
         )
 
     exchange = machine.state_dir / "standalone.sock"
@@ -172,6 +207,10 @@ pkgs.testers.runNixOSTest {
             t.assertEqual(client.returncode, 0)
             t.assertIn("agent complete 11 calls" if generation else "agent complete 20 calls", transcript)
             t.assertIn("preflight reboot complete" if generation else "preflight complete", output)
+            peak, = re.findall(r"^profile peak bytes ([0-9]+)$", output, re.M)
+            t.assertGreater(int(peak), 0)
+            phase = "restart" if generation else "install"
+            print(f"qualification {phase} peak_bytes={int(peak)}")
             for line in output.splitlines():
                 if line.startswith("preflight "):
                     print(line)
@@ -181,7 +220,17 @@ pkgs.testers.runNixOSTest {
         machine.succeed("install -d -m 0700 -o exos -g exos /var/lib/git-test")
         key = exchange.with_suffix(".pem")
         subprocess.run(["${pkgs.openssl}/bin/openssl", "genpkey", "-algorithm", "ML-DSA-65", "-out", key], check=True)
+        system = machine.succeed("readlink -f /run/current-system").strip()
+        t.assertRegex(system, r"^/nix/store/[a-z0-9]{32}-nixos-system-[A-Za-z0-9._+-]+$")
+        print(f"qualification system={system} kernel={machine.succeed('uname -r').strip()}")
+        print("qualification qemu=${vm.qemu.package.version} cores=${toString vm.cores} "
+              "ram_mib=${toString vm.memorySize} disk_mib=${toString vm.diskSize} "
+              "direct_boot=${builtins.toJSON vm.directBoot.enable}")
+        print("qualification bundle=${packageBundle} release=${release}")
+        print("qualification otp=${pkgs.beamPackages.erlang.version} openssl=${pkgs.openssl.version}")
+        snapshot("before")
         first = agent_run()
+        snapshot("cloned")
         generation, = re.findall(r"^agent Git 2[.]54[.]0 generation ([0-9a-f]{64})$", first, re.M)
         clone_id, = re.findall(r"^agent execute git[.]clone succeeded ([0-9a-f-]{36})$", first, re.M)
 
@@ -196,7 +245,10 @@ pkgs.testers.runNixOSTest {
         machine.succeed("test -s /var/lib/git-test/exos.db && test -s /var/lib/git-test/seed.json")
         # The existing restart phase also checks grant revocation and rollback
         # after the gateway and operator have verified the original state.
+        t.assertEqual(system, machine.succeed("readlink -f /run/current-system").strip())
+        snapshot("rebooted")
         agent_run(generation, clone_id)
+        snapshot("rolled_back")
         key.unlink()
 
     with subtest("Serves the gateway API on its Unix socket only"):

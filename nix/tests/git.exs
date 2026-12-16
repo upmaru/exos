@@ -123,6 +123,37 @@ verify_checkout = fn key ->
   Preflight.echo(key, caller, owner, phase)
 end
 
+clone = %{caller | scopes: ["git.clone", "workspace.read"]}
+
+bind_clone = fn repo, grants ->
+  bytes = File.read!(Path.join(repo, "fixture.bundle"))
+  source = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+  resources = Map.merge(resource, %{"source" => source, "workspace" => "project"})
+  input = Map.put(resources, "destination", "demo")
+  Application.put_env(:exos, ExOS.Git.Clone, %{{"vm", source} => bytes})
+  :ok = Registry.register(ExOS.Git.Clone)
+
+  Application.put_env(
+    :exos,
+    Dispatcher,
+    Map.merge(grants, %{
+      {"local", "agent", "vm", "git.clone", "1"} => [
+        %{permissions: ["git.clone"], resources: resources}
+      ]
+    })
+  )
+
+  Application.put_env(
+    :exos,
+    Approvals,
+    Map.put(decisions, {"local", "owner", "vm", "git.clone", "1"}, [
+      %{permissions: owner.scopes, resources: resources}
+    ])
+  )
+
+  input
+end
+
 case phase do
   "install" ->
     key = Preflight.start()
@@ -155,11 +186,16 @@ case phase do
     %{"change" => "install", "approval_required" => true, "revision" => ^rev} = plan
     File.write!(checkpoint, plan["base_generation"])
 
+    IO.puts(
+      "preflight ExOS #{Application.spec(:exos, :vsn)} Elixir #{System.version()} OTP #{System.otp_release()}"
+    )
+
     install = Map.put(selection, "plan_sha256", plan["plan_sha256"])
     Preflight.allow([{"package.install", "1", install}])
     Preflight.refused(key, "package.install", install)
     {:ok, %{generation: before}} = Package.snapshot(caller, resource)
     true = before == plan["base_generation"]
+    IO.puts("preflight profile base #{before} bundle pin #{bundle_pin}")
     result = Preflight.approved(key, caller, owner, "package.install", "1", install)
     %{"name" => "git", "change" => "install", "version" => "2.54.0"} = result
     IO.puts("preflight signed package.install activated Git 2.54.0")
@@ -191,32 +227,7 @@ case phase do
     {_, 0} =
       System.cmd(git, ~w(bundle create --version=2 fixture.bundle refs/heads/main), cd: repo)
 
-    bytes = File.read!(Path.join(repo, "fixture.bundle"))
-    source = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
-    resources = Map.merge(resource, %{"source" => source, "workspace" => "project"})
-    input = Map.put(resources, "destination", "demo")
-    clone = %{caller | scopes: ["git.clone", "workspace.read"]}
-    Application.put_env(:exos, ExOS.Git.Clone, %{{"vm", source} => bytes})
-    :ok = Registry.register(ExOS.Git.Clone)
-
-    Application.put_env(
-      :exos,
-      Dispatcher,
-      Map.merge(grants, %{
-        {"local", "agent", "vm", "git.clone", "1"} => [
-          %{permissions: ["git.clone"], resources: resources}
-        ]
-      })
-    )
-
-    Application.put_env(
-      :exos,
-      Approvals,
-      Map.put(decisions, {"local", "owner", "vm", "git.clone", "1"}, [
-        %{permissions: owner.scopes, resources: resources}
-      ])
-    )
-
+    input = bind_clone.(repo, grants)
     Preflight.allow([{"git.clone", "1", input}])
     Preflight.refused(key, "git.clone", input)
     [] = File.ls!(workspace)
@@ -226,8 +237,9 @@ case phase do
 
     true = String.contains?(usage, "destination")
 
-    {:ok, %{results: []}} =
-      Catalog.search(%{clone | principal: "other"}, %{"query" => "git.clone"})
+    other = %{clone | principal: "other"}
+    {:ok, %{results: []}} = Catalog.search(other, %{"query" => "git.clone"})
+    {:error, %{code: :unavailable}} = Dispatcher.dispatch(other, "git.clone", "1", input)
 
     for rejected <- [
           %{input | "source" => "ext::helper"},
@@ -309,6 +321,16 @@ case phase do
     hidden.()
     Application.put_env(:exos, Dispatcher, grants)
     visible.()
+    # Restore the same vetted bundle after checking withdrawal. Keep its
+    # grants and bytes unchanged so only the generation gates the stale call.
+    input = bind_clone.(Path.join(parent, "fixture"), grants)
+    stale = %{input | "destination" => "stale"}
+
+    {:ok, %{results: [%{operation_id: "git.clone"}]}} =
+      Catalog.search(clone, %{"query" => "git.clone"})
+
+    {:ok, %{result: preview}} = Dispatcher.dry_run(clone, "git.clone", "1", stale)
+    {:ok, :approve} = Approvals.decide(owner, preview, :approve)
     original = File.read!(checkpoint)
     request = Map.merge(resource, %{"change" => "rollback", "selection" => original})
     {:ok, %{result: plan}} = Dispatcher.dispatch(caller, "package.preview", "1", request)
@@ -320,4 +342,11 @@ case phase do
       )
 
     hidden.()
+    {:ok, %{results: []}} = Catalog.search(clone, %{"query" => "git.clone"})
+
+    {:error, %{code: :approval_required}} =
+      Dispatcher.dispatch(clone, "git.clone", "1", stale, preview.approval_id)
+
+    false = File.exists?(Path.join(workspace, "stale"))
+    IO.puts("preflight profile rolled back to #{original}, stale git.clone denied")
 end
