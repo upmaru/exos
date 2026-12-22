@@ -3,9 +3,9 @@ defmodule ExOS.Crypto.XWing do
   X-Wing encapsulation (draft-connolly-cfrg-xwing-kem): ML-KEM-768 and X25519
   combined with SHA3-256. The secret holds while either component does.
 
-  This composes OTP's `:crypto` only until Teals exposes a standalone KEM
-  (upmaru/teals#45), and should then be replaced by it. Core has no use for
-  decapsulation, so there is deliberately no way to open a seal here.
+  Composed from OTP's `:crypto`, whose ML-KEM-768 support `ExOS.Crypto` checks at
+  startup. Core has no use for decapsulation, so there is deliberately no way to
+  open a seal here.
   """
 
   @mlkem_public 1184

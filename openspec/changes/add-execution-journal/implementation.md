@@ -30,7 +30,7 @@ A caller seals with [Content.seal/1](../../../lib/exos/journal/content.ex) befor
 
 **No operation records content yet.** Task 2.1 connects requests, results and reads, and refuses governed work without a reader key. Task 5.1 adds the content route and its grant, and task 5.2 replaces the delete trigger with a journaled pruning path.
 
-[Seal](../../../lib/exos/crypto/seal.ex) implements the sender's half of `exos-seal/1` and has no function that opens an envelope. [XWing](../../../lib/exos/crypto/xwing.ex) composes the encapsulation from OTP's `:crypto`, because Teals 0.3.0 has no standalone KEM. Replace it when [upmaru/teals#45](https://github.com/upmaru/teals/issues/45) ships.
+[Seal](../../../lib/exos/crypto/seal.ex) implements the sender's half of `exos-seal/1` and has no function that opens an envelope. [XWing](../../../lib/exos/crypto/xwing.ex) composes the encapsulation from OTP's `:crypto`, as [decided](../adopt-post-quantum-crypto/design.md) for X-Wing.
 
 - [Seal tests](../../../test/exos/crypto/seal_test.exs) open a [shared vector](../../../test/fixtures/exos-seal-v1.json) sealed by Apple CryptoKit, and refuse another context, another key, changed bytes and classical, truncated or malformed recipients.
 - [Journal tests](../../../test/exos/journal/content_test.exs) cover the chained digest, a searched copy of every table, a missing key, rotation, withdrawal, content sealed just before a rotation, rollback and the triggers.
