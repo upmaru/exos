@@ -10,7 +10,7 @@ See [runtime checks and certificate exceptions](../../../docs/security.md) for t
 ## 2. Formats
 
 - [x] 2.1 Qualify the existing Teals 0.3.0 ML-DSA-65 signer and verifier across the runtime upgrade. Check the shared assertion and trailer vectors, altered inputs, Ed25519 refusal and header values at 20,480 bytes and one byte over.
-- [ ] 2.2 Implement `exos-seal/1` with X-Wing (`add-agent-gateway` task 3.1). Verification: shared vectors with Macus #87/#91, including round trips, wrong provider ID, rotation and refusal before sending to a classical recipient.
+- [ ] 2.2 Implement `exos-seal/1` with X-Wing (`add-agent-gateway` task 3.1). Verification: shared vectors with Macus #87/#91, including round trips, wrong provider ID, rotation and refusal before sending to a classical recipient. The [sender and a CryptoKit vector](../add-execution-journal/implementation.md#sealed-content-22) exist for journal content. Opening, provider IDs and the Macus checks remain.
 
 ## 3. Key exchange
 
