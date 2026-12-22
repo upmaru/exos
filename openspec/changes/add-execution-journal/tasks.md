@@ -11,8 +11,8 @@ See [single-step replay evidence and remaining integration work](implementation.
 
 ## 2. Entries and content
 
-- [ ] 2.1 Journal every entry kind in design decision 2. Verify a governed command's request and full output, an agent read, a refusal and a policy change, and that no metadata field contains content.
-- [ ] 2.2 Seal content to the provisioned reader key with a fresh key per item. Verify ExOS cannot decrypt after writing, a copied database discloses no content, refusal without a reader key, and reader key rotation.
+- [ ] 2.1 Journal every entry kind in design decision 2, sealing its content through task 2.2. Verify that a governed command with no reader key is refused before admission. Verify a governed command's request and full output, an agent read, a refusal and a policy change, and that no metadata field contains content.
+- [x] 2.2 Seal content to the provisioned reader key with a fresh key per item. Verify ExOS cannot decrypt after writing, a copied database discloses no content, refusal to seal or store content without a reader key, and reader key rotation. [Evidence](implementation.md#sealed-content-22)
 
 ## 3. Tamper evidence
 

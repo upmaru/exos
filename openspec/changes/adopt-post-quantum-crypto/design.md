@@ -36,9 +36,11 @@ The OTP 28.4+ and OpenSSL 3.5+ requirement is a separate deployment milestone fo
 
 Reject classical signatures with no downgrade. Keep the current 1,952-byte public keys and 3,309-byte signatures.
 
-### 3. Sealed keys: X-Wing in `exos-seal/1`
+### 3. Sealed keys and content: X-Wing in `exos-seal/1`
 
-`add-agent-gateway` defines the envelope: an X-Wing encapsulation, HKDF-SHA-256 bound to the provider ID, and AES-256-GCM. X-Wing combines ML-KEM-768 and X25519, so a seal stays secure if either one holds. It is built from `:crypto`'s ML-KEM-768, X25519 and SHA3-256.
+`add-agent-gateway` defines the envelope: an X-Wing encapsulation, HKDF-SHA-256 bound to the provider ID, and AES-256-GCM. X-Wing combines ML-KEM-768 and X25519, so a seal stays secure if either one holds. It is built from `:crypto`'s ML-KEM-768, X25519 and SHA3-256, which the required runtime provides. X-Wing is [out of scope for Teals](https://github.com/upmaru/teals/issues/45): the `aws-lc-rs` it pins has no SHAKE256 or ML-KEM key generation from a seed, and Teals does not implement cryptography itself. Teals keeps ML-DSA-65.
+
+`add-execution-journal` uses the same envelope for journal content, with the context `journal/<host ID>/<content ID>`. A provider ID has no slash, so the two kinds of context cannot collide. HKDF uses no salt. The [shared vector](../../../test/fixtures/exos-seal-v1.json) pins the construction.
 
 ### 4. Hybrid key exchange
 

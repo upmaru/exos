@@ -22,4 +22,19 @@ The signer verifies new entries after its prior signed tip in a deferred read tr
 
 The signed bytes are `exos-journal-checkpoint/1`, a zero byte and canonical JSON of `host`, `sequence` and `entry_hash`. The signature is unpadded base64url. Pass exactly the intervening documents through the candidate sequence to [Checkpoint.advance/5](../../../lib/exos/journal/checkpoint.ex). Retain the last independent checkpoint on any error. Filtered pages can omit links. [Proof tests](../../../test/exos/checkpoint_test.exs) cover attribution, rollback, divergent branches, missing or reordered links and undetectable replacement of an unwitnessed suffix.
 
-The local cache cannot establish external continuity. Off-host custody, verified retention cuts, assigned approvers, sealed content and content grants remain open. No reader secret is provisioned here. The [post-quantum runtime upgrade](../adopt-post-quantum-crypto/tasks.md) provides native ML-KEM support. Journal sealing still requires its own implementation and verification. This change enables no new governed operation. Provider recovery, the Incus event follower, storage pressure, appliance and SD-card qualification need separate evidence.
+The local cache cannot establish external continuity. Off-host custody, verified retention cuts, assigned approvers and content grants remain open. This change enables no new governed operation. Provider recovery, the Incus event follower, storage pressure, appliance and SD-card qualification need separate evidence.
+
+## Sealed content (2.2)
+
+A caller seals with [Content.seal/1](../../../lib/exos/journal/content.ex) before it enters the journal writer, then passes the result as `:content` to an append. The writer rechecks the reader key, journals a rotation if there is one, and stores the entry and its envelope in one transaction. `journal_contents` holds envelopes only. Triggers refuse updates, deletes, replacements and content that its entry does not name.
+
+**No operation records content yet.** Task 2.1 connects requests, results and reads, and refuses governed work without a reader key. Task 5.1 adds the content route and its grant, and task 5.2 replaces the delete trigger with a journaled pruning path.
+
+[Seal](../../../lib/exos/crypto/seal.ex) implements the sender's half of `exos-seal/1` and has no function that opens an envelope. [XWing](../../../lib/exos/crypto/xwing.ex) composes the encapsulation from OTP's `:crypto`, as [decided](../adopt-post-quantum-crypto/design.md) for X-Wing.
+
+- [Seal tests](../../../test/exos/crypto/seal_test.exs) open a [shared vector](../../../test/fixtures/exos-seal-v1.json) sealed by Apple CryptoKit, and refuse another context, another key, changed bytes and classical, truncated or malformed recipients.
+- [Journal tests](../../../test/exos/journal/content_test.exs) cover the chained digest, a searched copy of every table, a missing key, rotation, withdrawal, content sealed just before a rotation, rollback and the triggers.
+- On 2026-12-22 the [CryptoKit program](../../../integration/seal_vectors.swift) on macOS 27 opened envelopes sealed by core, up to 128 KiB, and rejected them under another context. CI does not repeat this direction, because its macOS runner predates X-Wing in CryptoKit.
+- The [NixOS service test](../../../nix/tests/service.nix) provisions a reader key and checks that the packaged release journals it.
+
+`routed_request` metadata still holds the SHA-256 of the request body, which the signed assertion binds. That digest covers the whole signed body, including its dispatch ID, but it can confirm a guess at a body whose other fields are known. Decide how to treat it in task 2.1, before inputs with secrets are accepted.

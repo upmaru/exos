@@ -1,13 +1,16 @@
 defmodule ExOS.Capability.Runtime do
-  @moduledoc "Reconcile durable intents before publishing an empty registry and starting workers."
+  @moduledoc "Reconcile durable intents and the reader key before publishing an empty registry and starting workers."
   use Supervisor
   require Logger
 
   alias ExOS.Capability.{Audit, Budget, Registry}
+  alias ExOS.Journal
   alias ExOS.Journal.Replay
 
   def start_link(_) do
-    with {:ok, _} <- Replay.verify(), :ok <- Audit.reconcile() do
+    with {:ok, _} <- Replay.verify(),
+         :ok <- Audit.reconcile(),
+         :ok <- Journal.sync_reader_key() do
       Supervisor.start_link(__MODULE__, :ok, name: __MODULE__)
     end
   end

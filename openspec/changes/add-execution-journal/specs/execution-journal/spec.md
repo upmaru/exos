@@ -41,7 +41,7 @@ ExOS SHALL journal every governed request, plan, policy decision, approval reque
 
 ### Requirement: Content sealed to the reader key
 
-ExOS SHALL encrypt each entry's content to a reader public key that the gateway provisions, using a fresh symmetric key per content item sealed with an anonymous public-key box, so that ExOS cannot decrypt content after writing it. Metadata SHALL carry the content digest and length. When no reader key is provisioned, ExOS SHALL refuse governed operations that produce content. A reader key rotation SHALL be journaled, and earlier content SHALL stay sealed to its original key.
+ExOS SHALL encrypt each entry's content to a reader public key that the gateway provisions, using a separate `exos-seal/1` envelope with a fresh X-Wing encapsulation per content item, so that ExOS cannot decrypt content after writing it. The seal context SHALL bind the host and a content ID that the entry's metadata names. The entry SHALL chain the digest of the envelope, and metadata SHALL carry the plaintext length and reader key ID. ExOS SHALL NOT store a digest of the plaintext for sealed content. ExOS SHALL refuse a seed whose reader key is not a usable X-Wing public key. When no reader key is provisioned, ExOS SHALL refuse governed operations that produce content. A reader key rotation SHALL be journaled, and earlier content SHALL stay sealed to its original key.
 
 #### Scenario: Copied appliance disk
 
@@ -52,6 +52,21 @@ ExOS SHALL encrypt each entry's content to a reader public key that the gateway 
 
 - **WHEN** a governed command is submitted on a host with no reader key provisioned
 - **THEN** ExOS refuses it before admission and runs nothing
+
+#### Scenario: Guessing short content
+
+- **WHEN** someone with a copy of the database hashes likely values of a short result
+- **THEN** no stored value confirms any guess
+
+#### Scenario: Envelope moved to another entry
+
+- **WHEN** an envelope is presented as the content of a different entry or host
+- **THEN** the reader cannot open it
+
+#### Scenario: Key rotated while content is being recorded
+
+- **WHEN** content is sealed to the old reader key and the key rotates before the entry is written
+- **THEN** ExOS stores nothing, the content is sealed again to the new key, and the rotation precedes it in the journal
 
 #### Scenario: Recovery without content
 

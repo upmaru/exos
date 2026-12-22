@@ -56,7 +56,12 @@ Content is bounded by the operations themselves. The exec composite caps output 
 
 ### 3. Seal content to the reader key
 
-ExOS stores content separately from metadata, encrypted to a reader public key that the gateway provisions with the deployment configuration. Each content item is encrypted with a fresh symmetric key, which is then sealed to the reader key with an anonymous public-key box. ExOS can write content but cannot read it back after the write completes. The entry's metadata carries the content digest and length, so the chain covers content without exposing it.
+ExOS stores content separately from metadata, encrypted to a reader public key that the gateway provisions with the deployment configuration. Each content item is sealed in its own `exos-seal/1` envelope ([`adopt-post-quantum-crypto`](../adopt-post-quantum-crypto/design.md) decision 3): a fresh X-Wing encapsulation to the reader key derives a fresh AES-256-GCM key. ExOS can write content but cannot read it back after the write completes.
+
+- **Context.** The seal context is `journal/<host ID>/<content ID>`, where the content ID is a UUIDv7 in the entry's metadata. An envelope therefore opens only as the content of the entry that names it.
+- **Digest.** `content_sha256` is the SHA-256 of the envelope, not of the plaintext. A plaintext digest would let anyone holding a copy of the database confirm a guess at short content, such as a PIN or a one-word answer. A reader checks the envelope against the chain, and AES-GCM then authenticates the plaintext.
+- **Metadata.** `content` holds the content ID, plaintext length and reader key ID. The length stays visible.
+- **Reader key.** The seed's optional `reader` object is `{"alg": "X-Wing", "public_key": <unpadded base64url of 1,216 bytes>}`. Its key ID is the lowercase hex SHA-256 of the public key, so two keys can never share one. An unusable reader key invalidates the whole seed, like an unusable gateway key.
 
 | Mode | Reader key held by |
 | --- | --- |
@@ -64,7 +69,7 @@ ExOS stores content separately from metadata, encrypted to a reader public key t
 | `enrolled` | The central authority's key service |
 | `standalone` | A local operator key outside the ExOS service account |
 
-A reader key rotation is a `policy` entry. Content already written stays sealed to its original key, and the gateway keeps retired private keys for as long as retention keeps the content. If no reader key is provisioned, ExOS refuses governed operations that produce content rather than recording them without it.
+A reader key rotation is a `policy` entry with the event `reader_key`, the new key ID and the previous one. A withdrawn key has only the previous one. ExOS writes it at start, on a seed reload and at the latest in the transaction that first stores content sealed to the new key. It refuses content sealed to a key that is no longer current, and the caller seals it again. Content already written stays sealed to its original key, and the gateway keeps retired private keys for as long as retention keeps the content. If no reader key is provisioned, ExOS refuses governed operations that produce content rather than recording them without it.
 
 ExOS's own recovery never needs content. Reconciliation uses native operation IDs, digests and stages from metadata. A submitter who lost a reply reads the sealed result through the gateway like any other authorized reader.
 

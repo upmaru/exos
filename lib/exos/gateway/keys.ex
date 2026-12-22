@@ -12,6 +12,7 @@ defmodule ExOS.Gateway.Keys do
   require Logger
 
   alias ExOS.Gateway.Seed
+  alias ExOS.Journal
 
   @doc false
   def start_link(opts) do
@@ -26,9 +27,21 @@ defmodule ExOS.Gateway.Keys do
     :exit, _ -> {:error, :keys_unavailable}
   end
 
-  @doc "Reloads the seed from the configured file."
+  @doc """
+  Reloads the seed from the configured file and journals a changed reader key.
+  If the journal is unavailable, the change is journaled before the next sealed
+  content or at the next start.
+  """
   @spec reload() :: {:ok, Seed.t()} | {:error, atom()}
-  def reload, do: GenServer.call(__MODULE__, :reload)
+  def reload do
+    result = GenServer.call(__MODULE__, :reload)
+
+    # From the caller, because the journal writer reads the current seed.
+    with {:error, _} <- Journal.sync_reader_key(),
+         do: Logger.warning("The reader key change is not journaled yet")
+
+    result
+  end
 
   @doc "Replaces the seed in memory. Used by tests and by trusted provisioning code."
   @spec put(Seed.t() | {:error, atom()}) :: :ok

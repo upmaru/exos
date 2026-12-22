@@ -7,21 +7,28 @@ defmodule ExOS.Gateway.Seed do
   appliance, the enrollment on an Opsmaru host) and systemd passes it to the service as
   a credential. Rotation adds a key ID with an overlapping validity window; removing a
   key ID revokes it at the next load. See the `gateway-assertions` capability.
+
+  An optional `reader` holds the X-Wing public key that journal content is sealed to.
+  Its key ID is the SHA-256 of the public key, so two keys can never share an ID.
   """
 
+  alias ExOS.Crypto.XWing
   alias ExOS.Gateway.Seed.Key
 
   @identifier ~r/\A[A-Za-z0-9._:-]{1,128}\z/
   @domain ~r/\A(?=.{1,253}\z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\z/
 
-  defstruct [:host_id, :domain, :targets, :keys]
+  defstruct [:host_id, :domain, :targets, :keys, :reader]
 
   @type t :: %__MODULE__{
           host_id: String.t(),
           domain: String.t(),
           targets: [String.t()],
-          keys: %{{String.t(), String.t()} => Key.t()}
+          keys: %{{String.t(), String.t()} => Key.t()},
+          reader: reader() | nil
         }
+
+  @type reader :: %{key_id: String.t(), public_key: XWing.public_key()}
 
   defmodule Key do
     @moduledoc "One gateway public key and its optional validity window in Unix milliseconds."
@@ -65,9 +72,16 @@ defmodule ExOS.Gateway.Seed do
     with true <- identifier?(host_id),
          true <- is_binary(domain) and Regex.match?(@domain, domain),
          true <- is_list(targets) and targets != [] and Enum.all?(targets, &identifier?/1),
-         {:ok, keys} <- parse_gateways(gateways) do
+         {:ok, keys} <- parse_gateways(gateways),
+         {:ok, reader} <- parse_reader(doc) do
       {:ok,
-       %__MODULE__{host_id: host_id, domain: domain, targets: Enum.uniq(targets), keys: keys}}
+       %__MODULE__{
+         host_id: host_id,
+         domain: domain,
+         targets: Enum.uniq(targets),
+         keys: keys,
+         reader: reader
+       }}
     else
       _ -> {:error, :invalid}
     end
@@ -143,6 +157,22 @@ defmodule ExOS.Gateway.Seed do
   end
 
   defp parse_key(_, _), do: :error
+
+  # Encapsulating once proves that the key is usable before any content needs it.
+  defp parse_reader(%{"reader" => %{"alg" => "X-Wing", "public_key" => encoded}})
+       when is_binary(encoded) do
+    with {:ok, public} <- Base.url_decode64(encoded, padding: false),
+         ^encoded <- Base.url_encode64(public, padding: false),
+         {:ok, _, _} <- XWing.encapsulate(public) do
+      key_id = :crypto.hash(:sha256, public) |> Base.encode16(case: :lower)
+      {:ok, %{key_id: key_id, public_key: public}}
+    else
+      _ -> :error
+    end
+  end
+
+  defp parse_reader(%{"reader" => _}), do: :error
+  defp parse_reader(_), do: {:ok, nil}
 
   defp optional_time(map, field) do
     case Map.fetch(map, field) do
