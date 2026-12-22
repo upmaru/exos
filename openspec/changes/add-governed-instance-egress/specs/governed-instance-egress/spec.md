@@ -56,7 +56,7 @@ Policy SHALL express egress as host grants (a hostname or `*.suffix` pattern wit
 
 ### Requirement: Hostname enforcement at the egress proxy
 
-The egress proxy SHALL listen only on the governed bridge and identify the connecting instance by source address. For every request it SHALL derive one canonical destination host and port, use that destination for both the grant check and the outgoing connection, and allow the request only when the host and port match one of that instance's host grants. For `CONNECT` the destination SHALL be the requested authority and the TLS server name SHALL equal its host. For plain HTTP the destination SHALL be the authority of the absolute request target, with port 80 when it names none, and the proxy SHALL refuse a request whose target is not absolute or whose `Host` header is missing, repeated or names a different host or port. The proxy SHALL check each request on a reused client connection separately. It SHALL connect only to an address it resolved and checked for that request. It SHALL refuse a resolved address that is private, link-local, loopback, multicast or belongs to the appliance, the Mac or another instance unless a network grant names it. It SHALL NOT terminate TLS. A refused request SHALL receive HTTP 403 naming the destination and the operation that requests access.
+The egress proxy SHALL listen only on the governed bridge and identify the connecting instance by source address. For every request it SHALL derive one canonical destination host and port, use that destination for both the grant check and the outgoing connection, and allow the request only when the host and port match one of that instance's host grants. For `CONNECT` the destination SHALL be the requested authority and the TLS server name SHALL equal its host. For plain HTTP the destination SHALL be the authority of the absolute request target, with port 80 when it names none, and the proxy SHALL refuse a request whose target is not absolute or whose `Host` header is missing, repeated or names a different host or port. The proxy SHALL check each request on a reused client connection separately. It SHALL connect only to an address it resolved and checked for that request. It SHALL refuse a resolved address that is private, link-local, loopback, multicast or belongs to the appliance, the Mac or another instance unless one of the instance's network grants covers that address, TCP and the destination port. It SHALL NOT terminate TLS. A refused request SHALL receive HTTP 403 naming the destination and the operation that requests access.
 
 #### Scenario: Granted host
 
@@ -87,6 +87,11 @@ The egress proxy SHALL listen only on the governed bridge and identify the conne
 
 - **WHEN** a granted hostname resolves to the appliance's address or the gateway's address
 - **THEN** the proxy refuses the connection
+
+#### Scenario: Internal address granted on another port
+
+- **WHEN** a host granted on 443 resolves to a private address that a network grant covers only on TCP 8443
+- **THEN** the proxy refuses the connection to 443
 
 #### Scenario: Ungranted host
 
@@ -128,7 +133,7 @@ Governed create SHALL accept optional host and network grants with optional expi
 
 ### Requirement: Requesting and giving up egress
 
-ExOS SHALL provide `incus_instance_egress_request` and `incus_instance_egress_release` to gateway agents through the governed execution resource, with the same target selection, idempotency key, durable receipt, approvals and outcome stages as governed create. It SHALL provide `incus_instance_egress_list` as a registered read that needs a policy grant and changes nothing. The plan SHALL bind the instance, canonical destinations, expiries, effective decisions and the digests of the resulting ACL rule set and proxy allowlist. An admitted grant SHALL take effect on the running instance without a restart. ExOS SHALL update the ACL with a conditional request and SHALL NOT resend it after a lost reply. ExOS SHALL record `completed` only when reads of both the ACL and the proxy allowlist report the admitted state, and the step SHALL stay `indeterminate` until then. An allowlist update SHALL replace the instance's whole allowlist with the grants currently in force, so ExOS MAY reapply it.
+ExOS SHALL provide `incus_instance_egress_request` and `incus_instance_egress_release` to gateway agents through the governed execution resource, with the same target selection, idempotency key, durable receipt, approvals and outcome stages as governed create. It SHALL provide `incus_instance_egress_list` as a registered read that needs a policy grant and changes nothing. The plan SHALL bind the instance, canonical destinations, expiries, effective decisions and the digests of the resulting ACL rule set and proxy allowlist. An admitted grant SHALL take effect on the running instance without a restart. ExOS SHALL update the ACL with a conditional request and SHALL NOT resend it after a lost reply. ExOS SHALL record `completed` only when reads of both the ACL and the proxy allowlist report the admitted revision, or a later one that still contains the step's grants, and the step SHALL stay `indeterminate` until then.
 
 #### Scenario: Agent asks for a new host
 
@@ -155,14 +160,43 @@ ExOS SHALL provide `incus_instance_egress_request` and `incus_instance_egress_re
 - **WHEN** an agent releases its grant for `api.stripe.com`
 - **THEN** the instance can no longer reach it
 
+### Requirement: Ordered grant updates
+
+ExOS SHALL keep one grant set per instance with a revision that increases in the same transaction as every grant and removal. Each proxy or ACL write by ExOS SHALL carry the complete grant set of one committed revision. The proxy SHALL refuse a lower revision, the same revision with different contents, and an update prepared for an earlier proxy start, and SHALL refuse all traffic for an instance until ExOS has loaded its current allowlist. ExOS SHALL store the revision in the ACL so that every write, including a removal that changes no rule, invalidates earlier conditional updates. ExOS MAY reapply the current allowlist. ExOS SHALL repeat a removal from a fresh read after a conflict or lost reply until a read confirms it. Deleting an instance SHALL be its final revision, after which the proxy SHALL refuse any allowlist for it.
+
+#### Scenario: Delayed allowlist update after a revocation
+
+- **WHEN** an allowlist update for revision 7 is delayed, the owner revokes one of its grants as revision 8, and the update for revision 7 then reaches the proxy
+- **THEN** the proxy refuses revision 7 and the revoked destination stays unreachable
+
+#### Scenario: Delayed ACL update after a revocation
+
+- **WHEN** the reply to an ACL update for a network grant is lost, the owner revokes that grant before the update takes effect, and the update then reaches Incus
+- **THEN** Incus rejects it because the revocation changed the ETag
+
+#### Scenario: Delayed allowlist update after deletion
+
+- **WHEN** an allowlist update for a deleted instance arrives after another instance has taken its address
+- **THEN** the proxy refuses the update and the new instance gains no destinations
+
+#### Scenario: Proxy restarts
+
+- **WHEN** the proxy restarts and an update prepared for its previous start arrives before ExOS loads the current allowlists
+- **THEN** the proxy refuses the update and all traffic until the current allowlists are loaded
+
 ### Requirement: Expiry and revocation
 
-ExOS SHALL remove a grant when it expires, is released, is revoked by the owner or is no longer permitted by policy. Removal SHALL update the proxy and the ACL, SHALL end proxied connections and delete connection-tracking entries that the narrower grants no longer allow, and SHALL record an event. Deleting a governed instance SHALL delete its ACL and allowlist.
+ExOS SHALL remove a grant when it expires, is released, is revoked by the owner or is no longer permitted by policy. Removal SHALL update the proxy and the ACL, SHALL end proxied connections and delete connection-tracking entries that the narrower grants no longer allow, including proxied connections that relied on a removed network grant, and SHALL record an event. The proxy and the Incus provider SHALL enforce the expiries of applied grants while ExOS is unavailable. Deleting a governed instance SHALL delete its ACL and allowlist.
 
 #### Scenario: Open connection when a grant expires
 
 - **WHEN** a host grant expires while the instance has a tunnel open to that host
 - **THEN** the proxy closes the tunnel and a new connection is refused
+
+#### Scenario: Grant expires while ExOS is unavailable
+
+- **WHEN** a host grant and a network grant expire while ExOS is stopped
+- **THEN** the proxy refuses the host, the provider removes the expired ACL rules, and ExOS records both removals after it returns
 
 #### Scenario: Revoked network grant with an established connection
 
