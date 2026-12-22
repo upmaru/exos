@@ -60,8 +60,14 @@ pkgs.testers.runNixOSTest {
         if [[ ! -e key.pem && ! -e seed.json ]]; then
           openssl genpkey -algorithm ML-DSA-65 -out key.pem
           public=$(openssl pkey -in key.pem -pubout -outform DER | tail -c 1952 | base64 -w0 | tr '+/' '-_' | tr -d '=')
-          jq -n --arg key "$public" '{
+          # X-Wing public key: raw ML-KEM-768, then raw X25519.
+          for part in ML-KEM-768:1184 X25519:32; do
+            openssl genpkey -algorithm "''${part%:*}" | openssl pkey -pubout -outform DER | tail -c "''${part#*:}"
+          done > reader.pub
+          reader=$(base64 -w0 reader.pub | tr '+/' '-_' | tr -d '=')
+          jq -n --arg key "$public" --arg reader "$reader" '{
             version: 1, host_id: "exos-test", domain: "macus.internal",
+            reader: {alg: "X-Wing", public_key: $reader},
             gateways: [{id: "macus", keys: [{key_id: "k1", public_key: $key}]}]
           }' > seed.json
         fi
@@ -261,6 +267,13 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(admission(""), "401")
         machine.succeed("jq -e '.error.code == \"assertion_missing\"' /tmp/body")
         t.assertEqual(machine.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' --unix-socket {socket} http://localhost/mcp"), "404")
+
+    with subtest("The provisioned reader key is journaled at startup"):
+        journaled = machine.succeed(
+            "sqlite3 -readonly /var/lib/exos/exos.db \"SELECT json_extract(metadata, '$.key_id') "
+            "FROM journal_entries WHERE kind = 'policy'\""
+        ).strip()
+        t.assertEqual(journaled, machine.succeed("sha256sum /var/lib/exos-seed/reader.pub").split()[0])
 
     with subtest("Admits a signed request once and journals it"):
         machine.succeed("(umask 077; ${probe} sign vm-test-assertion-0001 > /run/replay.header)")

@@ -37,6 +37,18 @@ Replace the seed atomically and load it after each edit. For systemd credentials
 
 Verify a fresh signed request with each key. Switch the gateway signer to `k2`, let outstanding requests finish, then remove `k1` and load the change. For immediate revocation skip the overlap. Subsequent verification rejects the removed key with `401 unknown_key`, including delivery of a previously admitted request. Removing a key cannot undo an effect already performed.
 
+## Provision a journal reader key
+
+Journal content is sealed to an X-Wing key that ExOS cannot open. Generate the key pair on the gateway and keep the private key there. Add the raw 1,216-byte public key to the seed as unpadded base64url.
+
+```json
+"reader": {"alg": "X-Wing", "public_key": "<raw-public-key-as-base64url>"}
+```
+
+The key ID is the lowercase hex SHA-256 of the raw public key. The key is optional, and without it ExOS refuses to seal content. An invalid reader key invalidates the whole seed, so admission also stops with `503 keys_unavailable`.
+
+To rotate, replace the key and load the seed as above. ExOS journals the change. Earlier content stays sealed to its old key, so keep each retired private key for as long as you keep that content. No operation records content yet. See the [implementation status](../openspec/changes/add-execution-journal/implementation.md#sealed-content-22).
+
 ## Verify and forward a request
 
 Follow the [assertion contract](../openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) and [shared test vector](../test/fixtures/gateway-assertion-v1.json) for the exact encoding.
