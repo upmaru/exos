@@ -56,7 +56,7 @@ Policy SHALL express egress as host grants (a hostname or `*.suffix` pattern wit
 
 ### Requirement: Hostname enforcement at the egress proxy
 
-The egress proxy SHALL listen only on the governed bridge and identify the connecting instance by source address. It SHALL allow a `CONNECT` only when the host and port match one of that instance's host grants and the TLS server name equals the requested host, and SHALL allow plain HTTP only when the `Host` header matches a grant. It SHALL refuse a resolved address that is private, link-local, loopback, multicast or belongs to the appliance, the Mac or another instance unless a network grant names it. It SHALL NOT terminate TLS. A refused request SHALL receive HTTP 403 naming the destination and the operation that requests access.
+The egress proxy SHALL listen only on the governed bridge and identify the connecting instance by source address. For every request it SHALL derive one canonical destination host and port, use that destination for both the grant check and the outgoing connection, and allow the request only when the host and port match one of that instance's host grants. For `CONNECT` the destination SHALL be the requested authority and the TLS server name SHALL equal its host. For plain HTTP the destination SHALL be the authority of the absolute request target, with port 80 when it names none, and the proxy SHALL refuse a request whose target is not absolute or whose `Host` header is missing, repeated or names a different host or port. The proxy SHALL check each request on a reused client connection separately. It SHALL connect only to an address it resolved and checked for that request. It SHALL refuse a resolved address that is private, link-local, loopback, multicast or belongs to the appliance, the Mac or another instance unless a network grant names it. It SHALL NOT terminate TLS. A refused request SHALL receive HTTP 403 naming the destination and the operation that requests access.
 
 #### Scenario: Granted host
 
@@ -67,6 +67,21 @@ The egress proxy SHALL listen only on the governed bridge and identify the conne
 
 - **WHEN** a client sends `CONNECT github.com:443` and then a TLS ClientHello whose server name is `evil.example`
 - **THEN** the proxy closes the tunnel and records a refusal
+
+#### Scenario: HTTP target and Host header disagree
+
+- **WHEN** an instance granted `packages.example.com` on 80 sends `GET http://evil.example/` with `Host: packages.example.com`, or the reverse
+- **THEN** the proxy refuses the request, opens no outgoing connection and records a refusal
+
+#### Scenario: HTTP to an ungranted port
+
+- **WHEN** an instance granted `packages.example.com` on 80 requests `http://packages.example.com:8080/`
+- **THEN** it receives HTTP 403 that names `packages.example.com:8080` and no connection to that port is opened
+
+#### Scenario: Second request on a reused connection
+
+- **WHEN** a client sends a granted plain HTTP request and then a request for an ungranted host on the same connection
+- **THEN** the proxy refuses the second request
 
 #### Scenario: Granted name resolves internally
 
@@ -113,7 +128,7 @@ Governed create SHALL accept optional host and network grants with optional expi
 
 ### Requirement: Requesting and giving up egress
 
-ExOS SHALL provide `incus_instance_egress_request`, `incus_instance_egress_list` and `incus_instance_egress_release` to gateway agents through the governed execution resource, with the same target selection, idempotency key, durable receipt, approvals and outcome stages as governed create. The plan SHALL bind the instance, canonical destinations, expiries, effective decisions and the resulting ACL rule set digest. An admitted grant SHALL take effect on the running instance without a restart. ExOS SHALL update the ACL with a conditional request and SHALL NOT resend it after a lost reply; the step SHALL stay `indeterminate` until a read proves which rule set is active.
+ExOS SHALL provide `incus_instance_egress_request` and `incus_instance_egress_release` to gateway agents through the governed execution resource, with the same target selection, idempotency key, durable receipt, approvals and outcome stages as governed create. It SHALL provide `incus_instance_egress_list` as a registered read that needs a policy grant and changes nothing. The plan SHALL bind the instance, canonical destinations, expiries, effective decisions and the digests of the resulting ACL rule set and proxy allowlist. An admitted grant SHALL take effect on the running instance without a restart. ExOS SHALL update the ACL with a conditional request and SHALL NOT resend it after a lost reply. ExOS SHALL record `completed` only when reads of both the ACL and the proxy allowlist report the admitted state, and the step SHALL stay `indeterminate` until then. An allowlist update SHALL replace the instance's whole allowlist with the grants currently in force, so ExOS MAY reapply it.
 
 #### Scenario: Agent asks for a new host
 
@@ -128,7 +143,12 @@ ExOS SHALL provide `incus_instance_egress_request`, `incus_instance_egress_list`
 #### Scenario: Lost reply during an ACL update
 
 - **WHEN** the reply to an admitted ACL update is lost
-- **THEN** ExOS reads the ACL, records `completed` if the admitted rule set is active, and otherwise keeps the step `indeterminate` without resending
+- **THEN** ExOS reads the ACL and the proxy allowlist, records `completed` only if both report the admitted state, and otherwise keeps the step `indeterminate` without resending the ACL update
+
+#### Scenario: ACL applied while the proxy holds the old allowlist
+
+- **WHEN** a request with host and network grants loses its reply, and a read finds the admitted ACL rule set but the previous proxy allowlist
+- **THEN** the step stays `indeterminate` until ExOS has reapplied the allowlist and a read confirms it
 
 #### Scenario: Agent gives up a grant
 
@@ -151,7 +171,7 @@ ExOS SHALL remove a grant when it expires, is released, is revoked by the owner 
 
 ### Requirement: Refusals reported without contents
 
-ExOS SHALL record refused proxy connections and logged ACL rejections as events on the instance in the target activity feed, with destination, port, protocol and decision. Repeated refusals of one destination SHALL be aggregated with a count within a time window. Events, audit records and logs SHALL NOT contain URLs, paths, headers or payloads.
+ExOS SHALL record refused proxy connections and logged ACL rejections as `refusal` entries in the execution journal, visible as events on the instance in the target activity feed, with destination, port, protocol and decision. Repeated refusals of one destination SHALL be aggregated with a count within a time window. Journal entries, events and logs for refused connections SHALL NOT contain URLs, paths, headers or payloads.
 
 #### Scenario: Refused connection
 

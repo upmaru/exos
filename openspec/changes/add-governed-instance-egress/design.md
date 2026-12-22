@@ -44,7 +44,9 @@ ExOS creates one ACL per governed instance, named from the instance's identity a
 
 ExOS sets `security.mac_filtering`, `security.ipv4_filtering` and `security.ipv6_filtering` on the NIC and pins its addresses (`ipv4.address` and `ipv6.address`). The instance therefore cannot send traffic from another instance's address, and the proxy can identify the connecting instance by source address. Both address families are covered.
 
-Agent credentials cannot change ACLs, NIC devices or networks, because `add-governed-incus-providers` closes those mutating paths. Only the `exos-incus` provider changes them, as part of an admitted step.
+Agent credentials cannot change ACLs, NIC devices or networks, because `add-governed-incus-providers` closes those mutating paths. Only the `exos-incus` provider changes ACLs and NIC devices, as part of an admitted step or a removal under decision 7.
+
+**Provider authority.** `add-governed-incus-providers` limits `exos-incus` to a restricted credential for the governed projects. The Incus documentation does not say whether such a certificate can create and edit network ACLs, or which project's ACLs it reaches when a project shares the default project's networks. Task 1.1 settles this on the appliance. If the restricted credential cannot manage these ACLs, this decision is revised before any operation ships. Giving the provider an unrestricted credential is not a fallback.
 
 **Established connections.** Incus allows established connections before ACL rules, so narrowing an ACL does not end a connection already open. When a network grant is revoked or expires, ExOS deletes the connection-tracking entries for that instance's addresses that the narrower rules no longer allow. Proxied connections are ended by the proxy (decision 3).
 
@@ -63,22 +65,24 @@ An instance's grants are distinct from policy. They are the destinations actuall
 
 The appliance runs an egress proxy that listens only on the governed bridge. It identifies the instance by source address and checks every connection against that instance's current host grants:
 
-- For `CONNECT host:port`, the host and port must match a grant, and the TLS ClientHello's server name must equal the requested host. A mismatch or a missing server name is refused.
-- For plain HTTP, the `Host` header must match a grant.
-- The proxy resolves the name itself and refuses a resolved address that is private, link-local, loopback, multicast, or belongs to the appliance, the Mac or another instance, unless a network grant names it. This stops a granted name that resolves internally from reaching the gateway, Incus or the host.
+- Each request has one canonical destination host and port. The proxy checks that destination against the grants and connects to that same destination, so a request cannot be approved for one place and sent to another.
+- For `CONNECT host:port`, the destination is the requested authority, and the TLS ClientHello's server name must equal its host. A mismatch or a missing server name is refused.
+- For plain HTTP, the destination is the authority of the absolute request target, with port 80 when it names none. The `Host` header must name the same host and port. A relative target, or a missing, repeated or different `Host`, is refused. A host grant covers 443 by default, so plain HTTP needs a grant that names its port.
+- Each request on a reused client connection is checked separately.
+- The proxy resolves the name itself, connects only to an address it checked, and refuses a resolved address that is private, link-local, loopback, multicast, or belongs to the appliance, the Mac or another instance, unless a network grant names it. This stops a granted name that resolves internally from reaching the gateway, Incus or the host.
 - It never terminates or inspects TLS beyond the ClientHello, so it needs no certificate in the instance.
 
 A refused request gets HTTP 403 with a short body naming the destination and the operation to request it. The proxy accepts allowlist updates from ExOS per instance without restarting or dropping other instances' connections. On revocation it closes that instance's connections the new allowlist no longer permits.
 
-ExOS sets `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` through the instance's `environment.*` configuration, so commands an agent runs inherit them, including governed commands from `add-governed-instance-access`. Software that ignores those variables is rejected by the ACL, and the refusal is recorded. Transparent interception is a later option, because it needs firewall rules outside the ones Incus manages. A virtual machine does not receive Incus environment configuration, so its proxy settings are the owner's or agent's to configure, while the ACL still applies.
+ExOS sets `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` through the instance's `environment.*` configuration, so commands an agent runs inherit them, including governed commands from `add-governed-instance-access`. `NO_PROXY` covers loopback, because [`add-agent-gateway`](../add-agent-gateway/design.md) serves MCP and relayed models to a container on `127.0.0.1:7300` through an Incus proxy device. That path does not use the NIC, so it needs no egress grant and this change does not limit it. A program that signs in to a model provider directly, without the relay, needs host grants like any other traffic. Software that ignores those variables is rejected by the ACL, and the refusal is recorded. Transparent interception is a later option, because it needs firewall rules outside the ones Incus manages. A virtual machine does not receive Incus environment configuration, so its proxy settings are the owner's or agent's to configure, while the ACL still applies.
 
-The proxy is chosen by a qualification spike (task 1.3). Squid in peek-and-splice mode and a small purpose-built CONNECT proxy in the provider closure are the candidates. The ExOS Caddy ingress provider is not one, because it serves the other direction. The criteria are: server-name check without TLS termination, live per-instance allowlist updates, address refusal after resolution, per-connection decision records without paths or payloads, bounded memory per connection, and package-install throughput comparable to direct access.
+The proxy is chosen by a qualification spike (task 1.3). Squid in peek-and-splice mode and a small purpose-built CONNECT proxy in the provider closure are the candidates. The ExOS Caddy ingress provider is not one, because it serves the other direction. The criteria are: server-name check without TLS termination, live per-instance allowlist updates, address refusal after resolution, one checked destination per plain HTTP request, per-connection decision records without paths or payloads, bounded memory per connection, and package-install throughput comparable to direct access.
 
 ### 4. Resolve names through the proxy
 
 Because bridge DHCP and DNS rules run before ACL rules, the ACL cannot stop DNS queries to the bridge's dnsmasq, and dnsmasq forwards any name upstream by default. That would let an instance leak data through DNS queries and would let software resolve names the proxy never sees.
 
-ExOS therefore places governed instances on a governed bridge it manages, separate from `incusbr0`, whose dnsmasq resolves only local instance names and forwards nothing upstream. Instances need no external resolution: the proxy resolves names for proxied traffic, and network grants use addresses. A governed create plan places the instance's NIC on the governed bridge. Moving an existing instance onto governance is a separate plan and approval.
+ExOS therefore places governed instances on a governed bridge, separate from `incusbr0`. The appliance's NixOS configuration provisions the bridge, so the restricted `exos-incus` credential never needs to create or change networks. Its dnsmasq resolves only local instance names and forwards nothing upstream. Instances need no external resolution: the proxy resolves names for proxied traffic, and network grants use addresses. A governed create plan places the instance's NIC on the governed bridge. Moving an existing instance onto governance is a separate plan and approval.
 
 ### 5. Carry initial egress in the create plan
 
@@ -92,9 +96,9 @@ Governed create accepts an optional `egress` input with host grants, network gra
 | `incus_instance_egress_list` | Read the instance's current grants and recent refusals visible to the caller. |
 | `incus_instance_egress_release` | Give up some or all of the caller's grants for one instance. |
 
-Requests and releases use `target_id`, `idempotency_key`, `POST /executions`, the durable step receipt, approvals and the governed outcome stages. The plan binds the instance, the canonical destinations, expiries, the effective policy decisions and the resulting ACL rule set digest. The approval preview shows the instance, each destination, the agent's reason and the expiry. A request whose destinations are all `allowed` completes without a human. One `denied` destination refuses the whole request with `not_submitted`, and the refusal lists the denied entries.
+The list operation is a registered read under a policy grant. Requests and releases use `target_id`, `idempotency_key`, `POST /executions`, the durable step receipt, approvals and the governed outcome stages. The plan binds the instance, the canonical destinations, expiries, the effective policy decisions and the digests of the resulting ACL rule set and proxy allowlist. The approval preview shows the instance, each destination, the agent's reason and the expiry. A request whose destinations are all `allowed` completes without a human. One `denied` destination refuses the whole request with `not_submitted`, and the refusal lists the denied entries.
 
-Admission updates the proxy allowlist and, for network grants, replaces the ACL rules with a conditional update against the ETag ExOS last read. A lost reply leaves the step `indeterminate` until a read proves which rule set is active. ExOS never resends the update automatically. The step is `completed` when both the proxy and the ACL report the admitted state.
+Admission updates the proxy allowlist and, for network grants, replaces the ACL rules with a conditional update against the ETag ExOS last read. The step is `completed` only when reads of both the proxy allowlist and the ACL report the admitted state. After a lost reply ExOS reads both. If either still differs, the step stays `indeterminate`, because an active ACL does not show that the proxy accepts the granted hosts. ExOS never resends the ACL update automatically. It may reapply the proxy allowlist, because each update replaces the instance's whole allowlist with the grants currently in force and repeating it has no further effect.
 
 ### 7. Expire and revoke immediately
 
@@ -102,7 +106,7 @@ ExOS removes a grant when it expires, when its agent releases it, when the owner
 
 ### 8. Record refusals without contents
 
-The proxy reports each refused connection, and ExOS reads logged ACL rejections from the Incus ACL log. Both become events on the instance in the target activity feed, with the destination host or address, port, protocol and decision. Repeated refusals of the same destination are aggregated with a count within a time window, so a retry loop cannot flood the feed. Events carry no URLs, paths, headers or payloads, and the proxy keeps none. Grants, requests and releases appear in the feed as ordinary executions.
+The proxy reports each refused connection, and ExOS reads logged ACL rejections from the Incus ACL log. Both become `refusal` entries in the journal of [`add-execution-journal`](../add-execution-journal/design.md), and so events on the instance in the target activity feed, with the destination host or address, port, protocol and decision. Repeated refusals of the same destination are aggregated with a count within a time window, so a retry loop cannot flood the feed. Events carry no URLs, paths, headers or payloads, and the proxy keeps none. Grants, requests and releases are journaled and appear in the feed as ordinary executions. The journal does not record the traffic itself.
 
 ## Risks / Trade-offs
 
@@ -114,7 +118,7 @@ The proxy reports each refused connection, and ExOS reads logged ACL rejections 
 
 ## Migration Plan
 
-1. Ship after `add-governed-incus-providers` is qualified, with egress enforcement disabled until qualification passes.
+1. Ship after `add-governed-incus-providers` and `add-execution-journal` are qualified, with egress enforcement disabled until qualification passes.
 2. Enable it for newly created governed instances on an isolated Macus appliance, with a baseline that preallows package registries and source hosts.
 3. Move existing governed instances onto the governed bridge only through an explicit plan.
 4. On rollback, keep ACLs in place and leave instances closed to new egress rather than removing enforcement, and keep grant history.

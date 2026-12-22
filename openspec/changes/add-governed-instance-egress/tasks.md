@@ -1,12 +1,12 @@
 # Tasks
 
-Start after `add-governed-incus-providers` is qualified. Record enforcement qualification and hardware evidence separately from fixture results.
+Start after `add-governed-incus-providers` and `add-execution-journal` are qualified. Record enforcement qualification and hardware evidence separately from fixture results.
 
 ## 1. Enforcement qualification
 
-- [ ] 1.1 On the appliance kernel and its NixOS firewall, attach a bridge ACL to a container NIC and verify: default `reject` egress, ingress unchanged, intra-bridge filtering, live rule updates on a running instance, MAC and IP filtering against spoofing, both address families, and ACL log streaming through `opsmaru-incus`. Verify that an established connection survives an ACL change and that deleting its connection-tracking entries stops it. Repeat for a virtual machine.
-- [ ] 1.2 Create a governed bridge whose dnsmasq forwards nothing upstream. Verify that instances get no external answers and that queries under an attacker-controlled domain never reach its servers.
-- [ ] 1.3 Choose the egress proxy (Squid peek-and-splice or a purpose-built CONNECT proxy) against the criteria in design decision 3. Verify server-name mismatch refusal, refusal of internal addresses after resolution, live per-instance updates without dropping other instances' connections, closing connections on revocation, and package-install throughput.
+- [ ] 1.1 On the appliance kernel and its NixOS firewall, attach a bridge ACL to a container NIC and verify: default `reject` egress, ingress unchanged, intra-bridge filtering, live rule updates on a running instance, MAC and IP filtering against spoofing, both address families, and ACL log streaming through `opsmaru-incus`. Verify that an established connection survives an ACL change and that deleting its connection-tracking entries stops it. Repeat for a virtual machine. Perform the ACL and NIC changes with the provider's restricted, project-scoped credential, and revise design decision 1 if it cannot make them.
+- [ ] 1.2 Provision a governed bridge from the appliance's NixOS configuration whose dnsmasq forwards nothing upstream. Verify that instances get no external answers and that queries under an attacker-controlled domain never reach its servers.
+- [ ] 1.3 Choose the egress proxy (Squid peek-and-splice or a purpose-built CONNECT proxy) against the criteria in design decision 3. Verify server-name mismatch refusal, plain HTTP with a mismatched, missing or repeated `Host`, an ungranted port, a relative target, an ungranted second request on a reused connection, refusal of internal addresses after resolution, live per-instance updates without dropping other instances' connections, closing connections on revocation, and package-install throughput.
 
 ## 2. Policy
 
@@ -15,15 +15,15 @@ Start after `add-governed-incus-providers` is qualified. Record enforcement qual
 ## 3. Provider and enforcement
 
 - [ ] 3.1 Add typed network ACL reads and conditional updates with ETags to `opsmaru-incus`, with differential evidence against real Incus.
-- [ ] 3.2 Manage the governed bridge, per-instance ACLs, NIC filtering, pinned addresses and proxy environment in `providers/exos-incus/`. Verify the instance never starts before they are applied and that its ACL is deleted with it.
+- [ ] 3.2 Attach instances to the governed bridge and manage per-instance ACLs, NIC filtering, pinned addresses and proxy environment in `providers/exos-incus/`. Verify the instance never starts before they are applied, that its ACL is deleted with it, and that a container still reaches the agent gateway on loopback with the proxy environment set.
 - [ ] 3.3 Run the chosen proxy as a supervised appliance service fed by ExOS per-instance allowlists. Verify HTTP 403 bodies and that the proxy keeps no URLs or payloads.
 
 ## 4. Execution
 
 - [ ] 4.1 Add the `egress` input to governed create and include it in the plan digest. Exercise approval covering initial egress, a denied destination, and a changed egress section after approval.
-- [ ] 4.2 Add `incus_instance_egress_request`, `incus_instance_egress_list` and `incus_instance_egress_release` through the governed execution resource. Exercise an `allowed` request, an approved and a denied request, a lost reply during the ACL update with no resend, and release.
+- [ ] 4.2 Add `incus_instance_egress_request` and `incus_instance_egress_release` through the governed execution resource, and `incus_instance_egress_list` as a registered read. Exercise an `allowed` request, an approved and a denied request, a lost reply during the ACL update with no resend, and release. For a request with host and network grants, verify the step stays `indeterminate` while only the ACL or only the proxy reports the admitted state. Verify that listing needs a read grant and changes nothing.
 - [ ] 4.3 Apply expiry, owner revocation and policy narrowing. Verify proxied connections close and connection-tracking entries are deleted.
-- [ ] 4.4 Report proxy refusals and logged ACL rejections as aggregated feed events without URLs or payloads.
+- [ ] 4.4 Report proxy refusals and logged ACL rejections as aggregated `refusal` journal entries and feed events without URLs or payloads.
 
 ## 5. Macus integration
 
