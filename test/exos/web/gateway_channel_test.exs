@@ -58,7 +58,7 @@ defmodule ExOS.Web.GatewayChannelTest do
       "input" => GatewayReadFixture.input()
     }
 
-    body = %{"dispatch_id" => assertion_id(), "steps" => [step]}
+    body = %{"dispatch_id" => assertion_id(), "nonce" => nonce(), "steps" => [step]}
     bytes = Jason.encode!(body)
     headers = [{"content-type", "application/json"}]
 
@@ -80,7 +80,7 @@ defmodule ExOS.Web.GatewayChannelTest do
     request = signed_request(signed, key, headers)
     {:ok, admission} = Admission.admit(request)
     {:ok, delivery} = Admission.deliver(request, admission.journal_sequence)
-    {:ok, receipt} = Executions.submit(delivery, body)
+    {:ok, receipt} = Executions.submit(%{delivery | body: bytes}, body)
     receipt
   end
 

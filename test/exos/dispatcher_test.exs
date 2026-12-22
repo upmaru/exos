@@ -86,6 +86,7 @@ defmodule ExOS.DispatcherTest do
   @input %{"name" => "example"}
 
   setup do
+    provision_reader()
     Process.register(self(), __MODULE__)
     previous = Application.fetch_env(:exos, Dispatcher)
 
@@ -313,7 +314,7 @@ defmodule ExOS.DispatcherTest do
       :erlang.trace(pool, false, [:procs])
     end
 
-    assert [%Entry{kind: "capability_denied"}] = Repo.all(Entry)
+    assert [%Entry{kind: "policy"}, %Entry{kind: "capability_denied"}] = Repo.all(Entry)
     refute_received {:called, _, _}
   end
 
@@ -362,7 +363,8 @@ defmodule ExOS.DispatcherTest do
                "code" => "ok"
              }
 
-      assert {:ok, 4} = Journal.verify_chain()
+      # The reader key's policy entry comes first.
+      assert {:ok, 5} = Journal.verify_chain()
     end
 
     test "a failed intent write stops the read before the handler" do

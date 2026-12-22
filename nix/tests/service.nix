@@ -106,6 +106,10 @@ pkgs.testers.runNixOSTest {
             "true = :mldsa65 in :crypto.supports(:public_keys)'"
         )
 
+    # Operations need a reader key to seal what they record. The seed holds only
+    # public keys, so releases running beside the service can share a copy.
+    machine.succeed("install -m 0444 /var/lib/exos-seed/seed.json /run/test-seed.json")
+
     with subtest("Inspection and approved writes work without standard shells"):
         machine.succeed(
             "systemd-run --quiet --wait --pipe -p User=exos -p Group=exos "
@@ -113,7 +117,7 @@ pkgs.testers.runNixOSTest {
             "-p 'InaccessiblePaths=/bin /run/current-system/sw/bin' "
             "${pkgs.coreutils}/bin/env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused "
             "RELEASE_TMP=/var/lib/exos-structured EXOS_STATE_DIRECTORY=/var/lib/exos-structured "
-            "EXOS_HTTP_SOCKET=/var/lib/exos-structured/http.sock "
+            "EXOS_HTTP_SOCKET=/var/lib/exos-structured/http.sock EXOS_SEED_FILE=/run/test-seed.json "
             "${release}/bin/exos eval 'Code.eval_file(\"${./structured.exs}\")'"
         )
 
@@ -132,6 +136,7 @@ pkgs.testers.runNixOSTest {
             "${pkgs.util-linux}/bin/setpriv --reuid=exos --regid=exos --clear-groups "
             "env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/var/lib/profile-test "
             "EXOS_STATE_DIRECTORY=/var/lib/profile-test EXOS_HTTP_SOCKET=/var/lib/profile-test/http.sock "
+            "EXOS_SEED_FILE=/run/test-seed.json "
             "EXOS_TEST_SYSTEM=x86_64-linux EXOS_TEST_LOCK=${../../flake.lock} "
             "EXOS_TEST_LUA53=${lua53} EXOS_TEST_LUA54=${lua54} "
             "${release}/bin/exos eval 'Code.eval_file(\"${./profiles.exs}\")'"
@@ -145,6 +150,7 @@ pkgs.testers.runNixOSTest {
                 "${pkgs.util-linux}/bin/setpriv --reuid=exos --regid=exos --clear-groups "
                 "env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/var/lib/profile-recovery "
                 "EXOS_STATE_DIRECTORY=/var/lib/profile-recovery EXOS_HTTP_SOCKET=/var/lib/profile-recovery/http.sock "
+                "EXOS_SEED_FILE=/run/test-seed.json "
                 "EXOS_TEST_SYSTEM=x86_64-linux EXOS_TEST_LOCK=${../../flake.lock} "
                 f"EXOS_TEST_LUA53=${lua53} EXOS_TEST_PHASE={phase} "
                 "${release}/bin/exos eval 'Code.eval_file(\"${./recovery.exs}\")'"
@@ -168,6 +174,7 @@ pkgs.testers.runNixOSTest {
             "${pkgs.util-linux}/bin/setpriv --reuid=exos --regid=exos --clear-groups "
             "env RELEASE_DISTRIBUTION=none RELEASE_COOKIE=unused RELEASE_TMP=/var/lib/git-test "
             "EXOS_STATE_DIRECTORY=/var/lib/git-test EXOS_HTTP_SOCKET=/var/lib/git-test/http.sock "
+            "EXOS_SEED_FILE=/run/test-seed.json "
             "EXOS_TEST_SYSTEM=x86_64-linux EXOS_TEST_LOCK=${../../flake.lock} "
             f"EXOS_TEST_BUNDLE=${packageBundle} EXOS_TEST_PHASE={phase} {channel} "
             "EXOS_TEST_ECHO=${echo}/bin/echo "
@@ -312,6 +319,17 @@ pkgs.testers.runNixOSTest {
         return receipt
 
     baseline = inspect_service("baseline")
+
+    with subtest("The journal keeps the signed request and its response sealed"):
+        sealed = machine.succeed(
+            "sqlite3 -readonly /var/lib/exos/exos.db \"SELECT e.kind FROM journal_entries e "
+            "JOIN journal_contents c ON c.journal_sequence = e.sequence "
+            f"WHERE json_extract(e.metadata, '$.execution_id') = '{baseline}' ORDER BY e.sequence\""
+        ).split()
+        t.assertEqual(sealed, ["request", "capability_outcome"])
+        machine.succeed("sqlite3 -readonly /var/lib/exos/exos.db .dump > /tmp/journal.sql")
+        machine.succeed("grep -q system.sample /tmp/journal.sql")
+        machine.fail("grep -qE 'memory_total_bytes|\"nonce\"' /tmp/journal.sql")
 
     with subtest("Restarts after its BEAM is killed and keeps the replay window"):
         original = beam_pid()

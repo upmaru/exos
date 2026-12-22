@@ -1,24 +1,32 @@
 defmodule ExOS.Capability.Audit do
   @moduledoc """
-  Durable metadata for capability dispatch. Entries include operation
-  identifiers, plan digests, decisions and stable outcome codes. Arguments,
-  results and diagnostics stay out of journal metadata.
+  Durable record of capability dispatch. Metadata holds operation identifiers,
+  plan digests, decisions and stable outcome codes. Arguments and results are
+  only ever stored as content sealed to the reader key: a local caller's input
+  with its intent or denial, and the response with its outcome. A gateway's
+  input is already sealed in the `request` entry of its submission.
   """
 
   import Ecto.Query
 
-  alias ExOS.Capability
+  alias ExOS.{CanonicalJSON, Capability}
   alias ExOS.Capability.Policy
   alias ExOS.Executions.Execution
   alias ExOS.Journal
-  alias ExOS.Journal.{Entry, Projection}
+  alias ExOS.Journal.{Content, Entry, Projection}
   alias ExOS.{Repo, UUIDv7}
 
   @kinds ~w(capability_denied capability_intent capability_outcome approval_requested approval_decided approval_expired)
 
   @doc false
-  def reject(caller, operation_id, id, code, execution_id \\ nil)
-      when code in [:unavailable, :invalid_input, :approval_required, :limit_exceeded] do
+  def reject(caller, operation_id, id, code, execution_id \\ nil, request \\ nil)
+      when code in [
+             :unavailable,
+             :invalid_input,
+             :approval_required,
+             :limit_exceeded,
+             :reader_key_unavailable
+           ] do
     identity =
       case Policy.identity(caller) do
         {:ok, fields} -> fields
@@ -31,14 +39,23 @@ defmodule ExOS.Capability.Audit do
       "code" => Atom.to_string(code)
     }
 
-    with {:ok, _} <- append(identity, "capability_denied", link(metadata, execution_id)),
-         do: {:error, code}
+    attrs = attrs(identity, "capability_denied", link(metadata, execution_id))
+
+    # Without a reader key the denial is still recorded, only without its input.
+    recorded =
+      with {:error, :reader_key_unavailable} <-
+             Content.with_sealed(request, &commit(Map.put(attrs, :content, &1))),
+           do: commit(attrs)
+
+    with {:ok, _} <- recorded, do: {:error, code}
   end
 
   @doc false
-  def intent(context, %{effects: :read_only} = descriptor) do
-    metadata = intent_metadata(context, descriptor)
-    append(context, "capability_intent", metadata)
+  def intent(context, %{effects: :read_only} = descriptor, content) do
+    context
+    |> attrs("capability_intent", intent_metadata(context, descriptor))
+    |> Map.put(:content, content)
+    |> commit()
   end
 
   defp link(metadata, nil), do: metadata
@@ -55,8 +72,30 @@ defmodule ExOS.Capability.Audit do
     |> link(context[:execution_id])
   end
 
+  # A result is released only once it is recorded. If the reader key is withdrawn
+  # while the handler runs, the outcome is `withheld` and the entry says why.
   @doc false
-  def finish(%Entry{kind: "capability_intent"} = intent, outcome) do
+  def finish(%Entry{kind: "capability_intent"} = intent, {:ok, result} = outcome, withheld) do
+    attrs = outcome_attrs(intent, outcome)
+
+    result
+    |> CanonicalJSON.encode!()
+    |> Content.with_sealed(&commit(Map.put(attrs, :content, &1)))
+    |> case do
+      {:ok, _} ->
+        outcome
+
+      {:error, :reader_key_unavailable} ->
+        attrs = outcome_attrs(intent, {:error, withheld})
+        attrs = put_in(attrs, [:metadata, "withheld"], "reader_key_unavailable")
+        with {:ok, _} <- commit(attrs), do: {:error, withheld}
+
+      error ->
+        error
+    end
+  end
+
+  def finish(%Entry{kind: "capability_intent"} = intent, outcome, _) do
     with {:ok, _} <- commit(outcome_attrs(intent, outcome)) do
       if outcome == :revoked, do: {:error, :unavailable}, else: outcome
     end
@@ -148,10 +187,6 @@ defmodule ExOS.Capability.Audit do
             ],
        do: Atom.to_string(reason)
 
-  defp append(identity, kind, metadata) do
-    commit(attrs(identity, kind, metadata))
-  end
-
   defp commit(%{metadata: %{"execution_id" => _}} = attrs) do
     Journal.Writer.run(fn -> append_and_project(attrs) end)
   end
@@ -164,11 +199,18 @@ defmodule ExOS.Capability.Audit do
   def append_and_project(attrs, now) do
     attrs = bind_step(attrs)
 
-    with {:ok, entry} <- Journal.append_in_transaction(attrs, now),
+    with {:ok, _} <- require_reader(attrs),
+         {:ok, entry} <- Journal.append_in_transaction(attrs, now),
          :ok <- Execution.project(entry, attrs.metadata) do
       {:ok, entry}
     end
   end
+
+  # A gateway's input is sealed already, so its intent carries no content for the
+  # journal to check. Check here, under the write lock, or work could start after
+  # the key was withdrawn while the intent was queued.
+  defp require_reader(%{kind: "capability_intent"}), do: Content.require_reader()
+  defp require_reader(_), do: {:ok, nil}
 
   defp bind_step(%{metadata: %{"execution_id" => id}} = attrs) do
     record = Projection.checked(Execution, id)
@@ -222,7 +264,7 @@ defmodule ExOS.Capability.Audit do
       entry
       |> Journal.metadata()
       |> Map.take(
-        ~w(correlation_id operation_id contract_version decision intent_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery execution_id)
+        ~w(correlation_id operation_id contract_version decision intent_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery withheld execution_id)
       )
 
     entry

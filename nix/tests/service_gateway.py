@@ -63,7 +63,10 @@ def request(path, method, route, headers, expected, body=None):
 
 def inspect(openssl, key, path):
     step = {"step_id": "one", "operation_id": "system.sample", "contract_version": "2", "input": {}}
-    body = json.dumps({"dispatch_id": secrets.token_hex(16), "steps": [step]}).encode()
+    submission = {
+        "dispatch_id": secrets.token_hex(16), "nonce": secrets.token_urlsafe(16), "steps": [step],
+    }
+    body = json.dumps(submission).encode()
     headers = {
         "content-type": "application/json",
         "exos-assertion": sign(openssl, key, secrets.token_hex(16), body),

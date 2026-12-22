@@ -59,6 +59,7 @@ defmodule ExOS.CapabilityPolicyTest do
   @grant_b %{resources: @b, permissions: @permissions}
 
   setup do
+    provision_reader()
     Process.register(self(), __MODULE__)
     previous = Application.fetch_env(:exos, Dispatcher)
 
@@ -90,22 +91,24 @@ defmodule ExOS.CapabilityPolicyTest do
     refute_received {:called, _, _}
   end
 
-  test "cross-profile denial is attributable without storing arguments" do
+  test "cross-profile denial is attributable and keeps its arguments sealed" do
     input = Map.merge(@a, %{"profile" => "private-profile", "query" => "secret"})
     assert {:error, %{code: :unavailable, correlation_id: id}} = read(@caller, input)
     refute_received {:called, _, _}
-    assert [entry] = Repo.all(Entry)
+    assert [%{kind: "policy"}, entry] = Repo.all(Entry)
 
     assert %{kind: "capability_denied", principal: "alice", gateway: "local", target: "pi"} =
              entry
 
-    assert Journal.metadata(entry) == %{
+    assert Map.delete(Journal.metadata(entry), "content") == %{
              "code" => "unavailable",
              "correlation_id" => id,
              "operation_id" => @operation
            }
 
-    assert {:ok, 1} = Journal.verify_chain()
+    refute entry.metadata =~ "private-profile"
+    assert %{"input" => ^input} = entry |> open_content() |> Jason.decode!()
+    assert {:ok, 2} = Journal.verify_chain()
   end
 
   test "revoking one resource after discovery preserves only the remaining grant" do

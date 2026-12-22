@@ -3,6 +3,7 @@ defmodule ExOS.Application do
   use Application
   require Logger
 
+  alias ExOS.Capability.Approvals
   alias ExOS.{Crypto, StateDirectory}
   alias ExOS.Web.Endpoint
 
@@ -16,6 +17,7 @@ defmodule ExOS.Application do
     Logger.info("Starting ExOS #{version}")
 
     :ok = prepare!()
+    :ok = Approvals.create_plan_key()
 
     children = [
       ExOS.Repo,

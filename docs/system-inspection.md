@@ -27,6 +27,7 @@ Sign a new `POST /executions` with API version `"1"` and sorted scopes `["execut
 ```json
 {
   "dispatch_id": "host_read_42",
+  "nonce": "3q2-7wAAECAwQFBgcICQoL",
   "steps": [{"step_id":"sample","operation_id":"system.sample","contract_version":"2","input":{}}]
 }
 ```

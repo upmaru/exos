@@ -53,9 +53,10 @@ defmodule ExOS.DataCase do
     end
   end
 
-  defp wait_for_intent(_, _, 0), do: flunk("dispatch did not reach the journal writer")
+  @doc "Waits until `pid` has a job queued at a suspended writer."
+  def wait_for_intent(_, _, 0), do: flunk("dispatch did not reach the journal writer")
 
-  defp wait_for_intent(writer, pid, attempts) do
+  def wait_for_intent(writer, pid, attempts) do
     {:messages, messages} = Process.info(writer, :messages)
 
     unless Enum.any?(messages, &match?({:"$gen_call", {^pid, _}, _}, &1)) do

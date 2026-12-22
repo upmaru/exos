@@ -33,6 +33,8 @@ defmodule ExOS.PackageTest do
   @input %{"profile" => "dev", "name" => "git", "revision" => @pin["rev"]}
 
   setup do
+    provision_reader()
+
     previous =
       for module <- [Dispatcher, Package, Approvals, Audit],
           do: {module, Application.fetch_env(:exos, module)}

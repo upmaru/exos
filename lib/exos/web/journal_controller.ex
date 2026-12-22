@@ -1,6 +1,7 @@
 defmodule ExOS.Web.JournalController do
   @moduledoc "Private, signed journal requests. Return only canonical entry fields and hashes."
   use Phoenix.Controller, formats: [:json], log: false
+  alias ExOS.Admission
   alias ExOS.Admission.Error
   alias ExOS.Journal.Reader
   alias ExOS.Web.AdmissionController
@@ -45,8 +46,14 @@ defmodule ExOS.Web.JournalController do
   defp reply(conn, _, {:error, :invalid_cursor}), do: fail(conn, 400, :invalid_cursor)
   defp reply(conn, _, _), do: AdmissionController.refused(conn, Error.new(:journal_unavailable))
   defp expired?(a), do: a.deadline <= System.system_time(:millisecond)
-  defp expired(conn), do: AdmissionController.refused(conn, Error.new(:assertion_expired))
 
-  defp fail(conn, status, code),
-    do: conn |> put_status(status) |> json(%{error: %{code: code, retryable: false}})
+  defp expired(conn) do
+    Admission.refused(conn.assigns.admitted, :assertion_expired)
+    AdmissionController.refused(conn, Error.new(:assertion_expired))
+  end
+
+  defp fail(conn, status, code) do
+    Admission.refused(conn.assigns.admitted, code)
+    conn |> put_status(status) |> json(%{error: %{code: code, retryable: false}})
+  end
 end

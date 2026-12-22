@@ -22,7 +22,7 @@ ExOS SHALL keep an append-only journal in a SQLite database in its protected sta
 
 ### Requirement: Every action and response recorded in full
 
-ExOS SHALL journal every governed request, plan, policy decision, approval request and decision, admission, submission, stage change and result, every registered agent read with its response, every catalog search with its query and returned operation IDs, every refusal, every policy, mode and provider change, and every journal maintenance event. Content SHALL include complete operation inputs, including environment values and stdin, and complete responses, including command output, file contents and error bodies, up to each operation's own bounds. Metadata SHALL NOT include content.
+ExOS SHALL journal every governed request, plan, policy decision, approval request and decision, admission, submission, stage change and result, every registered agent read with its response, every catalog search with its query and returned operation IDs, every refusal, every policy, mode and provider change, and every journal maintenance event. Content SHALL include complete operation inputs, including environment values and stdin, and complete responses, including command output, file contents and error bodies, up to each operation's own bounds. ExOS SHALL release a response only after the entry that records it commits. For a request that a context refuses after admission, ExOS SHALL record the signed body up to 64 KiB. Metadata SHALL NOT include content.
 
 #### Scenario: Command with output
 
@@ -39,9 +39,19 @@ ExOS SHALL journal every governed request, plan, policy decision, approval reque
 - **WHEN** policy refuses a request
 - **THEN** the journal holds the request and a refusal entry naming the reason and the policy identity
 
+#### Scenario: Catalog search
+
+- **WHEN** a gateway searches the catalog
+- **THEN** the journal holds the query and the returned operation IDs as sealed content, and ExOS answers only after that entry commits
+
+#### Scenario: Reader key withdrawn while a handler runs
+
+- **WHEN** the reader key is withdrawn before the response of a running operation is recorded
+- **THEN** ExOS withholds the response, records that it was withheld, and reports a mutation as indeterminate
+
 ### Requirement: Content sealed to the reader key
 
-ExOS SHALL encrypt each entry's content to a reader public key that the gateway provisions, using a separate `exos-seal/1` envelope with a fresh X-Wing encapsulation per content item, so that ExOS cannot decrypt content after writing it. The seal context SHALL bind the host and a content ID that the entry's metadata names. The entry SHALL chain the digest of the envelope, and metadata SHALL carry the plaintext length and reader key ID. ExOS SHALL NOT store a digest of the plaintext for sealed content. ExOS SHALL refuse a seed whose reader key is not a usable X-Wing public key. When no reader key is provisioned, ExOS SHALL refuse governed operations that produce content. A reader key rotation SHALL be journaled, and earlier content SHALL stay sealed to its original key.
+ExOS SHALL encrypt each entry's content to a reader public key that the gateway provisions, using a separate `exos-seal/1` envelope with a fresh X-Wing encapsulation per content item, so that ExOS cannot decrypt content after writing it. The seal context SHALL bind the host and a content ID that the entry's metadata names. The entry SHALL chain the digest of the envelope, and metadata SHALL carry the plaintext length and reader key ID. ExOS SHALL NOT store a digest that confirms a guess at sealed content. A gateway SHALL put a fresh `nonce` of at least 128 random bits in every execution and search body, so that the signed body digest cannot confirm a guess at the rest. ExOS SHALL store the nonce only in sealed content and SHALL refuse a new submission or a search without a well-formed one. Approval plan digests SHALL be keyed with a secret that ExOS never stores. ExOS SHALL refuse a seed whose reader key is not a usable X-Wing public key. When no reader key is provisioned, ExOS SHALL refuse operations, dry runs and catalog searches. A reader key rotation SHALL be journaled, and earlier content SHALL stay sealed to its original key.
 
 #### Scenario: Copied appliance disk
 
@@ -51,12 +61,23 @@ ExOS SHALL encrypt each entry's content to a reader public key that the gateway 
 #### Scenario: No reader key
 
 - **WHEN** a governed command is submitted on a host with no reader key provisioned
-- **THEN** ExOS refuses it before admission and runs nothing
+- **THEN** ExOS refuses it before recording a receipt and runs nothing
+- **AND** the same dispatch is accepted once a reader key is provisioned
 
 #### Scenario: Guessing short content
 
 - **WHEN** someone with a copy of the database hashes likely values of a short result
 - **THEN** no stored value confirms any guess
+
+#### Scenario: Guessing part of a request
+
+- **WHEN** someone with a copy of the database knows every field of a submission except a secret and the nonce
+- **THEN** neither the stored request digest nor a plan digest confirms a guess at the secret
+
+#### Scenario: Submission without a nonce
+
+- **WHEN** a gateway submits a new dispatch whose body has no `nonce`, or one shorter than 128 bits
+- **THEN** ExOS refuses it and records no receipt
 
 #### Scenario: Envelope moved to another entry
 

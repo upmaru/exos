@@ -2,6 +2,7 @@ defmodule ExOS.Web.ExecutionController do
   @moduledoc "Single-step submissions and own-execution receipts for admitted gateway calls."
   use Phoenix.Controller, formats: [:json], log: false
 
+  alias ExOS.Admission
   alias ExOS.Admission.Error
   alias ExOS.Executions
   alias ExOS.Web.AdmissionController
@@ -47,6 +48,7 @@ defmodule ExOS.Web.ExecutionController do
   defp submission_status("approval_required"), do: 403
   defp submission_status(code) when code in ["unavailable", "not_found"], do: 404
   defp submission_status("limit_exceeded"), do: 429
+  defp submission_status("reader_key_unavailable"), do: 503
   defp submission_status(_), do: 500
 
   defp receipt(e) do
@@ -74,11 +76,17 @@ defmodule ExOS.Web.ExecutionController do
 
   defp refuse(conn, code) when is_map_key(@errors, code) do
     {status, message} = Map.fetch!(@errors, code)
+    Admission.refused(conn.assigns.admitted, code)
 
     conn
     |> put_status(status)
     |> json(%{error: %{code: code, message: message, retryable: false}})
   end
 
-  defp refuse(conn, code), do: AdmissionController.refused(conn, Error.new(code))
+  defp refuse(conn, code) do
+    if code in [:assertion_expired, :reader_key_unavailable],
+      do: Admission.refused(conn.assigns.admitted, code)
+
+    AdmissionController.refused(conn, Error.new(code))
+  end
 end

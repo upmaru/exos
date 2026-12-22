@@ -37,20 +37,29 @@ Execution, step, approval and receipt tables are projections that ExOS updates i
 | --- | --- | --- |
 | `routed_request` | Gateway admission consumes the signed assertion | None. Record the verified request binding without credentials |
 | `execution_recorded`, `execution_not_submitted` | Intake records a receipt or closes it at its original deadline | None. A receipt alone grants no provider authority |
-| `request` | ExOS records an authenticated submission | Complete operation input, including environment values and stdin |
+| `request` | ExOS records an authenticated submission, or a context refuses a request it had admitted | The exact signed body, with the complete operation input including environment values and stdin |
 | `plan` | Preparation completes | Canonical plan |
 | `decision` | Policy is evaluated | None. Metadata lists the matched grants and policy identity |
-| `approval_requested`, `approval_decided` | An approval is requested, decided or expires | Preview |
+| `approval_requested`, `approval_decided` | An approval is requested or decided | Preview |
+| `approval_expired` | An attempt observes that an approval expired | None |
 | `admission`, `submission` | A step is admitted and sent to the provider | None |
 | `stage` | A step changes stage | None. Metadata carries native operation IDs |
 | `result` | A step finishes or becomes indeterminate | Complete response, including output, file contents and error bodies |
-| `read` | ExOS answers a registered agent read | Complete input and response |
+| `capability_intent` | A registered read or approved mutation is admitted | None for a gateway submission, whose `request` holds the input. The complete input for a trusted local caller |
+| `capability_outcome` | That read or mutation ends | Complete response. None when the handler returned only an error code, which metadata holds |
+| `capability_denied` | A registered operation is refused before its handler runs | As for `capability_intent` |
 | `search` | ExOS answers `POST /catalog/search` for a gateway | The query and the returned operation IDs |
 | `refusal` | A request is refused, a kernel rule refuses a file access, or egress is refused | None. Metadata carries the reason |
 | `policy` | The mode, baseline, owner grants or enrollment change | The policy document |
 | `provider` | A provider is activated, withdrawn or replaced | None |
 | `ungoverned_change` | Incus reports a lifecycle event that ExOS did not cause | The Incus event |
 | `journal` | Retention prunes content, the follower has a gap, or a checkpoint is issued | None |
+
+A registered read has no kind of its own. Its input must be durable before the handler runs, so it is recorded like a mutation: the input first, the response with the outcome. `plan`, `decision`, `admission`, `submission`, `stage`, `result`, `provider` and `ungoverned_change` belong to provider steps and arrive with `add-governed-incus-providers`.
+
+**Record before release.** ExOS returns a response only after the entry holding it commits. If the reader key is withdrawn while a handler runs, the response is withheld. The outcome entry says `"withheld": "reader_key_unavailable"` and its code is `failed` for a read and `indeterminate` for a mutation, whose effect may have happened.
+
+**Refused requests.** A context that refuses an admitted request journals the signed body as a `request` entry and then the `refusal` with its reason, in one transaction. No contract bounds such a body, so one over 64 KiB is left out and the refusal still recorded. The `routed_request` entry has its length.
 
 Content is bounded by the operations themselves. The exec composite caps output at 64 KiB per stream and stdin at 64 KiB, and file operations are bounded by their contracts. The journal adds no truncation of its own beyond those bounds. Metadata never includes content, so a log line, feed event or telemetry record built from metadata cannot leak it.
 
@@ -60,6 +69,8 @@ ExOS stores content separately from metadata, encrypted to a reader public key t
 
 - **Context.** The seal context is `journal/<host ID>/<content ID>`, where the content ID is a UUIDv7 in the entry's metadata. An envelope therefore opens only as the content of the entry that names it.
 - **Digest.** `content_sha256` is the SHA-256 of the envelope, not of the plaintext. A plaintext digest would let anyone holding a copy of the database confirm a guess at short content, such as a PIN or a one-word answer. A reader checks the envelope against the chain, and AES-GCM then authenticates the plaintext.
+- **Request digest.** The signed assertion binds the SHA-256 of the body, and `routed_request` and `execution_recorded` keep it to match redeliveries and rebuild receipts. That is a digest of sealed plaintext, so it must cover something nobody can guess. Every `POST /executions` and `POST /catalog/search` body therefore carries a `nonce` of at least 128 random bits as unpadded base64url. ExOS stores the nonce only inside the sealed request and refuses a new submission or a search without one. It cannot detect a predictable nonce, so generating it is the gateway's duty. A redelivery repeats the signed body, nonce included. A receipt recorded before nonces were required can still be recovered.
+- **Plan digest.** `plan_sha256` is an HMAC-SHA-256 of the preview under a key that ExOS creates at start and never stores. A pending approval therefore lapses at a restart. Approvals live for at most five minutes, and a lapsed one has no effect. Provider plans in `add-governed-incus-providers` need the same property and must survive a restart, so they will need their own random value inside the canonical plan.
 - **Metadata.** `content` holds the content ID, plaintext length and reader key ID. The length stays visible.
 - **Reader key.** The seed's optional `reader` object is `{"alg": "X-Wing", "public_key": <unpadded base64url of 1,216 bytes>}`. Its key ID is the lowercase hex SHA-256 of the public key, so two keys can never share one. An unusable reader key invalidates the whole seed, like an unusable gateway key.
 
@@ -69,7 +80,7 @@ ExOS stores content separately from metadata, encrypted to a reader public key t
 | `enrolled` | The central authority's key service |
 | `standalone` | A local operator key outside the ExOS service account |
 
-A reader key rotation is a `policy` entry with the event `reader_key`, the new key ID and the previous one. A withdrawn key has only the previous one. ExOS writes it at start, on a seed reload and at the latest in the transaction that first stores content sealed to the new key. It refuses content sealed to a key that is no longer current, and the caller seals it again. Content already written stays sealed to its original key, and the gateway keeps retired private keys for as long as retention keeps the content. If no reader key is provisioned, ExOS refuses governed operations that produce content rather than recording them without it.
+A reader key rotation is a `policy` entry with the event `reader_key`, the new key ID and the previous one. A withdrawn key has only the previous one. ExOS writes it at start, on a seed reload and at the latest in the transaction that first stores content sealed to the new key. It refuses content sealed to a key that is no longer current, and the caller seals it again. Content already written stays sealed to its original key, and the gateway keeps retired private keys for as long as retention keeps the content. If no reader key is provisioned, ExOS refuses every operation, dry run and catalog search rather than recording it without content. It refuses a submission before its receipt, so the gateway can send the same dispatch again once a key exists. Recovery of an existing receipt and refusals need no key.
 
 ExOS's own recovery never needs content. Reconciliation uses native operation IDs, digests and stages from metadata. A submitter who lost a reply reads the sealed result through the gateway like any other authorized reader.
 

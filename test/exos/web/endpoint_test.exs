@@ -11,6 +11,7 @@ defmodule ExOS.Web.EndpointTest do
 
   @submission Jason.encode!(%{
                 "dispatch_id" => "gateway-test",
+                "nonce" => "bm9uY2Utbm9uY2Utbm9uYw",
                 "steps" => [
                   %{
                     "step_id" => "read",
@@ -202,7 +203,9 @@ defmodule ExOS.Web.EndpointTest do
   end
 
   defp write_seed(file, keys) do
-    File.write!(file, Jason.encode!(seed_document([{"macus", keys}])))
+    {reader, _} = reader()
+    overrides = %{"reader" => ExOS.SealReader.document(reader)}
+    File.write!(file, Jason.encode!(seed_document([{"macus", keys}], overrides)))
   end
 
   defp sign_submission(key, overrides \\ %{}) do

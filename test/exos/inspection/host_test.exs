@@ -1,6 +1,8 @@
 defmodule ExOS.Inspection.HostTest do
   use ExOS.DataCase
 
+  setup do: provision_reader()
+
   alias ExOS.Capability.{Registry, Schema}
   alias ExOS.{Catalog, Dispatcher}
   alias ExOS.Inspection.{Host, Linux, Runtime}

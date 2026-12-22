@@ -23,6 +23,8 @@ defmodule ExOS.Process.ControlTest do
   @resources %{"workspace" => "project", "sha256" => String.duplicate("a", 64)}
 
   setup %{tmp_dir: tmp} do
+    provision_reader()
+
     previous =
       for key <- [Resolver, Dispatcher, Approvals, Fixture],
           do: {key, Application.fetch_env(:exos, key)}

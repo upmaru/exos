@@ -42,7 +42,12 @@ defmodule ExOS.Web.ExecutionControllerTest do
     "contract_version" => "1",
     "input" => @input
   }
-  @submission %{"dispatch_id" => "dispatch-first", "steps" => [@step]}
+  @nonce "bm9uY2Utbm9uY2Utbm9uYw"
+  @submission %{
+    "dispatch_id" => "dispatch-first",
+    "nonce" => @nonce,
+    "steps" => [@step]
+  }
   @scopes ["executions.read", "executions.submit"]
 
   setup do
@@ -127,7 +132,12 @@ defmodule ExOS.Web.ExecutionControllerTest do
     test "own pages hide other principals and operator pages require both grants", %{key: key} do
       assert %{"execution_id" => id} = json_response(submit(key), 202)
 
-      assert %{"entries" => [%{"metadata" => %{"execution_id" => ^id}}]} =
+      assert %{
+               "entries" => [
+                 %{"kind" => "request", "metadata" => %{"execution_id" => ^id}},
+                 %{"kind" => "execution_recorded", "metadata" => %{"execution_id" => ^id}}
+               ]
+             } =
                json_response(status(key, "/journal"), 200)
 
       assert %{"entries" => []} =
@@ -219,7 +229,7 @@ defmodule ExOS.Web.ExecutionControllerTest do
       scopes = %{"scopes" => ["environment.read" | @scopes]}
 
       for op <- ["environment.list", "environment.describe"] do
-        query = Jason.encode!(%{"query" => op})
+        query = Jason.encode!(%{"nonce" => nonce(), "query" => op})
         conn = delivery(key, "POST", "/catalog/search", query, scopes)
         response = post(conn, "/catalog/search", query)
 
@@ -440,7 +450,7 @@ defmodule ExOS.Web.ExecutionControllerTest do
     end
 
     test "a grant revoked after catalog search blocks a direct submission", %{key: key} do
-      query = Jason.encode!(%{"query" => "fixture.read"})
+      query = Jason.encode!(%{"nonce" => nonce(), "query" => "fixture.read"})
 
       conn =
         delivery(key, "POST", "/catalog/search", query, %{"scopes" => GatewayReadFixture.scopes()})
@@ -656,7 +666,7 @@ defmodule ExOS.Web.ExecutionControllerTest do
 
     submit(
       key,
-      %{"dispatch_id" => dispatch_id, "steps" => [step]},
+      %{"dispatch_id" => dispatch_id, "nonce" => @nonce, "steps" => [step]},
       Map.put_new(extra, "scopes", GatewayReadFixture.scopes())
     )
   end
@@ -727,7 +737,8 @@ defmodule ExOS.Web.ExecutionControllerTest do
     assert entry.kind == "execution_recorded"
     assert %{"execution_id" => ^id, "admission_sequence" => 1} = Journal.metadata(entry)
     refute entry.metadata =~ "private-workload-name"
-    assert {:ok, 2} = Journal.verify_chain()
+    # Admission, the reader key's policy entry, the sealed request and the receipt.
+    assert {:ok, 4} = Journal.verify_chain()
     assert json_response(status(key, path), 200) == receipt
 
     assert %{"error" => %{"code" => "execution_not_found"}} =
@@ -767,7 +778,7 @@ defmodule ExOS.Web.ExecutionControllerTest do
     assert [id] = Enum.uniq(ids)
     assert Repo.one!(Execution).id == id
     assert Repo.get_by!(Entry, kind: "execution_recorded")
-    assert {:ok, 6} == Journal.verify_chain()
+    assert {:ok, 8} == Journal.verify_chain()
   end
 
   test "the verified inline body alone determines the submission", %{key: key} do
@@ -881,8 +892,8 @@ defmodule ExOS.Web.ExecutionControllerTest do
     assert Repo.get_by!(Entry, kind: "execution_not_submitted").sequence ==
              closed["journal_sequence"]
 
-    assert {:ok, 5} = Journal.verify_chain()
-    assert {:ok, 5} = Replay.rebuild()
+    assert {:ok, 7} = Journal.verify_chain()
+    assert {:ok, 7} = Replay.rebuild()
     assert json_response(submit(key), 202) == closed
   end
 
@@ -896,6 +907,6 @@ defmodule ExOS.Web.ExecutionControllerTest do
     assert {:ok, 1} = Journal.verify_chain()
     Repo.query!("DROP TRIGGER reject_receipt")
     assert json_response(submit(key), 202)
-    assert {:ok, 3} = Journal.verify_chain()
+    assert {:ok, 5} = Journal.verify_chain()
   end
 end
