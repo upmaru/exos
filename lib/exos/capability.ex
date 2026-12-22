@@ -1,0 +1,139 @@
+defmodule ExOS.Capability do
+  @moduledoc """
+  Contract for trusted, host-installed reads and approval-gated destructive operations.
+  The implementing module is the private binding. Every descriptor field is public.
+  """
+
+  alias ExOS.Capability.Schema
+
+  @type context :: %{
+          optional(:scopes) => [String.t()],
+          optional(:current?) => (-> boolean()),
+          optional(:package) => %{
+            executable: Path.t(),
+            root: Path.t(),
+            version: String.t(),
+            generation: String.t(),
+            pin: String.t()
+          },
+          gateway: String.t(),
+          principal: String.t(),
+          target: String.t(),
+          correlation_id: ExOS.UUIDv7.t()
+        }
+  @type failure ::
+          :not_found | :unavailable | :limit_exceeded | :failed | :incomplete | :transfer_limit
+  @type descriptor :: %{
+          optional(:usage) => String.t(),
+          operation_id: String.t(),
+          contract_version: String.t(),
+          description: String.t(),
+          input_schema: map(),
+          result_schema: map(),
+          resource_fields: [String.t()],
+          permissions: [String.t()],
+          effects: :read_only | :destructive,
+          idempotent: boolean(),
+          failure_codes: [failure()],
+          approval: :none | :required,
+          rollback: :not_applicable | :unsupported
+        }
+  @callback descriptor() :: descriptor()
+  @callback execute(context(), map()) :: {:ok, map()} | {:error, failure()}
+
+  @doc "Consume a trusted local stream and confirm admission again before publication."
+  @callback execute_stream(context(), map(), Enumerable.t(), (-> boolean())) ::
+              {:ok, map()} | {:error, failure()}
+  @optional_callbacks execute_stream: 4
+
+  @doc false
+  def valid?(%{usage: text} = descriptor) do
+    is_binary(text) and byte_size(text) in 1..2048 and String.valid?(text) and
+      String.trim(text) != "" and valid?(Map.delete(descriptor, :usage))
+  end
+
+  def valid?(
+        %{
+          operation_id: id,
+          contract_version: version,
+          description: description,
+          input_schema: input,
+          result_schema: result,
+          resource_fields: fields,
+          permissions: permissions,
+          failure_codes: codes
+        } = descriptor
+      )
+      when map_size(descriptor) == 12 do
+    effects?(descriptor) and metadata?(id, version, description) and
+      Schema.valid?(input) and Schema.valid?(result, :result) and
+      resource_fields?(input, fields) and permissions?(permissions) and
+      unique_list?(
+        codes,
+        &(&1 in [:not_found, :unavailable, :limit_exceeded, :failed, :incomplete, :transfer_limit])
+      )
+  end
+
+  def valid?(_), do: false
+
+  defp effects?(%{
+         effects: :read_only,
+         idempotent: true,
+         approval: :none,
+         rollback: :not_applicable
+       }),
+       do: true
+
+  defp effects?(%{
+         effects: :destructive,
+         idempotent: false,
+         approval: :required,
+         rollback: :unsupported,
+         resource_fields: [_ | _],
+         input_schema: %{"properties" => properties}
+       })
+       when is_map(properties) do
+    Enum.all?(~w(approved approval approval_id), &(not Map.has_key?(properties, &1)))
+  end
+
+  defp effects?(_), do: false
+
+  defp resource_fields?(%{"required" => required, "properties" => properties}, fields)
+       when length(fields) <= 32 do
+    Enum.uniq(fields) == fields and
+      Enum.all?(fields, fn field ->
+        field in required and properties[field]["type"] == "string"
+      end)
+  end
+
+  defp resource_fields?(_, _), do: false
+
+  @doc false
+  def permissions?(values), do: unique_list?(values, &permission?/1)
+
+  @doc false
+  def operation_id?(id) do
+    is_binary(id) and byte_size(id) <= 128 and
+      Regex.match?(~r/\A[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+\z/, id)
+  end
+
+  defp metadata?(id, version, description)
+       when byte_size(version) <= 128 and
+              byte_size(description) in 1..1024 do
+    operation_id?(id) and
+      Regex.match?(~r/\A[A-Za-z0-9._:-]+\z/, version) and
+      String.valid?(description) and String.trim(description) != ""
+  end
+
+  defp metadata?(_, _, _), do: false
+
+  defp unique_list?(values, check) when length(values) in 1..64,
+    do: Enum.uniq(values) == values and Enum.all?(values, check)
+
+  defp unique_list?(_, _), do: false
+
+  defp permission?(value) do
+    is_binary(value) and byte_size(value) <= 128 and
+      Regex.match?(~r/\A[a-z0-9_-]+(\.[a-z0-9_-]+)*\z/, value)
+  end
+end

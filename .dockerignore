@@ -1,4 +1,12 @@
 **
 !mix.exs
+!mix.lock
+!config/
+!config/**
 !lib/
 !lib/**
+!priv/
+!priv/**
+priv/workspace
+!c_src/
+!c_src/**

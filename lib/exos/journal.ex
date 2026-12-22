@@ -1,0 +1,352 @@
+defmodule ExOS.Journal do
+  @moduledoc """
+  The append-only execution journal (`add-execution-journal`, upmaru/exos#9).
+
+  Each entry has a sequence, a time in Unix milliseconds, a kind, the target, principal
+  and gateway where known, canonical JSON metadata, an optional content digest and a
+  hash chain:
+
+      entry_hash = SHA-256("exos-journal/1" <> <<0>> <> canonical JSON of
+        sequence, recorded_at, kind, target, principal, gateway, metadata,
+        content_sha256 and previous_hash)
+
+  The first entry's `previous_hash` is 64 zeros. Database triggers refuse updates and
+  deletes. Appends fail closed: any failure is `:journal_unavailable`.
+
+  Entries include routed requests, refusals, execution receipts and capability
+  intents, denials and outcomes. The metadata API uses the same document
+  as the checkpoint verifier. Sealed content and retention are separate.
+
+  Appends go through `ExOS.Journal.Writer`, which checks caller liveness and
+  deadlines. The write functions accept its options: `:writer` (the server),
+  `:start_within` and `:timeout`.
+  """
+
+  import Ecto.Query
+
+  alias ExOS.{Assertion, CanonicalJSON, Principal, Repo}
+  alias ExOS.Journal.{AssertionUse, Entry, Replay, Writer}
+
+  @genesis String.duplicate("0", 64)
+  @domain "exos-journal/1" <> <<0>>
+
+  @doc "Appends as part of a larger write owned by the journal writer."
+  def append_in_transaction(attrs, now) do
+    if self() == Process.whereis(Writer) and Repo.in_transaction?() do
+      insert_entry(attrs, now)
+    else
+      {:error, :journal_unavailable}
+    end
+  end
+
+  @type attrs :: %{
+          required(:kind) => String.t(),
+          optional(:target) => String.t() | nil,
+          optional(:principal) => String.t() | nil,
+          optional(:gateway) => String.t() | nil,
+          optional(:metadata) => map()
+        }
+
+  @doc "Appends one entry. Options: `:now` (Unix ms) and the writer options."
+  @spec append(attrs(), keyword()) :: {:ok, Entry.t()} | {:error, :journal_unavailable}
+  def append(attrs, opts \\ []) do
+    now = Keyword.get_lazy(opts, :now, &now/0)
+
+    fn -> insert_entry(attrs, now) end
+    |> Writer.run(writer_opts(opts))
+    |> unavailable_unless([])
+  end
+
+  @doc """
+  Appends a `refusal` entry unless one with the same gateway, `assertion_id` and
+  `code` in its metadata already exists, which bounds the refusals one signed
+  assertion can add however often it is replayed. Returns `{:ok, :duplicate}` when
+  the refusal is already journaled.
+  """
+  @spec refuse(attrs(), keyword()) ::
+          {:ok, Entry.t() | :duplicate} | {:error, :journal_unavailable}
+  def refuse(%{gateway: gateway, metadata: %{"assertion_id" => id, "code" => code}} = attrs, opts)
+      when is_binary(gateway) and is_binary(id) and is_binary(code) do
+    now = Keyword.get_lazy(opts, :now, &now/0)
+
+    fn ->
+      if refused?(gateway, id, code),
+        do: {:ok, :duplicate},
+        else: insert_entry(Map.put(attrs, :kind, "refusal"), now)
+    end
+    |> Writer.run(writer_opts(opts))
+    |> unavailable_unless([])
+  end
+
+  @doc """
+  Claims an assertion ID and appends its `routed_request` entry in one transaction.
+  A second claim of the same `(gateway, assertion ID)` is `:assertion_replayed` and
+  leaves nothing behind. Expired claims are pruned in the same transaction.
+  """
+  @spec admit(Assertion.t(), map(), keyword()) ::
+          {:ok, Entry.t()}
+          | {:error, :assertion_replayed | :clock_unreliable | :journal_unavailable}
+  def admit(%Assertion{} = assertion, metadata, opts) do
+    now = Keyword.get_lazy(opts, :now, &now/0)
+    skew = Keyword.get(opts, :skew_ms, 30_000)
+
+    claim = %{
+      gateway: assertion.gateway,
+      assertion_id: assertion.id,
+      expires_at: assertion.deadline + skew
+    }
+
+    attrs = %{
+      kind: "routed_request",
+      principal: assertion.principal,
+      target: assertion.target,
+      gateway: assertion.gateway,
+      metadata: metadata
+    }
+
+    fn ->
+      with :ok <- prune_claims(now, skew),
+           :ok <- unclaimed(claim),
+           :ok <- remember_principal(assertion.principal),
+           {:ok, entry} <- insert_entry(attrs, now),
+           {:ok, _} <- claim |> Map.put(:journal_sequence, entry.sequence) |> insert_claim() do
+        {:ok, entry}
+      end
+    end
+    |> Writer.run(writer_opts(opts))
+    |> unavailable_unless([:assertion_replayed, :clock_unreliable])
+  end
+
+  # Called only for an authenticated request in the replay claim transaction.
+  defp remember_principal("system:exos"), do: {:error, :reserved_principal}
+
+  defp remember_principal(key) do
+    case Repo.get_by(Principal, key: key) do
+      nil ->
+        Repo.insert!(%Principal{key: key, kind: Principal.kind(key)})
+        :ok
+
+      %Principal{} ->
+        :ok
+    end
+  end
+
+  # Another writer job may have advanced the high-water mark since admission
+  # checked it. Recheck under the write lock, and retain every claim that could
+  # still be fresh after an allowed clock rollback.
+  defp prune_claims(now, skew) do
+    case latest_recorded_at() do
+      {:ok, latest} when is_integer(latest) and latest > now + skew ->
+        {:error, :clock_unreliable}
+
+      {:ok, _} ->
+        cutoff = now - skew
+        Repo.delete_all(from(u in AssertionUse, where: u.expires_at < ^cutoff))
+        :ok
+
+      error ->
+        error
+    end
+  end
+
+  @doc """
+  Consumes a router delivery once, without admitting the assertion twice.
+  The signed payload must be the exact one recorded by forward_auth, even
+  if the signer reused an ID. Only the replay table is mutable.
+  """
+  def take_delivery(assertion, sequence) do
+    admitted =
+      from(e in Entry,
+        where: e.sequence == ^sequence and e.kind == "routed_request",
+        where: fragment("json_extract(?, '$.assertion_sha256')", e.metadata) == ^assertion.sha256,
+        select: e.sequence
+      )
+
+    pending =
+      from(u in AssertionUse,
+        where: u.gateway == ^assertion.gateway and u.assertion_id == ^assertion.id,
+        where: u.delivered == 0 and u.journal_sequence in subquery(admitted)
+      )
+
+    case Repo.update_all(pending, set: [delivered: 1]) do
+      {1, _} -> :ok
+      _ -> {:error, :assertion_replayed}
+    end
+  rescue
+    _ -> {:error, :journal_unavailable}
+  end
+
+  @doc "The time of the latest entry, used as a persisted clock high-water mark."
+  @spec latest_recorded_at() :: {:ok, integer() | nil} | {:error, :journal_unavailable}
+  def latest_recorded_at do
+    {:ok, Repo.one(from(e in Entry, select: max(e.recorded_at)))}
+  rescue
+    _ -> {:error, :journal_unavailable}
+  end
+
+  @doc "Recomputes every entry's hash and link. Returns the last sequence or the first bad one."
+  @spec verify_chain() :: {:ok, non_neg_integer()} | {:error, {:broken_at, pos_integer()}}
+  def verify_chain do
+    with {:ok, {sequence, _}} <- verified_tip({0, @genesis}), do: {:ok, sequence}
+  end
+
+  @doc false
+  def verified_tip({sequence, hash}) do
+    Repo.transaction(
+      fn ->
+        entries = from(e in Entry, where: e.sequence > ^sequence, order_by: e.sequence)
+        verify_segment(Repo.stream(entries, max_rows: 256), sequence, hash)
+      end,
+      mode: :deferred,
+      timeout: :infinity
+    )
+  end
+
+  # A signer can race ordinary appends between its read snapshot and the
+  # writer lock. Bound that catch-up and refuse if we cannot reach the tip.
+  @doc false
+  def catch_up!({sequence, hash}) do
+    entries =
+      Repo.all(from e in Entry, where: e.sequence > ^sequence, order_by: e.sequence, limit: 65)
+
+    if length(entries) > 64, do: Repo.rollback(:journal_unavailable)
+    verify_segment(entries, sequence, hash)
+  end
+
+  defp check_anchor!(0, @genesis), do: :ok
+
+  defp check_anchor!(sequence, hash) do
+    entry = Repo.get(Entry, sequence)
+
+    unless entry && entry.entry_hash == hash && valid?(entry),
+      do: Repo.rollback({:broken_at, sequence})
+  end
+
+  @doc false
+  def valid?(entry) do
+    match?({:ok, _}, CanonicalJSON.decode_canonical(entry.metadata)) and
+      entry.entry_hash == hash(entry)
+  end
+
+  @doc false
+  def bind_legacy! do
+    true = Repo.in_transaction?()
+    nil = Process.whereis(Writer)
+    Replay.upgrade!(fn attrs -> insert_entry(attrs, now()) end)
+  end
+
+  defp verify_segment(entries, sequence, hash) do
+    check_anchor!(sequence, hash)
+
+    Enum.reduce(entries, {sequence, hash}, fn entry, {last, previous} ->
+      if entry.sequence == last + 1 and entry.previous_hash == previous and valid?(entry) do
+        {entry.sequence, entry.entry_hash}
+      else
+        Repo.rollback({:broken_at, entry.sequence})
+      end
+    end)
+  end
+
+  @doc "Decodes an entry's metadata."
+  @spec metadata(Entry.t()) :: map()
+  def metadata(%Entry{metadata: metadata}), do: Jason.decode!(metadata)
+
+  @doc false
+  def hash(%Entry{} = entry), do: document_hash(document(entry))
+
+  def document(%Entry{} = entry) do
+    %{
+      "sequence" => entry.sequence,
+      "recorded_at" => entry.recorded_at,
+      "kind" => entry.kind,
+      "target" => entry.target,
+      "principal" => entry.principal,
+      "gateway" => entry.gateway,
+      "metadata" => Jason.decode!(entry.metadata),
+      "content_sha256" => entry.content_sha256,
+      "previous_hash" => entry.previous_hash
+    }
+    |> Map.reject(fn {_, value} -> is_nil(value) end)
+  end
+
+  def document_hash(document) do
+    :crypto.hash(:sha256, @domain <> CanonicalJSON.encode!(document))
+    |> Base.encode16(case: :lower)
+  end
+
+  defp insert_entry(attrs, now) do
+    {sequence, previous_hash} =
+      case Repo.one(
+             from(e in Entry,
+               order_by: [desc: e.sequence],
+               limit: 1,
+               select: {e.sequence, e.entry_hash}
+             )
+           ) do
+        nil -> {1, @genesis}
+        {sequence, hash} -> {sequence + 1, hash}
+      end
+
+    with {:ok, metadata} <- CanonicalJSON.encode(Map.get(attrs, :metadata, %{})) do
+      entry = %Entry{
+        sequence: sequence,
+        recorded_at: now,
+        kind: Map.fetch!(attrs, :kind),
+        target: attrs[:target],
+        principal: attrs[:principal],
+        gateway: attrs[:gateway],
+        metadata: metadata,
+        previous_hash: previous_hash
+      }
+
+      persisted = %{entry | entry_hash: hash(entry)}
+
+      with {:ok, inserted} <- Repo.insert(persisted) do
+        # An SQLite BEFORE INSERT trigger can silently ignore a write.
+        # Never return a receipt or signature for a missing journal row.
+        ^inserted = Repo.get!(Entry, sequence)
+        {:ok, inserted}
+      end
+    end
+  end
+
+  # Writes are serialized by the writer, so this check and the insert cannot interleave
+  # with another claim. The primary key still refuses a duplicate if they ever did.
+  defp unclaimed(%{gateway: gateway, assertion_id: id}) do
+    query = from(u in AssertionUse, where: u.gateway == ^gateway and u.assertion_id == ^id)
+    if Repo.exists?(query), do: {:error, :assertion_replayed}, else: :ok
+  end
+
+  # Matches the partial expression index journal_entries_refusals exactly, so SQLite
+  # answers from the index.
+  defp refused?(gateway, id, code) do
+    query =
+      from(e in Entry,
+        where:
+          e.kind == "refusal" and e.gateway == ^gateway and
+            fragment("json_extract(?, '$.assertion_id')", e.metadata) == ^id and
+            fragment("json_extract(?, '$.code')", e.metadata) == ^code
+      )
+
+    Repo.exists?(query)
+  end
+
+  defp writer_opts(opts) do
+    opts
+    |> Keyword.take([:writer, :start_within, :timeout])
+    |> Enum.map(fn
+      {:writer, server} -> {:server, server}
+      other -> other
+    end)
+  end
+
+  defp insert_claim(claim), do: claim |> AssertionUse.changeset() |> Repo.insert()
+
+  defp unavailable_unless({:ok, _} = ok, _passthrough), do: ok
+
+  defp unavailable_unless({:error, reason} = error, passthrough) do
+    if reason in passthrough, do: error, else: {:error, :journal_unavailable}
+  end
+
+  defp now, do: System.os_time(:millisecond)
+end

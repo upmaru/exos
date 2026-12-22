@@ -1,5 +1,10 @@
 /_build/
+/priv/workspace
 /deps/
 /erl_crash.dump
 /result
 /result-*
+/.integration/
+*.db
+*.db-shm
+*.db-wal

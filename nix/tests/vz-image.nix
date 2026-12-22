@@ -13,6 +13,7 @@ pkgs.testers.runNixOSTest {
     ];
 
     services.exos.enable = true;
+    environment.systemPackages = [ pkgs.curl ];
     system.image.id = "exos-vz";
     system.image.version = "test";
 
@@ -64,6 +65,11 @@ pkgs.testers.runNixOSTest {
       machine.wait_until_succeeds("journalctl -b -u exos | grep 'Starting ExOS '")
       # The journal is forwarded to the selected console, which the host reads.
       machine.wait_for_console_text("Starting ExOS ")
+
+    with subtest("Serves the gateway API on the socket the guest bridge will reach"):
+      machine.wait_until_succeeds("test -S /run/exos/http.sock")
+      # This image carries no seed, so admission refuses with keys_unavailable.
+      machine.succeed("curl -s --unix-socket /run/exos/http.sock http://localhost/admission | grep -q keys_unavailable")
 
     with subtest("Offers no remote login and loads the vsock transport"):
       machine.fail("systemctl cat sshd.service")

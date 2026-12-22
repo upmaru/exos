@@ -8,16 +8,16 @@ Let an agent select where an application runs and verify the operating system an
 
 ### Requirement: Discover eligible targets
 
-ExOS SHALL expose each authorized environment's ID, operating system, architecture, host or guest status, readiness and supported operations through the existing MCP discovery and execution interface.
+ExOS SHALL expose each authorized environment's ID, operating system, architecture, host or guest status, readiness and supported operations through the existing gateway catalog and execution interface.
 
 #### Scenario: One Mac exposes two operating environments
 
 - **WHEN** a principal with grants to a macOS session and its Linux VM discovers environments
 - **THEN** the response distinguishes the two IDs and operating systems and identifies application launch on the Mac and executable invocation in the guest.
 
-#### Scenario: Linux-only Pi
+#### Scenario: Linux-only host
 
-- **WHEN** the Pi-local endpoint has only a native Linux provider
+- **WHEN** the Linux-local endpoint has only a native Linux provider
 - **THEN** it advertises native Linux execution and omits Mac application launch.
 
 ### Requirement: Execute within the selected environment
@@ -29,10 +29,10 @@ ExOS SHALL bind every targeted request and approval to its environment, check cu
 - **WHEN** the agent invokes an approved Linux executable with structured arguments in a selected Linux guest
 - **THEN** the program runs inside that guest, returns its guest identity, exit status and bounded output, and any workspace effect is confined to its granted guest workspace.
 
-#### Scenario: Linux on a Pi
+#### Scenario: Linux on the reference host
 
-- **WHEN** the same client invokes the fixture against an authorized native Pi environment
-- **THEN** execution and its audit record identify the Pi environment and produce the expected Linux result.
+- **WHEN** the same client invokes the fixture against an authorized native Linux environment
+- **THEN** execution and its audit record identify the Linux environment and produce the expected Linux result.
 
 #### Scenario: Guest offline
 

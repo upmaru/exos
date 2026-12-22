@@ -19,19 +19,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-26.04, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
-          otp-version: '27.3.4.18'
-          elixir-version: '1.18.4'
+          otp-version: '28.5.0.10'
+          elixir-version: '1.19.7'
+      - name: Check the BEAM crypto runtime before installing dependencies
+        run: elixir -r lib/exos/crypto.ex -e ':ok = ExOS.Crypto.check()'
+      - run: mix deps.get
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
         env:
           MIX_ENV: test
+      - run: mix credo --strict
       - run: mix test --warnings-as-errors
       - run: MIX_ENV=prod mix release
 
@@ -53,11 +57,14 @@ jobs:
       - name: Verify startup, service identity and shutdown
         shell: bash
         run: |
-          docker run -d --name exos --read-only --tmpfs /tmp --cap-drop ALL --network none exos:ci
+          docker run -d --name exos --read-only --tmpfs /tmp --tmpfs /var/lib/exos:uid=10001,gid=10001,mode=0700 --cap-drop ALL --network none exos:ci
           trap 'docker logs exos; docker rm -f exos >/dev/null' EXIT
           timeout 45 bash -c 'until docker logs exos 2>&1 | grep -q "Starting ExOS "; do sleep 1; done'
           test "$(docker exec exos id -u)" = 10001
           test "$(docker exec exos cat /proc/1/comm)" = beam.smp
+          timeout 30 bash -c 'until docker exec exos test -S /tmp/exos/http.sock; do sleep 1; done'
+          test "$(docker exec exos stat -c %a /var/lib/exos/exos.db)" = 600
+          docker exec exos /opt/exos/bin/exos eval ':ok = ExOS.Crypto.check()'
           docker stop --timeout 15 exos
           test "$(docker inspect --format '{{.State.ExitCode}}' exos)" = 0
 
@@ -75,9 +82,7 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: Evaluate Linux packages and host profiles
-        run: |
-          nix flake check --all-systems --no-build --no-update-lock-file
-          nix eval --raw --no-update-lock-file .#nixosConfigurations.pi4.config.system.build.sdImage.drvPath
+        run: nix flake check --all-systems --no-build --no-update-lock-file
       - name: Boot NixOS and exercise the service
         run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.service
       - name: Exercise on-demand Caddy ingress and persistent local CA

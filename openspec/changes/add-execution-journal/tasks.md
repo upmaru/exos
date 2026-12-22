@@ -1,0 +1,40 @@
+# Tasks
+
+Build with or before the governed operations of `add-governed-incus-providers`, so execution records are journal projections from the start. Record hardware evidence separately from fixture results.
+
+## 1. Storage
+
+- [ ] 1.1 Qualify the existing supervised Ecto repository on `ecto_sqlite3` and its migrations. Measure append throughput with full synchronous commits, crash recovery after power loss and database growth on the reference NixOS VM and on the Macus appliance. Defer SD card measurements to Raspberry Pi qualification.
+- [x] 1.2 Extend the append-only journal and the execution, step, approval and receipt projections, updated in one transaction per entry. Journal the dispatch binding for new and existing receipts without rewriting prior entries. Verify replay from genesis or a verified retention snapshot rebuilds identical projections and that no code path updates or deletes entries outside retention.
+
+See [single-step replay evidence and remaining integration work](implementation.md).
+
+## 2. Entries and content
+
+- [ ] 2.1 Journal every entry kind in design decision 2. Verify a governed command's request and full output, an agent read, a refusal and a policy change, and that no metadata field contains content.
+- [ ] 2.2 Seal content to the provisioned reader key with a fresh key per item. Verify ExOS cannot decrypt after writing, a copied database discloses no content, refusal without a reader key, and reader key rotation.
+
+## 3. Tamper evidence
+
+- [ ] 3.1 Extend the existing hash chain with externally retained signed checkpoints. Independently alter target, principal, gateway, execution and step links. Verify rollback below a saved checkpoint, divergent history, missing proof and reordered entries are reported. Demonstrate the unwitnessed suffix limitation. Verify continuity after content removal and a verified prefix cut.
+
+## 4. Ungoverned changes
+
+- [ ] 4.1 Add the Incus event follower with a read-only credential. Verify linking of ExOS's own submissions, an `ungoverned_change` with requester for a CLI deletion through the native route, a gap entry after disconnection and reconstructed entries from state.
+
+## 5. Reads, retention and failure
+
+- [ ] 5.1 Add `GET /journal`, `GET /journal/{sequence}/content` and `GET /journal/checkpoint` with the visibility rules and `journal.content.read`. Verify an agent cannot read another agent's content and that content never reaches feed events, logs or telemetry.
+- [ ] 5.2 Add retention with content budget, content age and metadata age. Verify content is pruned first, indeterminate executions are kept and each pruning is journaled.
+- [ ] 5.3 Verify that an unwritable journal refuses new submissions without admitting work, and that a nearly full disk prunes eligible content and then refuses. Implement reserved sealed spooling and producer backpressure. Restart during the outage and again after import before cleanup. Verify complete ordered output, no plaintext, no duplicate imports or execution, and explicit gaps for missing or conflicting records.
+
+## 6. Macus integration
+
+- [ ] 6.1 In Macus, provision the reader key with its private key in the owner's Keychain, store and verify checkpoints, decrypt content for authorized reads and show journal entries and output in the app. Verify the app shows an altered-journal warning when verification fails.
+
+## 7. End-to-end qualification
+
+Use explicit opt-in and isolated Macus appliance state. Capture sequences, checkpoints and chain verification results. Verify that a copied disk discloses no content.
+
+- [ ] 7.1 Stage 1. In the authorized app inspect the approved create with start, its sealed input and full result. After recovery and follower resynchronization, have the owner stop and delete the test container through the existing native CLI. Inspect the separate `ungoverned_change` events with the reported requester. Verify zero governed cleanup executions and no invented native request or response.
+- [ ] 7.2 Stage 3. With the native gateway enabled, exercise an owner CLI change and verify the actual routed request and outcome alongside the observed lifecycle event and a governed execution. Open the authorized sealed content in the app and verify the routed content limits and digests.

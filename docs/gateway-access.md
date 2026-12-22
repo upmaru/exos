@@ -1,0 +1,59 @@
+# Gateway access
+
+An operator-provisioned standalone gateway, Macus or Opsmaru authenticates the caller and signs each request. ExOS core verifies the gateway, checks the signed principal against host policy and records the decision. Core has no MCP endpoint. A client sending `initialize` to `/mcp` gets `404 unknown_route`.
+
+## Protect the transport
+
+Phoenix serves HTTP on a Unix socket. The [Linux release](linux-bootstrap.md) defaults to `/run/exos/http.sock`. The NixOS service owns the runtime directory (`0700`) and socket (`0660`). Keep the socket and all parent directories under trusted control. A separate router account needs explicit access to traverse the directory and connect. Never mount the socket into a workload or expose it through a public proxy.
+
+If the gateway is remote, terminate a private, mutually authenticated encrypted connection at the trusted router or bridge. ExOS does not open a TCP listener. Signatures bind requests but leave headers, bodies and responses readable on the transport. Keep assertions, keys and request bodies out of access logs.
+
+## Provision a gateway
+
+1. Generate an ML-DSA-65 key pair on the gateway with Teals 0.3.0. Retain the private key in gateway-owned protected storage. Export only the raw 1,952-byte public key using unpadded base64url (2,603 characters). Never deploy a fixture key.
+2. Select a stable host ID, lowercase routing domain and explicit target allowlist. Install a version 1 JSON seed outside the Nix store and agent workspaces. Only the trusted provisioner should be able to change it. Replace the placeholder below with the exported public key.
+3. On NixOS, set `services.exos.seedFile` to the absolute seed path and activate the configuration. The file must exist for systemd to start the unit with `LoadCredential=`. Other releases can set `EXOS_SEED_FILE` to a service-readable file. Development loads `.integration/dev/seed.json`.
+4. Configure the [execution grants](execution-intake.md#host-authorization) separately. A trusted signing key alone grants no operation.
+
+```json
+{
+  "version": 1,
+  "host_id": "exos-vz-1",
+  "domain": "macus.internal",
+  "targets": ["exos-vz-1"],
+  "gateways": [
+    {"id": "macus", "keys": [
+      {"key_id": "k1", "public_key": "<raw-public-key-as-base64url>"}
+    ]}
+  ]
+}
+```
+
+## Rotate or revoke a key
+
+Add a fresh key ID such as `k2` under the same gateway. Keep `k1` during the transition. Each key may have inclusive `not_before` and `not_after` bounds in Unix milliseconds, checked against the signed `issued_at`. Avoid reusing IDs.
+
+Replace the seed atomically and load it after each edit. For systemd credentials, run `systemctl restart exos.service` to refresh the unit's copy. A trusted in-process operator using a directly mounted file can call `ExOS.Gateway.Keys.reload/0` instead. A failed reload clears trust and admission returns `503 keys_unavailable`. Restore a validated seed and load it again.
+
+Verify a fresh signed request with each key. Switch the gateway signer to `k2`, let outstanding requests finish, then remove `k1` and load the change. For immediate revocation skip the overlap. Subsequent verification rejects the removed key with `401 unknown_key`, including delivery of a previously admitted request. Removing a key cannot undo an effect already performed.
+
+## Verify and forward a request
+
+Follow the [assertion contract](../openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) and [shared test vector](../test/fixtures/gateway-assertion-v1.json) for the exact encoding.
+
+1. **Gateway.** Generate a fresh assertion ID. Bind the gateway, key ID, audience (host ID), target, authenticated principal, sorted unique scopes, issue time and deadline. Include the method, lowercase host, exact path and query, [covered header digest](../lib/exos/assertion/headers.ex) and body descriptor. Sign `"exos-assertion/1" <> <<0>> <> canonical_json` using ML-DSA-65 with empty context. Send one `exos-assertion: v1.<payload>.<signature>` header with both parts in unpadded base64url. Allow up to 20,480 bytes for its value.
+2. **Router.** Strip client-supplied forwarding and identity headers. Send a bodyless `GET /admission` with the assertion, original covered headers and trusted `X-Forwarded-Method`, `X-Forwarded-Host` and `X-Forwarded-Uri` values. Keep this route private.
+3. **Admission.** ExOS checks the signature, audience, clock, freshness, request binding, target, route and required provider scope. Defaults allow a maximum lifetime of five minutes and 30 seconds of clock skew. ExOS atomically claims the gateway and assertion ID with the journal event before returning `204`. Forward only on success. Missing assertions, unknown keys, bad signatures, expired assertions and replays return typed `401` errors without identity or journal headers.
+4. **Delivery.** Preserve the signed request and replace any supplied `exos-journal-sequence` with the value from the 204 response. The receiving context verifies the assertion again and consumes that delivery once. For [execution intake](execution-intake.md), verify the exact bytes before parsing JSON. A retry needs a fresh assertion and a new admission. Keep the dispatch ID stable to recover a receipt.
+
+## Check the installation
+
+From the service account, an unsigned probe with complete forwarding headers should return `401 assertion_missing` on a provisioned instance. A missing or invalid seed gives `503 keys_unavailable`.
+
+```sh
+curl -i --unix-socket /run/exos/http.sock \
+  -H 'X-Forwarded-Method: POST' -H 'X-Forwarded-Host: macus.internal' \
+  -H 'X-Forwarded-Uri: /executions' http://localhost/admission
+```
+
+Run `mix test test/exos/web/endpoint_test.exs` for the [isolated test gateway](../test/exos/web/endpoint_test.exs). It provisions throwaway keys, submits a signed request through both hops on a real Unix socket, checks rotation and refusal responses, and verifies that direct MCP traffic creates no journal entries.

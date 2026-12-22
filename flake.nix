@@ -16,6 +16,9 @@
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };
         service = import ./nix/tests/service.nix {
+          inherit (self.packages.x86_64-linux) lua53 lua54;
+          packageIndex = self.packages.x86_64-linux.package-index;
+          packageBundle = self.packages.x86_64-linux.package-bundle;
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };
         vz-image = import ./nix/tests/vz-image.nix {
@@ -30,17 +33,20 @@
             modules = [ profile ];
           }).config.system.build;
           lxc = host ./nix/hosts/lxc.nix;
+          pkgs = nixpkgs.legacyPackages.${system};
+          catalog = packages: import ./nix/catalog.nix { inherit nixpkgs pkgs packages; };
+          defaultCatalog = catalog { inherit (pkgs) git jq ripgrep; };
         in {
-          default = nixpkgs.legacyPackages.${system}.callPackage ./nix/package.nix {};
+          default = pkgs.callPackage ./nix/package.nix {};
+          package-index = defaultCatalog.index;
+          package-bundle = defaultCatalog.bundle;
+          # Small, separately provisioned profiles for the service test.
+          lua53 = (catalog { lua = pkgs.lua5_3; }).bundle;
+          lua54 = (catalog { lua = pkgs.lua5_4; }).bundle;
           vm = (host ./nix/hosts/vm.nix).vm;
           vz-image = (host ./nix/hosts/vz.nix).image;
           lxc-rootfs = lxc.tarball;
           lxc-metadata = lxc.metadata;
         });
-
-      nixosConfigurations.pi4 = nixpkgs.lib.nixosSystem {
-        system = "aarch64-linux";
-        modules = [ ./nix/hosts/pi4.nix ];
-      };
     };
 }
