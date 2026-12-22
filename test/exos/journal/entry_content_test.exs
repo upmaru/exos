@@ -2,12 +2,12 @@ defmodule ExOS.Journal.EntryContentTest do
   @moduledoc "What each journaled action and response keeps, and that all of it is sealed."
   use ExOS.ConnCase
 
-  import ExOS.DataCase, only: [queue_dispatch: 2]
+  import ExOS.DataCase, only: [queue_dispatch: 2, wait_for_intent: 3]
   import ExUnit.CaptureLog
 
   alias ExOS.{Admission, CanonicalJSON, Dispatcher, Executions, Journal, Repo, UUIDv7}
   alias ExOS.Assertion.Headers
-  alias ExOS.Capability.{Approvals, Audit, Registry}
+  alias ExOS.Capability.{Approval, Approvals, Audit, Budget, Registry}
   alias ExOS.Executions.Execution
   alias ExOS.Gateway.Keys
   alias ExOS.Journal.{Content, Entry, Projection, Replay, Writer}
@@ -252,6 +252,22 @@ defmodule ExOS.Journal.EntryContentTest do
                %{"query" => "fixture.command", "operation_ids" => ["fixture.command"]}
     end
 
+    test "records a refusal while the catalog is down", %{key: key} do
+      bytes = Jason.encode!(%{"nonce" => nonce(), "query" => "fixture.command"})
+      {conn, _} = delivery(key, "POST", "/catalog/search", bytes)
+      :ok = Supervisor.terminate_child(ExOS.Supervisor, ExOS.Catalog)
+
+      try do
+        assert %{"error" => %{"code" => "catalog_unavailable"}} =
+                 json_response(post(conn, "/catalog/search", bytes), 503)
+      after
+        {:ok, _} = Supervisor.restart_child(ExOS.Supervisor, ExOS.Catalog)
+      end
+
+      assert open_content(entry("request")) == bytes
+      assert Journal.metadata(entry("refusal"))["code"] == "catalog_unavailable"
+    end
+
     test "is not answered unless it can be recorded", %{key: key, public: public} do
       body = %{"nonce" => nonce(), "query" => "fixture.command"}
       without = Jason.encode!(Map.delete(body, "nonce"))
@@ -372,6 +388,43 @@ defmodule ExOS.Journal.EntryContentTest do
       assert kinds() == ["policy", "capability_intent", "capability_outcome"]
     end
 
+    test "refuses a queued gateway intent if the key is withdrawn", %{key: key, public: public} do
+      bytes = Jason.encode!(submission())
+      withdraw = fn -> Keys.put(seed_without_reader(public)) end
+      response = queue_intent(fn -> post_body(key, "/executions", bytes) end, withdraw)
+
+      assert %{"stage" => "denied", "error" => %{"code" => "reader_key_unavailable"}} =
+               json_response(response, 503)
+
+      refute_received {:called, _}
+      refute "capability_intent" in kinds()
+      assert {:ok, _} = Replay.rebuild()
+    end
+
+    test "leaves an approval unspent if the key is withdrawn before a gateway write", %{
+      key: key,
+      caller: caller,
+      public: public
+    } do
+      destructive()
+      {:ok, %{result: plan}} = Dispatcher.dry_run(caller, "fixture.command", "1", @input)
+      {:ok, :approve} = Approvals.decide(reviewer(caller), plan, :approve)
+      grants = Application.fetch_env!(:exos, Executions)
+      owner = {"macus", "owner", host_id()}
+      approved = put_in(grants, [owner, :approved], %{"run-once" => plan.approval_id})
+      Application.put_env(:exos, Executions, approved)
+      scopes = %{"scopes" => Enum.sort(["executions.mutate" | @scopes])}
+      bytes = Jason.encode!(submission())
+      {conn, _} = delivery(key, "POST", "/executions", bytes, scopes)
+
+      withdraw = fn -> Keys.put(seed_without_reader(public)) end
+      response = queue_intent(fn -> post(conn, "/executions", bytes) end, withdraw)
+
+      assert %{"error" => %{"code" => "reader_key_unavailable"}} = json_response(response, 503)
+      refute_received {:called, _}
+      assert Repo.get!(Approval, plan.approval_id).intent_sequence == nil
+    end
+
     test "withholds a read's response if the key is withdrawn", %{caller: caller, public: public} do
       during_handler(fn -> Keys.put(seed_without_reader(public)) end)
       assert {:error, %{code: :failed}} = dispatch(caller)
@@ -430,6 +483,40 @@ defmodule ExOS.Journal.EntryContentTest do
   end
 
   defp during_handler(change), do: Application.put_env(:exos, :entry_content_hook, change)
+
+  # Pauses the dispatch between its receipt and its intent, then runs `change`
+  # while the intent waits for the writer, after the dispatcher's own key check.
+  defp queue_intent(request, change) do
+    :ok = :sys.suspend(Budget)
+
+    task =
+      try do
+        task = Task.async(request)
+        wait_for_receipt(200)
+        :ok = :sys.suspend(Writer)
+        task
+      after
+        :sys.resume(Budget)
+      end
+
+    try do
+      wait_for_intent(Process.whereis(Writer), task.pid, 200)
+      change.()
+    after
+      :sys.resume(Writer)
+    end
+
+    Task.await(task)
+  end
+
+  defp wait_for_receipt(0), do: flunk("the submission was not recorded")
+
+  defp wait_for_receipt(attempts) do
+    if Repo.aggregate(Execution, :count) == 0 do
+      Process.sleep(5)
+      wait_for_receipt(attempts - 1)
+    end
+  end
 
   defp with_reader(public, reader) do
     key_id = Base.encode16(:crypto.hash(:sha256, reader), case: :lower)

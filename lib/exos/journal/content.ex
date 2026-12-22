@@ -61,7 +61,7 @@ defmodule ExOS.Journal.Content do
   defp with_sealed(_, _, 0), do: {:error, :reader_key_unavailable}
 
   defp with_sealed(bytes, append, attempts) do
-    with {:ok, content} <- if(bytes, do: seal(bytes), else: check_reader()) do
+    with {:ok, content} <- if(bytes, do: seal(bytes), else: require_reader()) do
       case append.(content) do
         {:error, :reader_key_changed} -> with_sealed(bytes, append, attempts - 1)
         result -> result
@@ -69,7 +69,9 @@ defmodule ExOS.Journal.Content do
     end
   end
 
-  defp check_reader do
+  @doc "Refuses without a current reader key. Returns no content otherwise."
+  @spec require_reader() :: {:ok, nil} | {:error, :reader_key_unavailable}
+  def require_reader do
     case Keys.current() do
       {:ok, %Seed{reader: %{}}} -> {:ok, nil}
       _ -> {:error, :reader_key_unavailable}

@@ -79,7 +79,7 @@ defmodule ExOS.Web.CatalogController do
   end
 
   defp failure(conn, status, code) do
-    if status != 503, do: Admission.refused(conn.assigns.admitted, code)
+    Admission.refused(conn.assigns.admitted, code)
     conn |> put_status(status) |> json(%{error: %{code: code, retryable: status == 503}})
   end
 end
