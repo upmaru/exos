@@ -3,11 +3,15 @@ defmodule ExOS.Dispatcher do
   Transport-independent entry point for trusted adapters. The host authenticates
   the caller and supplies its identity and scopes separately from operation input.
   Discovery never grants permission to invoke a capability.
+
+  Every input and response is journaled as content sealed to the reader key, so
+  without that key a call is refused before its intent commits.
   """
 
+  alias ExOS.{CanonicalJSON, UUIDv7}
   alias ExOS.Capability.{Approvals, Audit, Budget, Policy, Registry, Schema}
+  alias ExOS.Journal.Content
   alias ExOS.Package.Adapter
-  alias ExOS.UUIDv7
 
   @type caller :: %{
           gateway: String.t(),
@@ -25,6 +29,7 @@ defmodule ExOS.Dispatcher do
                  | :invalid_input
                  | :journal_unavailable
                  | :approval_required
+                 | :reader_key_unavailable
                  | :indeterminate
              }}
 
@@ -96,6 +101,7 @@ defmodule ExOS.Dispatcher do
 
   defp attempt(caller, operation_id, version, input, action, receipt \\ nil) do
     id = if receipt, do: receipt.id, else: UUIDv7.generate()
+    request = unless receipt, do: request(operation_id, version, input)
 
     result =
       case authorize(caller, operation_id, version, input) do
@@ -103,7 +109,7 @@ defmodule ExOS.Dispatcher do
           context =
             caller |> Map.take([:gateway, :principal, :target]) |> Map.put(:correlation_id, id)
 
-          perform(action, caller, context, descriptor, module, input, receipt)
+          perform(action, caller, context, descriptor, module, input, {receipt, request})
 
         {:error, _} when action not in [:preview, {:execute, nil}] ->
           {:rejected, :approval_required}
@@ -114,7 +120,7 @@ defmodule ExOS.Dispatcher do
 
     case result do
       {:rejected, reason} ->
-        {:error, code} = Audit.reject(caller, operation_id, id, reason, receipt[:id])
+        {:error, code} = Audit.reject(caller, operation_id, id, reason, receipt[:id], request)
         {:error, %{correlation_id: id, code: code}}
 
       {:ok, result} ->
@@ -122,6 +128,17 @@ defmodule ExOS.Dispatcher do
 
       {:error, code} ->
         {:error, %{correlation_id: id, code: code}}
+    end
+  end
+
+  # The sealed submission already holds a gateway's input. A local caller has no
+  # other record. Input that is not canonical JSON never matches a contract.
+  defp request(operation_id, version, input) do
+    request = %{operation_id: operation_id, contract_version: version, input: input}
+
+    case CanonicalJSON.encode(request) do
+      {:ok, bytes} -> bytes
+      {:error, :not_canonical} -> nil
     end
   end
 
@@ -133,23 +150,25 @@ defmodule ExOS.Dispatcher do
 
   defp perform(:preview, _, _, _, _, _, _), do: {:rejected, :unavailable}
 
-  defp perform({:stream, id, chunks}, caller, context, descriptor, module, input, nil) do
+  defp perform({:stream, id, chunks}, caller, context, descriptor, module, input, source) do
     if descriptor.effects == :destructive and function_exported?(module, :execute_stream, 4) do
-      execute(id, caller, context, descriptor, module, input, nil, {self(), chunks})
+      execute(id, caller, context, descriptor, module, input, source, {self(), chunks})
     else
       {:rejected, :unavailable}
     end
   end
 
-  defp perform({:execute, approval_id}, caller, context, descriptor, module, input, receipt) do
+  defp perform({:execute, approval_id}, caller, context, descriptor, module, input, source) do
     if descriptor.effects == :destructive and function_exported?(module, :execute_stream, 4) do
       {:rejected, :invalid_input}
     else
-      execute(approval_id, caller, context, descriptor, module, input, receipt, nil)
+      execute(approval_id, caller, context, descriptor, module, input, source, nil)
     end
   end
 
-  defp execute(approval_id, caller, context, descriptor, module, input, receipt, stream) do
+  defp execute(approval_id, caller, context, descriptor, module, input, source, stream) do
+    {receipt, request} = source
+
     job = fn permit ->
       invoke(caller, context, descriptor, module, input, permit, receipt, stream)
     end
@@ -160,12 +179,18 @@ defmodule ExOS.Dispatcher do
         else: context
 
     Budget.reserve(context, fn lease, limits ->
-      case admit(approval_id, admission, descriptor, module, input) do
+      admitted =
+        Content.with_sealed(
+          request,
+          &admit(approval_id, admission, descriptor, module, input, &1)
+        )
+
+      case admitted do
         {:ok, {intent, permit}} ->
           finish(intent, permit, run(lease, limits, job, permit))
 
-        {:error, :approval_required} ->
-          {:rejected, :approval_required}
+        {:error, code} when code in [:approval_required, :reader_key_unavailable] ->
+          {:rejected, code}
 
         error ->
           error
@@ -175,7 +200,7 @@ defmodule ExOS.Dispatcher do
 
   # Once a destructive intent commits, worker failure or loss of the outcome
   # write cannot establish whether the external effect occurred.
-  defp finish(intent, nil, result), do: Audit.finish(intent, result)
+  defp finish(intent, nil, result), do: Audit.finish(intent, result, :failed)
 
   defp finish(intent, _permit, result) do
     outcome =
@@ -184,21 +209,21 @@ defmodule ExOS.Dispatcher do
         other -> other
       end
 
-    case Audit.finish(intent, outcome) do
+    case Audit.finish(intent, outcome, :indeterminate) do
       {:error, :journal_unavailable} -> {:error, :indeterminate}
       recorded -> recorded
     end
   end
 
-  defp admit(nil, context, %{effects: :read_only} = descriptor, _, _) do
-    with {:ok, intent} <- Audit.intent(context, descriptor), do: {:ok, {intent, nil}}
+  defp admit(nil, context, %{effects: :read_only} = descriptor, _, _, content) do
+    with {:ok, intent} <- Audit.intent(context, descriptor, content), do: {:ok, {intent, nil}}
   end
 
-  defp admit(id, context, %{effects: :destructive} = descriptor, module, input) do
-    Approvals.consume(context, descriptor, module, input, id)
+  defp admit(id, context, %{effects: :destructive} = descriptor, module, input, content) do
+    Approvals.consume(context, descriptor, module, input, id, content)
   end
 
-  defp admit(_, _, _, _, _), do: {:error, :approval_required}
+  defp admit(_, _, _, _, _, _), do: {:error, :approval_required}
 
   defp run(lease, limits, job, permit) do
     task =

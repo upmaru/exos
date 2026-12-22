@@ -7,15 +7,23 @@ defmodule ExOS.Executions do
   alias ExOS.Admission.Admitted
   alias ExOS.{Capability, Dispatcher, Journal, Repo, UUIDv7}
   alias ExOS.Executions.{Execution, Submission}
-  alias ExOS.Journal.Projection
+  alias ExOS.Journal.{Content, Projection}
 
   def submit(%Admitted{assertion: assertion} = admission, body) do
     with {:ok, step} <- Submission.parse(body),
          :ok <- protocol(assertion),
-         {:ok, {:dispatch, execution, approval}} <-
-           Journal.Writer.run(fn -> record(admission, step) end) do
+         {:ok, {:dispatch, execution, approval}} <- intake(admission, step) do
       dispatch(admission, execution, step, approval)
     end
+  end
+
+  # Only a new receipt needs the sealed request. Without a reader key an existing
+  # one can still be recovered.
+  defp intake(admission, step) do
+    record = fn request -> Journal.Writer.run(fn -> record(admission, step, request) end) end
+
+    with {:error, :reader_key_unavailable} <- Content.with_sealed(admission.body, record),
+         do: record.(nil)
   end
 
   # The writer has committed the unique dispatch ID and released its
@@ -99,14 +107,14 @@ defmodule ExOS.Executions do
       else: {:error, :execution_forbidden}
   end
 
-  defp record(%Admitted{assertion: a, journal_sequence: sequence}, step) do
+  defp record(%Admitted{assertion: a, journal_sequence: sequence}, step, request) do
     grants = grants(a)
     now = System.os_time(:millisecond)
 
     with :ok <- can_read(a, grants),
          :ok <- check_clock(now) do
       case Projection.dispatch(a.gateway, step.dispatch_id) do
-        nil -> create(a, sequence, step, grants, now)
+        nil -> create(a, sequence, step, request, grants, now)
         execution -> recover(execution, a, now)
       end
     end
@@ -175,7 +183,7 @@ defmodule ExOS.Executions do
     end
   end
 
-  defp create(a, sequence, step, grants, now) do
+  defp create(a, sequence, step, request, grants, now) do
     cond do
       a.deadline <= now ->
         {:error, :assertion_expired}
@@ -183,41 +191,44 @@ defmodule ExOS.Executions do
       not can_submit?(a, step, grants) ->
         {:error, :execution_forbidden}
 
+      is_nil(step.nonce) ->
+        {:error, :invalid_submission}
+
+      is_nil(request) ->
+        {:error, :reader_key_unavailable}
+
       true ->
-        persist(a, sequence, step, now, binding(a, step, grants))
+        persist(a, sequence, step, request, now, binding(a, step, grants))
     end
   end
 
-  defp persist(a, sequence, step, now, approval) do
+  defp persist(a, sequence, step, request, now, approval) do
     id = UUIDv7.generate()
 
-    attrs = %{
-      kind: "execution_recorded",
-      gateway: a.gateway,
-      principal: a.principal,
-      target: a.target,
-      metadata: %{
-        "execution_id" => id,
-        "admission_sequence" => sequence,
-        "dispatch_id" => step.dispatch_id,
-        "step_id" => step.step_id,
-        "operation_id" => step.operation_id,
-        "contract_version" => step.contract_version,
-        "request_sha256" => a.body.sha256,
-        "deadline" => a.deadline
-      }
+    metadata = %{
+      "execution_id" => id,
+      "admission_sequence" => sequence,
+      "dispatch_id" => step.dispatch_id,
+      "step_id" => step.step_id,
+      "operation_id" => step.operation_id,
+      "contract_version" => step.contract_version
     }
 
-    case Journal.append_in_transaction(attrs, now) do
-      {:ok, _} ->
-        receipt = Repo.insert!(Projection.load(Execution, id))
+    receipt = Map.merge(metadata, %{"request_sha256" => a.body.sha256, "deadline" => a.deadline})
+    attrs = Map.take(a, [:gateway, :principal, :target])
+    submitted = Map.merge(attrs, %{kind: "request", metadata: metadata, content: request})
+    recorded = Map.merge(attrs, %{kind: "execution_recorded", metadata: receipt})
 
-        if Capability.operation_id?(step.operation_id),
-          do: {:ok, {:dispatch, receipt, approval}},
-          else: {:ok, receipt}
+    with {:ok, _} <- Journal.append_in_transaction(submitted, now),
+         {:ok, _} <- Journal.append_in_transaction(recorded, now) do
+      receipt = Repo.insert!(Projection.load(Execution, id))
 
-      _ ->
-        {:error, :journal_unavailable}
+      if Capability.operation_id?(step.operation_id),
+        do: {:ok, {:dispatch, receipt, approval}},
+        else: {:ok, receipt}
+    else
+      {:error, :reader_key_changed} = changed -> changed
+      _ -> {:error, :journal_unavailable}
     end
   end
 end

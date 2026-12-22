@@ -28,7 +28,7 @@ The local cache cannot establish external continuity. Off-host custody, verified
 
 A caller seals with [Content.seal/1](../../../lib/exos/journal/content.ex) before it enters the journal writer, then passes the result as `:content` to an append. The writer rechecks the reader key, journals a rotation if there is one, and stores the entry and its envelope in one transaction. `journal_contents` holds envelopes only. Triggers refuse updates, deletes, replacements and content that its entry does not name.
 
-**No operation records content yet.** Task 2.1 connects requests, results and reads, and refuses governed work without a reader key. Task 5.1 adds the content route and its grant, and task 5.2 replaces the delete trigger with a journaled pruning path.
+[Task 2.1](#recorded-actions-21) connects requests, responses and searches. Task 5.1 adds the content route and its grant, and task 5.2 replaces the delete trigger with a journaled pruning path.
 
 [Seal](../../../lib/exos/crypto/seal.ex) implements the sender's half of `exos-seal/1` and has no function that opens an envelope. [XWing](../../../lib/exos/crypto/xwing.ex) composes the encapsulation from OTP's `:crypto`, as [decided](../adopt-post-quantum-crypto/design.md) for X-Wing.
 
@@ -37,4 +37,26 @@ A caller seals with [Content.seal/1](../../../lib/exos/journal/content.ex) befor
 - On 2026-12-22 the [CryptoKit program](../../../integration/seal_vectors.swift) on macOS 27 opened envelopes sealed by core, up to 128 KiB, and rejected them under another context. CI does not repeat this direction, because its macOS runner predates X-Wing in CryptoKit.
 - The [NixOS service test](../../../nix/tests/service.nix) provisions a reader key and checks that the packaged release journals it.
 
-`routed_request` metadata still holds the SHA-256 of the request body, which the signed assertion binds. That digest covers the whole signed body, including its dispatch ID, but it can confirm a guess at a body whose other fields are known. Decide how to treat it in task 2.1, before inputs with secrets are accepted.
+## Recorded actions (2.1)
+
+| Action | Entries with sealed content |
+| --- | --- |
+| `POST /executions` | `request` with the exact signed body, committed with the receipt. `capability_outcome` with the response |
+| Local `dispatch` | `capability_intent` with the input. `capability_outcome` with the response |
+| Local `dry_run` and `decide` | `approval_requested` and `approval_decided` with the preview |
+| Denied dispatch | `capability_denied` with a local caller's input. A gateway's is in its `request` |
+| `POST /catalog/search` | `search` with the query and returned operation IDs |
+| Refusal by a context | `request` with the signed body up to 64 KiB, then `refusal` |
+
+[Content.with_sealed/2](../../../lib/exos/journal/content.ex) seals before the writer and seals again if the key rotates first. The [dispatcher](../../../lib/exos/dispatcher.ex) releases a response only after its entry commits.
+
+- [Entry tests](../../../test/exos/journal/entry_content_test.exs) open each kind with the reader key and compare it with what was sent and returned, including 40 KiB of output. They search a dump of every table for the input, the output, the nonce and the digest of each sealed plaintext other than the signed request. They cover a missing key, rotation before and after the handler runs, withdrawal during a read and a mutation, refused, ambiguous and oversized bodies, and a receipt from before nonces.
+- The [NixOS service test](../../../nix/tests/service.nix) checks the same for a signed inspection of the packaged release.
+
+The command in these tests is a fixture with a command's shape. ExOS has no governed command until the provider work, so task 2.3 repeats the check on a real one.
+
+**Open limits.**
+
+- Digests in history from before this change stay as they were. The journal is append-only.
+- A routed provider request, such as an Incus or Docker API call, uses its native body, which has no place for a nonce. Its `routed_request` digest can still confirm a guess. Settle this with [routed workload providers](../add-routed-workload-providers/design.md) before those requests are recorded in full.
+- Retention (5.2) does not exist yet, so sealed content only grows.

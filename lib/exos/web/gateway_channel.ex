@@ -126,6 +126,7 @@ defmodule ExOS.Web.GatewayChannel do
         {:error, Error.new(:assertion_expired)}
 
       not allowed ->
+        Admission.refused(admitted, :unknown_route)
         {:error, Error.new(:unknown_route)}
 
       true ->

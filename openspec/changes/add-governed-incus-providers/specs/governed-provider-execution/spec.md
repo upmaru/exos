@@ -212,7 +212,7 @@ Discovery SHALL advertise supported execution API envelope versions independentl
 
 ### Requirement: Durable HTTP execution resource
 
-The private API SHALL expose unversioned resource paths. In this slice `POST /executions` SHALL accept exactly one step with a stable step ID on the bound host. For a new valid submission it SHALL return HTTP 202, an execution ID and status location only after committing a durable execution record bound to the caller, target, generation where applicable, dispatch ID and request digest. Native acceptance SHALL require evidence from the provider. A caller disconnect SHALL NOT cancel recorded work.
+The private API SHALL expose unversioned resource paths. In this slice `POST /executions` SHALL accept exactly one step with a stable step ID on the bound host. The body SHALL carry the `nonce` that `execution-journal` requires. For a new valid submission it SHALL return HTTP 202, an execution ID and status location only after committing a durable execution record bound to the caller, target, generation where applicable, dispatch ID and request digest. Native acceptance SHALL require evidence from the provider. A caller disconnect SHALL NOT cancel recorded work.
 
 #### Scenario: Submission response lost
 

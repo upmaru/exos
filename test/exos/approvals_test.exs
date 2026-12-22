@@ -75,6 +75,7 @@ defmodule ExOS.ApprovalsTest do
   @owner %{gateway: "local", principal: "owner", target: "pi", scopes: ["approvals.decide"]}
 
   setup do
+    provision_reader()
     Process.register(self(), __MODULE__)
 
     start_supervised!(%{
@@ -161,7 +162,7 @@ defmodule ExOS.ApprovalsTest do
     assert Repo.get!(Approval, id).intent_sequence == intent.sequence
     assert request.metadata["plan_sha256"] == intent.metadata["plan_sha256"]
     for event <- Repo.all(Entry), do: refute(event.metadata =~ "private-name")
-    assert {:ok, 6} = Journal.verify_chain()
+    assert {:ok, 7} = Journal.verify_chain()
   end
 
   test "rebuilding an approval preserves its original time, actor and single use" do
@@ -388,7 +389,7 @@ defmodule ExOS.ApprovalsTest do
     assert outcome.metadata["approval_id"] == id
     restart_runtime()
     assert {:ok, [^intent, ^outcome]} = Audit.lookup(operator, correlation)
-    assert {:ok, 4} = Journal.verify_chain()
+    assert {:ok, 5} = Journal.verify_chain()
     assert {:error, %{code: :approval_required}} = execute(id, input)
     assert Agent.get(Delete, & &1) == []
     refute_received {:called, _, _}
@@ -423,7 +424,7 @@ defmodule ExOS.ApprovalsTest do
     assert [{:ok, {:ok, winner}}] = Enum.filter(results, &match?({:ok, {:ok, _}}, &1))
     assert {:ok, {:error, :approval_required}} in results
     assert Repo.get!(Approval, plan.approval_id).decision == Atom.to_string(winner)
-    assert {:ok, 2} = Journal.verify_chain()
+    assert {:ok, 3} = Journal.verify_chain()
     untouched()
   end
 
@@ -451,7 +452,7 @@ defmodule ExOS.ApprovalsTest do
 
     assert {:error, %{code: :journal_unavailable}} = execute(id)
     assert is_nil(Repo.get!(Approval, id).intent_sequence)
-    assert {:ok, 2} = Journal.verify_chain()
+    assert {:ok, 3} = Journal.verify_chain()
     untouched()
     Repo.query!("DROP TRIGGER block_claim")
     assert {:ok, _} = execute(id)

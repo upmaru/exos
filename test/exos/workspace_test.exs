@@ -13,6 +13,7 @@ defmodule ExOS.WorkspaceTest do
   @owner %{@caller | principal: "owner", scopes: ["approvals.decide"]}
 
   setup %{tmp_dir: tmp} do
+    provision_reader()
     root = Path.join(tmp, "workspace")
     File.mkdir!(root)
 

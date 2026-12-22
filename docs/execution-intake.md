@@ -11,6 +11,7 @@ Send `POST /executions` with a signed inline JSON body. The gateway resolves rou
 ```json
 {
   "dispatch_id": "dispatch_read_42",
+  "nonce": "3q2-7wAAECAwQFBgcICQoL",
   "steps": [{
     "step_id": "read",
     "operation_id": "fixture.read",
@@ -20,6 +21,10 @@ Send `POST /executions` with a signed inline JSON body. The gateway resolves rou
 }
 ```
 
+**Generate a fresh `nonce` for every submission** from at least 128 random bits, as 22–128 characters of unpadded base64url. The journal keeps the signed body digest, and the nonce stops it from confirming a guess at the input. ExOS stores the nonce only inside the sealed request and cannot tell whether it was random. Repeat it with the rest of the body when you retry a dispatch.
+
+The host needs a [journal reader key](gateway-access.md#provision-a-journal-reader-key). Without one, ExOS refuses a new submission with a retryable `503 reader_key_unavailable` before it creates a receipt. Provision the key, then send the same dispatch again.
+
 The body must contain exactly one step and no extra envelope fields. The receiver checks framing, length and digest before JSON parsing. Duplicate object keys are refused. The controller reads only body fields, ignoring query parameters for execution arguments.
 
 ## Read the response
@@ -28,7 +33,7 @@ HTTP 202 acknowledges a durable receipt. Inspect `stage` to determine the outcom
 
 Read the returned `Location` using `GET /executions/{id}` with an empty signed body. Both responses include the execution ID, original deadline, latest receipt journal sequence, stage and step ID. A fresh assertion for the same body bytes, gateway, caller and target recovers the same receipt. Changed bytes or ownership for that dispatch ID produce a conflict without an execution ID. Status lookup outside the caller's history returns 404.
 
-**Only the original successful response carries the result.** Status and redelivery return metadata only, even if the first response was lost. They never start work. To intentionally obtain another reading, submit a new dispatch ID. Neither the journal nor the receipt stores raw arguments or results.
+**Only the original successful response carries the result.** Status and redelivery return metadata only, even if the first response was lost. They never start work. To intentionally obtain another reading, submit a new dispatch ID. The journal keeps the signed request and the response [sealed to the reader key](capability-dispatch.md#sealed-content). The receipt holds neither.
 
 | Stage | Meaning |
 | --- | --- |
@@ -42,7 +47,7 @@ Read the returned `Location` using `GET /executions/{id}` with an empty signed b
 
 The receipt transition commits with its corresponding journal event. A failed intent write prevents invocation. A failed outcome write withholds the result. Restart reconciliation updates unfinished intents without replay. A terminal receipt cannot reopen.
 
-For a dispatched request, POST returns a structured `error.code` with the correlation ID on failure. Invalid arguments give 400, approval requirements 403, hidden or absent operations 404, limits 429 and failed or indeterminate operations 500. Authorized status lookups return HTTP 200 with the recorded stage. Unsupported API versions fail before receipt creation.
+For a dispatched request, POST returns a structured `error.code` with the correlation ID on failure. Invalid arguments give 400, approval requirements 403, hidden or absent operations 404, limits 429, a reader key withdrawn after the receipt 503 and failed or indeterminate operations 500. Authorized status lookups return HTTP 200 with the recorded stage. Unsupported API versions fail before receipt creation.
 
 ## Follow execution progress
 
@@ -105,4 +110,4 @@ The gateway signs the usual single-step body with the additional scope `executio
 
 A denied dispatch stays denied. After a denial, use a new dispatch ID for a newly reviewed action. After an uncertain outcome, recover the original receipt and investigate before attempting another write. Own-history journal pages omit records containing an approval ID. Operators can inspect those records through the audit route. Streamed uploads still require a trusted local adapter.
 
-Native provider submission and sealed result storage remain separate work in [ExOS #5](https://github.com/upmaru/exos/pull/5) and [ExOS #9](https://github.com/upmaru/exos/pull/9).
+Native provider submission remains separate work in [ExOS #5](https://github.com/upmaru/exos/pull/5).

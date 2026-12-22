@@ -125,7 +125,7 @@ input = %{"profile" => "alpha", "document" => "notes"}
 ExOS.Dispatcher.dispatch(requester, "fixture.delete", "1", input, plan.approval_id)
 ```
 
-The dry run records the request without invoking the handler or changing the managed resource. Its correlation ID is the approval ID. A domain-separated SHA-256 digest binds the request ID, requester, gateway, target, operation, version, description, exact canonical input, effect, registered module, descriptor and expiry. Preserve the returned preview for review in the trusted adapter. ExOS stores the digest and lifecycle metadata only. Request a fresh preview if the original is lost.
+The dry run records the request without invoking the handler or changing the managed resource. Its correlation ID is the approval ID. A keyed digest binds the request ID, requester, gateway, target, operation, version, description, exact canonical input, effect, registered module, descriptor and expiry. Preserve the returned preview for review in the trusted adapter. ExOS stores the digest, lifecycle metadata and the sealed preview, which it cannot read back. Request a fresh preview if the original is lost. The digest key exists only in memory, so a restart also ends pending approvals.
 
 Plans expire five minutes after creation. A host may shorten that interval with `config :exos, :approval_ttl_ms, 60_000`. Expiry also applies to approved plans. The first decision is final. Use `:deny` to refuse a plan. A missing, denied, mismatched, expired or spent approval returns `:approval_required` without invoking the handler.
 
@@ -158,7 +158,17 @@ Use the existing [execution journal](../openspec/changes/add-execution-journal/d
 
 The journal is the source of truth for approval state. The `capability_approvals` projection links the request, decision and any consuming intent to their journal sequences. Each update commits with its event.
 
-Each dispatch has one correlation ID. Entries include sequence, time and known gateway, principal and target. The dispatcher records only identifiers and decisions, excluding argument values, grants, results and exception messages.
+Each dispatch has one correlation ID. Entries include sequence, time and known gateway, principal and target. Metadata holds only identifiers and decisions, never argument values, grants, results or exception messages.
+
+### Sealed content
+
+Arguments and results are stored as content sealed to the gateway's [reader key](gateway-access.md#provision-a-journal-reader-key). ExOS cannot open it, and no route serves it yet.
+
+- A local call keeps its operation, version and input with the intent or denial. A gateway's signed submission has its own `request` entry.
+- `approval_requested` and `approval_decided` keep the preview.
+- `capability_outcome` keeps the complete result. ExOS returns a result only after this entry commits.
+
+Without a reader key a call or dry run returns `:reader_key_unavailable` before its intent. If the key is withdrawn while a handler runs, the outcome entry is marked `withheld` and the caller gets `:failed` for a read or `:indeterminate` for a destructive operation.
 
 | Event | When it is written |
 | --- | --- |

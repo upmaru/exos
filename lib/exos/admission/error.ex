@@ -26,6 +26,7 @@ defmodule ExOS.Admission.Error do
           | :keys_unavailable
           | :clock_unreliable
           | :journal_unavailable
+          | :reader_key_unavailable
 
   @type t :: %__MODULE__{code: code(), field: String.t() | nil, scope: String.t() | nil}
 
@@ -50,7 +51,8 @@ defmodule ExOS.Admission.Error do
     unknown_route: {404, "no ExOS context serves this path"},
     keys_unavailable: {503, "gateway signature verification is unavailable"},
     clock_unreliable: {503, "the host clock is behind the journal"},
-    journal_unavailable: {503, "the journal cannot record the request"}
+    journal_unavailable: {503, "the journal cannot record the request"},
+    reader_key_unavailable: {503, "no reader key is provisioned to seal the request"}
   }
 
   @doc "Builds a refusal."

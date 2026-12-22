@@ -4,7 +4,9 @@ defmodule ExOS.GatewayFixtures do
   alias ExOS.Admission.Request
   alias ExOS.Assertion
   alias ExOS.Assertion.Headers
-  alias ExOS.Gateway.Seed
+  alias ExOS.Gateway.{Keys, Seed}
+  alias ExOS.Journal.Content
+  alias ExOS.{Repo, SealReader}
   alias Teals.MLDSA65
 
   @host_id "exos-vz-1"
@@ -46,11 +48,48 @@ defmodule ExOS.GatewayFixtures do
     |> Map.merge(overrides)
   end
 
-  @doc "A seed trusting one gateway `macus` with key `k1`."
+  @doc "A seed trusting one gateway `macus` with key `k1`, with the shared test reader key."
   def seed(public) do
-    {:ok, seed} = Seed.parse(seed_document([{"macus", [{"k1", public, %{}}]}]))
+    {reader, _} = reader()
+
+    {:ok, seed} =
+      Seed.parse(
+        seed_document([{"macus", [{"k1", public, %{}}]}], %{
+          "reader" => SealReader.document(reader)
+        })
+      )
+
     seed
   end
+
+  @doc "The same seed without a reader key."
+  def seed_without_reader(public), do: %{seed(public) | reader: nil}
+
+  @doc "The test run's reader key pair, `{public, private}`."
+  def reader do
+    with nil <- :persistent_term.get({__MODULE__, :reader}, nil) do
+      pair = SealReader.keypair()
+      :persistent_term.put({__MODULE__, :reader}, pair)
+      pair
+    end
+  end
+
+  @doc "Provisions a seed with a reader key for tests that have no gateway of their own."
+  def provision_reader do
+    {public, _} = keypair()
+    :ok = Keys.put(seed(public))
+    ExUnit.Callbacks.on_exit(fn -> Keys.put({:error, :no_seed}) end)
+  end
+
+  @doc "Opens an entry's sealed content with the test reader key."
+  def open_content(entry) do
+    content = Repo.get_by!(Content, journal_sequence: entry.sequence)
+    {_, private} = reader()
+    SealReader.open(private, Content.context(@host_id, content.id), content.sealed)
+  end
+
+  @doc "A fresh request body nonce."
+  def nonce, do: assertion_id()
 
   @doc "A unique assertion ID."
   def assertion_id, do: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)

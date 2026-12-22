@@ -18,8 +18,8 @@ defmodule ExOS.Web.Receiver do
   @impl true
   def call(%{method: "POST"} = conn, _opts) do
     with {:ok, admitted} <- delivery(conn),
-         {:ok, verified} <- inline(conn, admitted) do
-      assign(verified, :admitted, admitted)
+         {:ok, verified, bytes} <- inline(conn, admitted) do
+      assign(verified, :admitted, %{admitted | body: bytes})
     else
       {:error, error} -> conn |> AdmissionController.refused(error) |> halt()
     end
@@ -54,7 +54,7 @@ defmodule ExOS.Web.Receiver do
          {:ok, bytes, updated} <- Plug.Conn.read_body(conn, length: length + 1),
          true <- byte_size(bytes) == length,
          ^digest <- Base.encode16(:crypto.hash(:sha256, bytes), case: :lower) do
-      {:ok, put_private(updated, :verified_body, bytes)}
+      {:ok, put_private(updated, :verified_body, bytes), bytes}
     else
       _ -> {:error, Admission.body_failure(admitted)}
     end

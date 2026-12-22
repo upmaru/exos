@@ -52,6 +52,7 @@ defmodule ExOS.EnvironmentTest do
   }
 
   setup do
+    provision_reader()
     saved = for key <- [Environment, Dispatcher], do: {key, Application.fetch_env(:exos, key)}
 
     on_exit(fn ->

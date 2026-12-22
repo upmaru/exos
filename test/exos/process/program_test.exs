@@ -24,6 +24,8 @@ defmodule ExOS.Process.ProgramTest do
   @op "process.report"
 
   setup %{tmp_dir: tmp} do
+    provision_reader()
+
     previous =
       for key <- [Resolver, Dispatcher, Approvals, Reporter, Echo],
           do: {key, Application.fetch_env(:exos, key)}

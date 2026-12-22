@@ -1,17 +1,27 @@
 defmodule ExOS.Capability.Approvals do
   @moduledoc """
   One-use decisions for trusted local adapters. The approver reviews the entire
-  preview. Only its digest and lifecycle metadata are persisted.
+  preview. Its digest and lifecycle metadata are persisted, and the preview itself
+  only as content sealed to the reader key.
+
+  The digest is keyed with a secret that never leaves memory. A plain digest would
+  let anyone with a copy of the database confirm a guess at the input. After a
+  restart no pending decision can match its plan, so request a new preview.
   """
 
   import Ecto.Query
 
   alias ExOS.{CanonicalJSON, Journal, Repo, UUIDv7}
   alias ExOS.Capability.{Approval, Audit, Budget, Policy, Registry, Schema}
-  alias ExOS.Journal.Projection
+  alias ExOS.Journal.{Content, Projection}
 
   @max_ttl_ms 300_000
   @required {:error, :approval_required}
+
+  @doc "Creates this boot's plan digest key. Called once, before dispatch can start."
+  def create_plan_key do
+    :persistent_term.put({__MODULE__, :plan_key}, :crypto.strong_rand_bytes(32))
+  end
 
   @doc false
   def request(context, descriptor, module, input, limits) do
@@ -32,16 +42,27 @@ defmodule ExOS.Capability.Approvals do
   defp save_preview(context, plan, descriptor, module, now) do
     hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
     metadata = Map.put(metadata(plan, hash), "issued_at", now)
-    saved = Journal.Writer.run(fn -> store_request(context, metadata, now) end)
-    with {:ok, _} <- saved, do: {:ok, plan}
+
+    saved =
+      plan
+      |> CanonicalJSON.encode!()
+      |> Content.with_sealed(fn content ->
+        Journal.Writer.run(fn -> store_request(context, metadata, content, now) end)
+      end)
+
+    case saved do
+      {:ok, _} -> {:ok, plan}
+      {:error, :reader_key_unavailable} -> {:rejected, :reader_key_unavailable}
+      error -> error
+    end
   end
 
-  defp store_request(context, metadata, issued_at) do
+  defp store_request(context, metadata, content, issued_at) do
     expiry = metadata["expires_at"]
 
     with {:ok, now} <- reliable_time(),
          true <- issued_at <= now and now < expiry,
-         {:ok, entry} <- append(context, "approval_requested", metadata, now) do
+         {:ok, entry} <- append(context, "approval_requested", metadata, content, now) do
       approval =
         Repo.insert!(%Approval{
           id: context.correlation_id,
@@ -68,9 +89,11 @@ defmodule ExOS.Capability.Approvals do
       hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
       resources = Map.take(input, descriptor.resource_fields)
 
-      transaction(fn ->
-        record_decision(approver, {descriptor, module}, resources, id, hash, decision)
-      end)
+      record = &record_decision(approver, {descriptor, module}, resources, id, hash, decision, &1)
+
+      plan
+      |> CanonicalJSON.encode!()
+      |> Content.with_sealed(&transaction(fn -> record.(&1) end))
     else
       _ -> @required
     end
@@ -94,7 +117,7 @@ defmodule ExOS.Capability.Approvals do
 
   defp reviewable?(_, _, _), do: false
 
-  defp record_decision(approver, {descriptor, module}, input, id, hash, decision) do
+  defp record_decision(approver, {descriptor, module}, input, id, hash, decision, content) do
     with %Approval{decision: nil, plan_sha256: ^hash} = approval <-
            Projection.checked(Approval, id),
          {:ok, {^descriptor, ^module}} <-
@@ -111,7 +134,7 @@ defmodule ExOS.Capability.Approvals do
         "plan_sha256" => hash
       }
 
-      with {:ok, entry} <- append(approver, "approval_decided", metadata, now) do
+      with {:ok, entry} <- append(approver, "approval_decided", metadata, content, now) do
         approval
         |> Ecto.Changeset.change(
           decision: Atom.to_string(decision),
@@ -131,21 +154,21 @@ defmodule ExOS.Capability.Approvals do
   end
 
   @doc false
-  def consume(context, descriptor, module, input, id) when byte_size(id) == 36 do
+  def consume(context, descriptor, module, input, id, content) when byte_size(id) == 36 do
     case UUIDv7.cast(id) do
       {:ok, ^id} ->
         hash = preview(context, descriptor, input, id, nil) |> digest(descriptor, module)
         resources = Map.take(input, descriptor.resource_fields)
-        transaction(fn -> admit(context, descriptor, resources, id, hash) end)
+        transaction(fn -> admit(context, descriptor, resources, id, hash, content) end)
 
       _ ->
         @required
     end
   end
 
-  def consume(_, _, _, _, _), do: @required
+  def consume(_, _, _, _, _, _), do: @required
 
-  defp admit(context, descriptor, resources, id, hash) do
+  defp admit(context, descriptor, resources, id, hash, content) do
     with %Approval{intent_sequence: nil} = approval <- Projection.checked(Approval, id),
          true <- bind_expiry(hash, approval.expires_at) == approval.plan_sha256,
          true <- Policy.requester_granted?(context, descriptor, resources),
@@ -153,7 +176,7 @@ defmodule ExOS.Capability.Approvals do
          true <-
            approval.decision == "approve" and
              approver_current?(approval, context, descriptor, resources) do
-      claim(approval, context, descriptor, now)
+      claim(approval, context, descriptor, content, now)
     else
       {:ok, :expired} = result -> result
       {:error, _} = error -> error
@@ -229,14 +252,14 @@ defmodule ExOS.Capability.Approvals do
       "request_sequence" => approval.request_sequence
     }
 
-    with {:ok, entry} <- append(actor, "approval_expired", metadata, now) do
+    with {:ok, entry} <- append(actor, "approval_expired", metadata, nil, now) do
       approval |> Ecto.Changeset.change(expiry_sequence: entry.sequence) |> Repo.update!()
       {:ok, :expired}
     end
   end
 
   # The journal writer rolls back both the intent and projection on any error.
-  defp claim(approval, context, descriptor, now) do
+  defp claim(approval, context, descriptor, content, now) do
     metadata =
       Map.merge(Audit.intent_metadata(context, descriptor), %{
         "approval_id" => approval.id,
@@ -253,7 +276,7 @@ defmodule ExOS.Capability.Approvals do
     attrs =
       context
       |> Map.take([:gateway, :principal, :target])
-      |> Map.merge(%{kind: "capability_intent", metadata: metadata})
+      |> Map.merge(%{kind: "capability_intent", metadata: metadata, content: content})
 
     with true <- is_nil(context[:execution_id]) or context.live?.(),
          {:ok, entry} <- Audit.append_and_project(attrs, now),
@@ -284,7 +307,8 @@ defmodule ExOS.Capability.Approvals do
   defp digest(plan, descriptor, module) do
     binding = :erlang.term_to_binary({module, descriptor}, [:deterministic])
     body = CanonicalJSON.encode!(Map.delete(plan, :expires_at))
-    :crypto.hash(:sha256, ["exos-capability-plan/1", 0, body, 0, binding])
+    key = :persistent_term.get({__MODULE__, :plan_key})
+    :crypto.mac(:hmac, :sha256, key, ["exos-capability-plan/2", 0, body, 0, binding])
   end
 
   # The writer can bind the stored expiry without receiving the full input.
@@ -304,10 +328,10 @@ defmodule ExOS.Capability.Approvals do
     }
   end
 
-  defp append(identity, kind, metadata, now) do
+  defp append(identity, kind, metadata, content, now) do
     identity
     |> Map.take([:gateway, :principal, :target])
-    |> Map.merge(%{kind: kind, metadata: metadata})
+    |> Map.merge(%{kind: kind, metadata: metadata, content: content})
     |> Journal.append_in_transaction(now)
   end
 end

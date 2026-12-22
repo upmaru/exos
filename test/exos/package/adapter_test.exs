@@ -82,6 +82,7 @@ defmodule ExOS.Package.AdapterTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: parent} do
+    provision_reader()
     Process.register(self(), __MODULE__)
 
     previous =

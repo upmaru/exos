@@ -45,6 +45,37 @@ defmodule ExOS.Journal.Content do
     end
   end
 
+  @doc """
+  Seals `bytes` and passes the content to `append`, which writes the entry. If the
+  reader key rotates in between, `append` returns `:reader_key_changed` with nothing
+  written, and the bytes are sealed again to the new key.
+
+  With `nil` there is nothing to seal, but a reader key is still required, because
+  the caller is about to do work whose response must be recorded.
+  """
+  @spec with_sealed(binary() | nil, (t() | nil -> result)) ::
+          result | {:error, :reader_key_unavailable}
+        when result: term()
+  def with_sealed(bytes, append), do: with_sealed(bytes, append, 3)
+
+  defp with_sealed(_, _, 0), do: {:error, :reader_key_unavailable}
+
+  defp with_sealed(bytes, append, attempts) do
+    with {:ok, content} <- if(bytes, do: seal(bytes), else: check_reader()) do
+      case append.(content) do
+        {:error, :reader_key_changed} -> with_sealed(bytes, append, attempts - 1)
+        result -> result
+      end
+    end
+  end
+
+  defp check_reader do
+    case Keys.current() do
+      {:ok, %Seed{reader: %{}}} -> {:ok, nil}
+      _ -> {:error, :reader_key_unavailable}
+    end
+  end
+
   @doc "The seal context. A slash cannot occur in a host ID or a provider ID."
   @spec context(String.t(), String.t()) :: String.t()
   def context(host, id), do: "journal/#{host}/#{id}"

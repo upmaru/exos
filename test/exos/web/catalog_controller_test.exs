@@ -236,7 +236,7 @@ defmodule ExOS.Web.CatalogControllerTest do
   end
 
   defp search(key, body, changes \\ %{}) do
-    bytes = Jason.encode!(body)
+    bytes = body |> Map.put_new("nonce", nonce()) |> Jason.encode!()
     changes = Map.put_new(changes, "api_version", "1")
     key |> delivery("POST", "/catalog/search", bytes, changes) |> post("/catalog/search", bytes)
   end

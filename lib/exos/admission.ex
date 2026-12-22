@@ -16,6 +16,10 @@ defmodule ExOS.Admission do
   alias ExOS.{Assertion, Journal}
   alias ExOS.Assertion.Headers
   alias ExOS.Gateway.{Keys, Seed}
+  alias ExOS.Journal.{Content, Writer}
+
+  # A refused request has no operation contract to bound it.
+  @max_refused_body 65_536
 
   defmodule Request do
     @moduledoc "What `forward_auth` delivers: the assertion, the forwarded request line and the original headers."
@@ -31,14 +35,19 @@ defmodule ExOS.Admission do
   end
 
   defmodule Admitted do
-    @moduledoc "A successful admission and the sequence of its journal entry."
-    defstruct [:assertion, :route, :journal_sequence, :join_key]
+    @moduledoc """
+    A successful admission, the sequence of its journal entry and, on the second
+    hop, the exact signed body.
+    """
+    @derive {Inspect, except: [:body]}
+    defstruct [:assertion, :route, :journal_sequence, :join_key, :body]
 
     @type t :: %__MODULE__{
             assertion: ExOS.Assertion.t(),
             route: ExOS.Admission.Routes.route(),
             journal_sequence: pos_integer(),
-            join_key: binary() | nil
+            join_key: binary() | nil,
+            body: binary() | nil
           }
   end
 
@@ -54,6 +63,45 @@ defmodule ExOS.Admission do
   @doc "Matches a forwarded context request to its one-use admission record."
   def deliver(%Request{} = request, sequence) do
     verify(request, {:delivery, sequence}, [])
+  end
+
+  @doc """
+  Journals a context's refusal of a request it had already admitted, with the
+  signed body sealed in a `request` entry before it. A body over 64 KiB, or any
+  body on a host without a reader key, is left out and the refusal still recorded.
+
+  Each delivery is accepted once, so one assertion adds at most one refusal here.
+  Like the refusals of admission itself, the caller refuses even if this fails.
+  """
+  @spec refused(Admitted.t(), atom()) :: :ok
+  def refused(%Admitted{assertion: a, journal_sequence: sequence, body: body}, code) do
+    attrs = Map.take(a, [:gateway, :principal, :target])
+    metadata = a |> request_metadata() |> Map.put("admission_sequence", sequence)
+    code = Atom.to_string(code)
+    refusal = Map.merge(attrs, %{kind: "refusal", metadata: Map.put(metadata, "code", code)})
+
+    record = fn content ->
+      submitted = %{kind: "request", metadata: %{"admission_sequence" => sequence}}
+      submitted = attrs |> Map.merge(submitted) |> Map.put(:content, content)
+      Writer.run(fn -> append_refusal(content && submitted, refusal) end)
+    end
+
+    if is_binary(body) and byte_size(body) in 1..@max_refused_body do
+      with {:error, :reader_key_unavailable} <- Content.with_sealed(body, record),
+           do: record.(nil)
+    else
+      record.(nil)
+    end
+
+    :ok
+  end
+
+  defp append_refusal(submitted, refusal) do
+    now = System.os_time(:millisecond)
+
+    with {:ok, _} <-
+           if(submitted, do: Journal.append_in_transaction(submitted, now), else: {:ok, nil}),
+         do: Journal.append_in_transaction(refusal, now)
   end
 
   @doc "Records a receiver refusal without keeping the submitted body."

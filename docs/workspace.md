@@ -39,7 +39,8 @@ The [dispatcher](capability-dispatch.md) checks the exact principal, target,
 operation, version and workspace. For all mutations, including copies,
 use `dry_run/4` and a separate approver's `Approvals.decide/3`. Pass the single-use
 approval ID to `dispatch_stream/6` for uploads or `dispatch/5` for other mutations. The approver sees the complete input, including any file
-bytes encoded in Base64. The journal records metadata and a plan digest. Preview
+bytes encoded in Base64. The journal records metadata, a plan digest
+and the [sealed](capability-dispatch.md#sealed-content) preview. Preview
 does no filesystem I/O. Approval covers the named path and arguments, with the
 object resolved at execution time. For inline calls, see [signed dispatch](execution-intake.md#approved-writes).
 

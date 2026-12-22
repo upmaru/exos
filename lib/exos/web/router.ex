@@ -11,14 +11,7 @@ defmodule ExOS.Web.Router do
   # Unknown routes, including MCP requests, never enter the parser.
   pipeline :delivery do
     plug(ExOS.Web.Receiver)
-
-    plug(Plug.Parsers,
-      parsers: [:json],
-      body_reader: {ExOS.Web.Receiver, :read_body, []},
-      pass: ["application/json"],
-      json_decoder: ExOS.Web.RequestJSON,
-      length: ExOS.Assertion.max_inline_body()
-    )
+    plug(ExOS.Web.Body)
   end
 
   scope "/", ExOS.Web do

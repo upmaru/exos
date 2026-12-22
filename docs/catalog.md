@@ -22,16 +22,17 @@ The release starts with an empty registry. Discovery requires all of the descrip
 Send `POST /catalog/search` with `api_version` set to `"1"` in the assertion, one inline JSON body and its signed length and digest. Put search arguments in the body.
 
 ```json
-{"query": "install git", "limit": 5}
+{"nonce": "3q2-7wAAECAwQFBgcICQoL", "query": "install git", "limit": 5}
 ```
 
 A dotted ExOS operation ID such as `package.install` requests an exact lookup. A hidden ID and an absent ID both return `{"results":[],"truncated":false}`. Other queries use Dex prefix search across the operation ID, description, usage and input fields. Only authorized operations contribute to ranking or truncation.
 
 Each item in `results` contains the full [public contract](capability-dispatch.md#register-a-capability), including `usage`, `input_schema`, `result_schema`, `resource_fields`, effects, permissions and approval requirements. Use the returned contract version when constructing the call. The fixture requires a package name and a profile. The gateway must get the profile from trusted context or the caller. Discovery never runs a handler or grants authority. [Execution intake](execution-intake.md) rechecks permissions on every new call. For writes the host must [bind an independent approval](execution-intake.md#approved-writes).
 
-- The only fields are `query` (required, at most 256 UTF-8 bytes) and `limit` (integer from 1 to 10, default 5). Free text needs 1–16 searchable terms. Invalid bodies return `400 invalid_search`.
+- The only fields are `nonce` (required, [as for a submission](execution-intake.md#send-a-request)), `query` (required, at most 256 UTF-8 bytes) and `limit` (integer from 1 to 10, default 5). Free text needs 1–16 searchable terms. Invalid bodies return `400 invalid_search`.
 - Both routes reject unsupported API versions and enrollment generations with `400 unsupported_execution_api`. Search requires a selected version. The signed deadline must still be live.
 - Both responses are limited to the smaller of 65,536 bytes and the configured [output budget](capability-dispatch.md#configure-admission-limits). Search removes whole trailing results and sets `truncated` when more matched. Narrow the query to retrieve another contract. If even one leading match or the complete version manifest cannot fit, ExOS returns `413 limit_exceeded`.
+- ExOS answers a search only after journaling the query and the returned operation IDs, sealed to the [reader key](gateway-access.md#provision-a-journal-reader-key). Without that key it returns `503 reader_key_unavailable`.
 - ExOS fails closed with `503 catalog_unavailable` if it cannot verify the index or if registrations change during a lookup. Retry with a fresh assertion.
 
 ## Index choice

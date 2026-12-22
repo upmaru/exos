@@ -133,7 +133,7 @@ class Gateway:
         scopes = ["host.inspect" if op == "system.sample" else op]
         ticket = take(self.exchange)
         if search:
-            status, body = self.post("/catalog/search", scopes, args)
+            status, body = self.post("/catalog/search", scopes, {**args, "nonce": secrets.token_urlsafe(16)})
             # Supply only the operator's public resource pin, and only after
             # ExOS has disclosed that exact contract to this principal.
             if status == 200 and op in {"git.clone", "process.echo"}:
@@ -150,7 +150,11 @@ class Gateway:
             "contract_version": args["version"],
             "input": args["input"],
         }
-        payload = {"dispatch_id": ticket["dispatch_id"], "steps": [step]}
+        payload = {
+            "dispatch_id": ticket["dispatch_id"],
+            "nonce": secrets.token_urlsafe(16),
+            "steps": [step],
+        }
         status, body = self.post("/executions", scopes, payload)
         if op in WRITES and status == 202 and body["stage"] == "succeeded":
             # Exercise lost-response recovery under a fresh signature.

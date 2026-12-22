@@ -29,7 +29,10 @@ defmodule Exchange do
     ticket = %{dispatch_id: expected[:dispatch_id], pins: Process.delete(:resource_pin)}
     send_frame(ticket)
     %{"assertion" => signature, "body" => bytes, "path" => route} = frame()
-    true = route == path and Jason.decode!(bytes) == Jason.decode!(Jason.encode!(expected))
+    # The external gateway chooses its own nonce.
+    {nonce, body} = Map.pop(Jason.decode!(bytes), "nonce")
+    expected = expected |> Map.delete(:nonce) |> Jason.encode!() |> Jason.decode!()
+    true = route == path and is_binary(nonce) and body == expected
     true = byte_size(signature) <= 16_384 and not String.contains?(signature, ["\r", "\n"])
     {status, body} = deliver.(path, signature, bytes)
     send_frame(%{status: status, body: body})
@@ -67,7 +70,14 @@ defmodule Preflight do
 
     keys = [entry | Exchange.connect()]
 
+    # Keep the reader key that the release started with.
+    {:ok, %{reader: %{public_key: reader}}} = Keys.current()
+
     document = %{
+      "reader" => %{
+        "alg" => "X-Wing",
+        "public_key" => Base.url_encode64(reader, padding: false)
+      },
       "version" => 1,
       "host_id" => "vm",
       "domain" => @host,
@@ -124,7 +134,7 @@ defmodule Preflight do
   # Remove this negative control when the host verifies enrolled policy.
   def check_enrollment(key) do
     {400, %{"error" => %{"code" => "unsupported_execution_api"}}} =
-      post(key, "/catalog/search", ["package.search"], %{query: "package.search"}, %{
+      post(key, "/catalog/search", ["package.search"], %{nonce: nonce(), query: "package.search"}, %{
         "generation" => 1
       })
 
@@ -132,7 +142,7 @@ defmodule Preflight do
   end
 
   def discover(key, op, scopes) do
-    {200, %{"results" => results}} = post(key, "/catalog/search", scopes, %{query: op})
+    {200, %{"results" => results}} = post(key, "/catalog/search", scopes, %{nonce: nonce(), query: op})
     results
   end
 
@@ -208,8 +218,14 @@ defmodule Preflight do
 
     scopes = Enum.sort(scopes)
     step = %{step_id: "one", operation_id: op, contract_version: version, input: input}
-    post(key, "/executions", scopes, %{dispatch_id: dispatch, steps: [step]})
+
+    # A retry must repeat the signed bytes, so it needs the original nonce.
+    nonce = Process.get({:nonce, dispatch}) || nonce()
+    Process.put({:nonce, dispatch}, nonce)
+    post(key, "/executions", scopes, %{dispatch_id: dispatch, nonce: nonce, steps: [step]})
   end
+
+  defp nonce, do: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
 
   defp post(key, path, scopes, payload, extra \\ %{}) do
     if Exchange.enabled?() and extra == %{} do
