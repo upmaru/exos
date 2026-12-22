@@ -16,13 +16,14 @@ Start after `add-governed-incus-providers` and `add-execution-journal` are quali
 
 - [ ] 3.1 Add typed network ACL reads and conditional updates with ETags and `user.*` keys to `opsmaru-incus`, with differential evidence against real Incus.
 - [ ] 3.2 Attach instances to the governed bridge and manage per-instance ACLs, NIC filtering, pinned addresses and proxy environment in `providers/exos-incus/`. Verify the instance never starts before they are applied, that its ACL is deleted with it, and that a container still reaches the agent gateway on loopback with the proxy environment set.
-- [ ] 3.3 Run the chosen proxy as a supervised appliance service fed by ExOS per-instance allowlists. Verify HTTP 403 bodies and that the proxy keeps no URLs or payloads.
+- [ ] 3.3 Add the connection-tracking helper as its own unit with only the network administration capability. Verify that only the provider reaches it, and that it refuses addresses outside the governed bridge and leaves inbound connections alone.
+- [ ] 3.4 Run the chosen proxy as a supervised appliance service fed by ExOS per-instance allowlists. Verify HTTP 403 bodies and that the proxy keeps no URLs or payloads.
 
 ## 4. Execution
 
 - [ ] 4.1 Add the `egress` input to governed create and include it in the plan digest. Exercise approval covering initial egress, a denied destination, and a changed egress section after approval.
 - [ ] 4.2 Add `incus_instance_egress_request` and `incus_instance_egress_release` through the governed execution resource, and `incus_instance_egress_list` as a registered read. Exercise an `allowed` request, an approved and a denied request, a lost reply during the ACL update with no resend, and release. For a request with host and network grants, verify the step stays `indeterminate` while only the ACL or only the proxy reports the admitted state. Verify that listing needs a read grant and changes nothing.
-- [ ] 4.3 Apply expiry, owner revocation and policy narrowing through ordered grant revisions. Delay an allowlist update and an ACL update past a revocation and verify neither restores access. Delay an allowlist update past an instance's deletion and the reuse of its address. Lose a removal's reply and verify it completes from a fresh read. Let host and network grants expire while ExOS is stopped. Verify proxied connections close and connection-tracking entries are deleted.
+- [ ] 4.3 Apply expiry, owner revocation and policy narrowing through ordered grant revisions. Delay an allowlist update and an ACL update past a revocation and verify neither restores access. Delay an allowlist update past an instance's deletion and the reuse of its address. Lose a removal's reply and verify it completes from a fresh read. Let host and network grants expire while ExOS is stopped with a connection open under each, and verify both connections stop. Stop the provider between narrowing the ACL and deleting connection-tracking entries, and verify it finishes after restart. Verify proxied connections close and connection-tracking entries are deleted.
 - [ ] 4.4 Report proxy refusals and logged ACL rejections as aggregated `refusal` journal entries and feed events without URLs or payloads.
 
 ## 5. Macus integration

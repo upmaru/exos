@@ -29,6 +29,6 @@ None. This change depends on the `deployment-policy` and `governed-provider-exec
 
 - Requires `add-governed-incus-providers` to be qualified: policy modes, the private execution API, receipts, approvals and the target activity feed.
 - Requires `add-execution-journal`, which records egress grants and refusals.
-- `providers/exos-incus/` gains the egress contracts and manages per-instance ACLs and address filtering. The appliance's NixOS configuration provisions the governed bridge. The egress proxy is a new supervised service in the appliance, chosen by a qualification spike (design decision 3).
+- `providers/exos-incus/` gains the egress contracts and manages per-instance ACLs and address filtering. The appliance's NixOS configuration provisions the governed bridge. The egress proxy is a new supervised service in the appliance, chosen by a qualification spike (design decision 3). A small helper with only the network administration capability deletes connection-tracking entries for the provider.
 - `opsmaru-incus` needs typed network ACL reads and conditional updates with ETags, and the ACL log stream it already provides.
 - Macus shows initial egress in the create approval, egress requests in its approvals, each instance's grants on the network map, and egress grants in its policy editor. Instances that are not governed are unaffected.

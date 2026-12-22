@@ -186,7 +186,7 @@ ExOS SHALL keep one grant set per instance with a revision that increases in the
 
 ### Requirement: Expiry and revocation
 
-ExOS SHALL remove a grant when it expires, is released, is revoked by the owner or is no longer permitted by policy. Removal SHALL update the proxy and the ACL, SHALL end proxied connections and delete connection-tracking entries that the narrower grants no longer allow, including proxied connections that relied on a removed network grant, and SHALL record an event. The proxy and the Incus provider SHALL enforce the expiries of applied grants while ExOS is unavailable. Deleting a governed instance SHALL delete its ACL and allowlist.
+ExOS SHALL remove a grant when it expires, is released, is revoked by the owner or is no longer permitted by policy. Removal SHALL update the proxy and the ACL, SHALL end proxied connections and delete connection-tracking entries that the narrower grants no longer allow, including proxied connections that relied on a removed network grant, and SHALL record an event. The narrower ACL SHALL be in force before those entries are deleted, and a removal SHALL be confirmed only after both. The proxy and the Incus provider SHALL enforce the expiries of applied grants while ExOS is unavailable, including ending connections open under them. After a restart the provider SHALL remove expired rules and delete outbound connection-tracking entries that the applied rules do not allow before accepting other work. The component that deletes connection-tracking entries SHALL be reachable only by the provider and limited to entries originating from governed instances. Deleting a governed instance SHALL delete its ACL and allowlist.
 
 #### Scenario: Open connection when a grant expires
 
@@ -195,13 +195,18 @@ ExOS SHALL remove a grant when it expires, is released, is revoked by the owner 
 
 #### Scenario: Grant expires while ExOS is unavailable
 
-- **WHEN** a host grant and a network grant expire while ExOS is stopped
-- **THEN** the proxy refuses the host, the provider removes the expired ACL rules, and ExOS records both removals after it returns
+- **WHEN** a host grant and a network grant expire while ExOS is stopped and the instance has a connection open under each
+- **THEN** the proxy closes its connection and refuses the host, the provider removes the expired ACL rules and deletes the matching connection-tracking entries so the other connection stops passing traffic, and ExOS records both removals after it returns
+
+#### Scenario: Provider stops between the two steps
+
+- **WHEN** the provider stops after narrowing the ACL and before deleting connection-tracking entries
+- **THEN** it deletes the entries after it restarts and before it accepts other work
 
 #### Scenario: Revoked network grant with an established connection
 
 - **WHEN** the owner revokes a network grant while a connection under it is established
-- **THEN** ExOS deletes the matching connection-tracking entries and the connection stops passing traffic
+- **THEN** the provider narrows the ACL, deletes the matching connection-tracking entries and the connection stops passing traffic
 
 ### Requirement: Refusals reported without contents
 
