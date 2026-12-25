@@ -77,7 +77,7 @@ A verifier checks the signature over the received bytes, so it never re-serializ
 | `method` | uppercase token | HTTP method, or `JOIN` for a channel join | all |
 | `host` | lowercase host[:port] | Request host | #11, macus#86 |
 | `path` | origin-form, starts with `/`, at most 8192 bytes | Path and query exactly as sent | #11, macus#86 (#10 "resource") |
-| `headers_sha256` | 64 lowercase hex | Digest of the covered headers (decision 4) | #11, macus#86 (#10 "request digest") |
+| `headers_sha256` | 64 lowercase hex | Digest of the covered headers (decision 4, including `x-exos-sign-in-token` for sensitive sign-in PTY upgrades) | #11, macus#86 (#10 "request digest"), #13 |
 | `body` | object | `{"length": n, "sha256": hex}` or `{"streamed": true}` (decision 6) | #11, macus#86, #5 |
 | `tls_client_sha256` | 64 lowercase hex, optional | SHA-256 of the client certificate's DER | #11, macus#86 |
 | `api_version` | identifier, optional | Execution API version selected from `GET /catalog` | #5 |
@@ -121,7 +121,7 @@ The seed is a JSON file that the appliance provisioner writes outside the Nix st
 
 The digest covers headers that change what a receiver does with a request but are not hop-by-hop or rewritten by proxies:
 
-- exact names: `content-encoding`, `content-type`, `if-match`, `if-modified-since`, `if-none-match`, `if-range`, `if-unmodified-since`, `range`, `sec-websocket-protocol`, `upgrade`, `x-registry-auth`, `x-registry-config`;
+- exact names: `content-encoding`, `content-type`, `if-match`, `if-modified-since`, `if-none-match`, `if-range`, `if-unmodified-since`, `range`, `sec-websocket-protocol`, `upgrade`, `x-exos-sign-in-token`, `x-registry-auth`, `x-registry-config`;
 - every header whose name starts with `x-incus-` (file push mode, owner and write mode; image upload properties) or `x-docker-` (BuildKit session headers).
 
 `content-length` and `transfer-encoding` are excluded because proxies rewrite framing; the body binding (decision 6) covers them at the receiver. `exos-*` headers, `authorization`, cookies and `x-forwarded-*` are excluded: the gateway strips client copies of `exos-*` and credentials, and the router sets the forwarded headers.
@@ -163,7 +163,7 @@ The seed's `domain` (on Macus, `macus.internal`) defines the hosts:
 | --- | --- |
 | `incus.<domain>` | scope `incus.native` |
 | `docker.<domain>` | scope `docker.engine` |
-| `<domain>` | a path whose first segment names an ExOS context: `activity`, `catalog`, `executions`, `ingress`, `journal`, `policy`, `socket`, `workloads` |
+| `<domain>` | a path whose first segment names an ExOS context: `activity`, `agents` (strictly `GET /agents/sign-in/{session_id}/pty` upgrade when `add-agent-gateway` is enabled), `catalog`, `executions`, `ingress`, `journal`, `models`, `policy`, `socket`, `workloads` |
 | anything else | refused, `host_not_routed` |
 
 ExOS context routes need no host-level scope at admission, because the context evaluates the principal's policy grants per operation. A path on `<domain>` outside the contexts, including `/admission` itself and Incus or Docker paths such as `/1.0`, is refused with `unknown_route`, so Phoenix never serves a workload protocol. The provider table becomes data contributed by the enabled provider modules in the router slice. #11's "every other host goes to ExOS" is narrowed: unknown labels are refused instead of forwarded.

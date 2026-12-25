@@ -22,7 +22,13 @@ ExOS SHALL keep an append-only journal in a SQLite database in its protected sta
 
 ### Requirement: Every action and response recorded in full
 
-ExOS SHALL journal every governed request, plan, policy decision, approval request and decision, admission, submission, stage change and result, every registered agent read with its response, every catalog search with its query and returned operation IDs, every refusal, every policy, mode and provider change, and every journal maintenance event. Content SHALL include complete operation inputs, including environment values and stdin, and complete responses, including command output, file contents and error bodies, up to each operation's own bounds. ExOS SHALL release a response only after the entry that records it commits. For a request that a context refuses after admission, ExOS SHALL record the signed body up to 64 KiB. Metadata SHALL NOT include content.
+ExOS SHALL journal every governed request, plan, policy decision, approval request and decision, admission, submission, stage change and result, every registered agent read with its response, every catalog search with its query and returned operation IDs, every refusal, every policy, mode and provider change, and every journal maintenance event. Content SHALL include complete operation inputs, including environment values and stdin, and complete responses, including command output, file contents and error bodies, up to each operation's own bounds, except for sensitive sign-in sessions (`add-agent-gateway`: `agents.sign_in.start` and `GET /agents/sign-in/{session_id}/pty`), which SHALL record metadata only (session ID, owner principal, slot ID, holder UUID, slot lease ID, expiry, exit status and byte counts) and SHALL exclude ephemeral attach tokens and PTY bytes from sealed journal content, durable execution results, recovery payloads, events and logs. ExOS SHALL release a response only after the entry that records it commits. For a request that a context refuses after admission, ExOS SHALL record the signed body up to 64 KiB. Metadata SHALL NOT include content.
+
+#### Scenario: Sensitive sign-in start excludes attach token from journal and recovery
+
+- **WHEN** the owner executes `agents.sign_in.start` and receives a single-use attach token for `GET /agents/sign-in/{session_id}/pty`
+- **THEN** the journal records session metadata only (session ID, owner, slot, holder UUID, lease ID and expiry)
+- **AND** the attach token appears in none of sealed journal content, durable execution results, recovery responses, events or logs.
 
 #### Scenario: Command with output
 
