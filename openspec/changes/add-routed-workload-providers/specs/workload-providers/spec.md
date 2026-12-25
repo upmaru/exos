@@ -8,7 +8,12 @@ Defines the native Incus and Docker providers, how routed traffic is journaled, 
 
 ### Requirement: Native Incus provider
 
-`exos-incus-gateway` SHALL serve native Incus `/1.0` using the `:opsmaru_incus` native gateway and SHALL preserve routes, queries, ETags, errors, operation identity, streaming and upgrade semantics. It SHALL run under its own user with access to `incus.sock` and no TLS client credential. Its trust store, enrollment tokens and trusted certificates SHALL be held in ExOS core's repository and keyed by the TLS client-certificate fingerprint carried in the admitted assertion. An untrusted fingerprint SHALL receive Incus's own untrusted response.
+`exos-incus-gateway` SHALL serve native Incus `/1.0` using the `:opsmaru_incus` native gateway and SHALL preserve routes, queries, ETags, errors, operation identity, streaming and upgrade semantics, subject to slot custody reservations when `add-agent-gateway` subscription sign-in slots are enabled: `exos-incus-gateway` SHALL refuse every direct operation on any `agent-auth-slot-*` custom storage volume by default (including `/files`, `/sftp`, `/nbd`, direct or profile-derived attachment, rename, copy, snapshot, backup, export and delete) and every instance `/files` or `/sftp` access targeting an active slot mount path inside a holder with `slot_volume_reserved` (so credential bytes are never returned or sealed into the routed journal), SHALL refuse instance `copy` and `snapshot create` on a slot holder with `slot_attached`, and SHALL strip any `agent-auth-slot-*` disk device and UUID-private skill overlay on copy or snapshot restore. It SHALL run under its own user with access to `incus.sock` and no TLS client credential. Its trust store, enrollment tokens and trusted certificates SHALL be held in ExOS core's repository and keyed by the TLS client-certificate fingerprint carried in the admitted assertion. An untrusted fingerprint SHALL receive Incus's own untrusted response.
+
+#### Scenario: Slot volume and holder credential paths refused on native `/1.0`
+
+- **WHEN** an owner native `/1.0` client requests `/files`, `/sftp`, `/nbd`, backup, export or profile attachment on `agent-auth-slot-*`, or requests `/1.0/instances/codex-1/files` for a path inside the active slot mount
+- **THEN** `exos-incus-gateway` refuses with `slot_volume_reserved` before contacting Incus and seals zero credential bytes into the journal.
 
 #### Scenario: Owner enrolls the Incus CLI
 

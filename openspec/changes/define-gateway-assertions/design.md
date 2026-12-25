@@ -77,7 +77,7 @@ A verifier checks the signature over the received bytes, so it never re-serializ
 | `method` | uppercase token | HTTP method, or `JOIN` for a channel join | all |
 | `host` | lowercase host[:port] | Request host | #11, macus#86 |
 | `path` | origin-form, starts with `/`, at most 8192 bytes | Path and query exactly as sent | #11, macus#86 (#10 "resource") |
-| `headers_sha256` | 64 lowercase hex | Digest of the covered headers (decision 4) | #11, macus#86 (#10 "request digest") |
+| `headers_sha256` | 64 lowercase hex | Digest of the covered headers (decision 4, including `x-exos-sign-in-token` for sensitive sign-in PTY upgrades) | #11, macus#86 (#10 "request digest"), #13 |
 | `body` | object | `{"length": n, "sha256": hex}` or `{"streamed": true}` (decision 6) | #11, macus#86, #5 |
 | `tls_client_sha256` | 64 lowercase hex, optional | SHA-256 of the client certificate's DER | #11, macus#86 |
 | `api_version` | identifier, optional | Execution API version selected from `GET /catalog` | #5 |
