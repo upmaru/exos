@@ -98,7 +98,7 @@ Before forwarding a request, the router sends its method, host, URI and headers 
 - Uses the `:opsmaru_incus` native gateway, preserving routes, queries, ETags, errors, operation identity and WebSocket upgrades.
 - Runs as `exos-incus-gateway` with access to `incus.sock` through the `incus-admin` group. It holds no TLS client credential. Its state directory is `/var/lib/exos-incus-gateway/`.
 - **Trust moves to ExOS.** The trust store, enrollment tokens and certificate list live in core's Ecto repository. `POST /1.0/certificates` with a valid token adds the fingerprint from the assertion. A request whose fingerprint is not trusted gets Incus's own untrusted response.
-- Native requests are journaled (decision 8) and not narrowed by agent policy. An owner revoking a fingerprint closes its open upgraded connections.
+- Native requests are journaled (decision 8) and not narrowed by agent policy. An owner revoking a fingerprint closes its open upgraded connections. When `add-agent-gateway` subscription sign-in slots are enabled, `exos-incus-gateway` enforces slot custody invariants on native `/1.0`: refusing instance `copy` and `snapshot create` on any instance currently holding a slot (`slot_attached`), and stripping any `agent-auth-slot-*` disk device and UUID-private skill overlay on copy or snapshot restore.
 
 ### 7. `exos-containers-gateway`: the Docker Engine API
 
@@ -114,7 +114,7 @@ Before forwarding a request, the router sends its method, host, URI and headers 
 | --- | --- | --- |
 | `routed_request` | Admission: principal, gateway, host, method, path, declared length | Request body sealed, or digest and size above the content limit |
 | `routed_outcome` | Provider-reported status, duration, Incus operation ID or container ID | Response body sealed, or digest and size above the content limit |
-| `routed_stream` | Opening and closing of an upgraded or streamed connection, byte counts | Interactive terminal streams sealed. Binary transfers as digest and size |
+| `routed_stream` | Opening and closing of an upgraded or streamed connection, byte counts | Interactive terminal streams sealed (except sensitive `add-agent-gateway` sign-in PTY streams on `/agents/sign-in/{session_id}/pty`, whose bytes are never sealed, stored or broadcast). Binary transfers as digest and size |
 
 - Providers report outcomes on `/provider/observe`. An outcome without a matching admission entry is recorded as a gap.
 - Sealed content follows `add-execution-journal`: sealed to the gateway-held reader key and never placed in events, the feed, logs or telemetry.

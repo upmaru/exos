@@ -8,7 +8,7 @@ Lets the owner, or an agent with the owner's approval, start a coding agent insi
 
 ### Requirement: Pinned agent view
 
-ExOS SHALL use the qualified common base or a compatible adopted container with a gated runner hook and no conflicting store. [ExOS #24](https://github.com/upmaru/exos/pull/24) SHALL supply the official, unmodified program and requested tools through one read-only Nix view. ExOS SHALL verify the approved executable and view before launch, including sign-in and status commands. Provisioning SHALL write only non-secret configuration: the MCP URL `http://127.0.0.1:7300/mcp`, the model base URL, the model name and a placeholder credential.
+ExOS SHALL use the qualified common base or a compatible adopted container with a gated runner hook and no conflicting store. [ExOS #24](https://github.com/upmaru/exos/pull/24) SHALL supply the official, unmodified program and requested tools through one read-only Nix view. ExOS SHALL verify the approved executable and view before launch, including sign-in and status commands. Provisioning SHALL write only non-secret configuration: the MCP URL `http://127.0.0.1:7300/mcp` and, in relay mode only, the model base URL, the model name and a placeholder credential. In subscription mode, provisioning SHALL configure `CLAUDE_CONFIG_DIR` (for Claude Code) or `CODEX_HOME` with `cli_auth_credentials_store = "file"` (for Codex) pointing at the slot mount, and SHALL NOT write a relay model base URL or placeholder API key (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`).
 
 #### Scenario: No secret in the image
 
@@ -23,7 +23,12 @@ ExOS SHALL use the qualified common base or a compatible adopted container with 
 
 ### Requirement: Provision as one plan
 
-`agents.provision` SHALL take `program` (`pi`, `codex` or `claude-code`), `instance` (new with project and name, or an existing container), `model` (relay with provider and model, or subscription with `chatgpt` or `claude` and an optional slot), `budget` and an optional `task`. For pi on a relayed model it SHALL also accept an optional `mount` with the standalone mount's `source`, `path` and `readonly` fields. It SHALL accept an optional `toolchain` (catalogue tools or profile) and bind the full #24 resolution including `toolchain.agent` and base fingerprint or adoption UUID to every plan, approval and journal entry. Omission SHALL select the fixed agent-only view. Explicit inputs require `toolchains.attach`. Builds beyond seeded assembly require `toolchains.build`. ExOS SHALL recheck grants and resolution before effects, refusing drift with `resolution_changed`. It SHALL refuse a program and model pair whose API kinds do not match with `incompatible_model`. The plan SHALL record `requested_by`.
+`agents.provision` SHALL take `program` (`pi`, `codex` or `claude-code`), `instance` (new with project and name, or an existing container), `model` (relay with provider and model, or subscription with `chatgpt` or `claude` and an optional slot), `budget` (required for relay mode; MUST be omitted or null for subscription mode, refusing a non-null relay budget with `unsupported_for_subscription`) and an optional `task`. It SHALL also accept an optional `mount` with the standalone mount's `source`, `path` and `readonly` fields. When governed instance egress is active and `model` is a subscription, planning SHALL include the program's required provider host grants in the approval preview and plan digest. It SHALL accept an optional `toolchain` (catalogue tools or profile) and bind the full #24 resolution including `toolchain.agent` and base fingerprint or adoption UUID to every plan, approval and journal entry. Omission SHALL select the fixed agent-only view. Explicit inputs require `toolchains.attach`. Builds beyond seeded assembly require `toolchains.build`. ExOS SHALL recheck grants and resolution before effects, refusing drift with `resolution_changed`. It SHALL refuse a program and model pair whose API kinds do not match with `incompatible_model`. The plan SHALL record `requested_by`.
+
+#### Scenario: Subscription budget refused
+
+- **WHEN** a caller requests `agents.provision` in subscription mode with a non-null relay `budget`
+- **THEN** ExOS refuses the plan with `unsupported_for_subscription` before any step runs.
 
 #### Scenario: Agent metadata changes
 
@@ -32,7 +37,13 @@ ExOS SHALL use the qualified common base or a compatible adopted container with 
 
 ### Requirement: Ordered provisioning
 
-ExOS SHALL execute one ordered plan. Create or adopt a stopped container, attach the resolved view, start the container with the runner held, attach any subscription slot and isolate its skill root, install the approved skills, enable access and attach the model grant, check sign-in, attach any approved worktree, then start the runner and wait for readiness before dispatching the initial task. A signed-out slot SHALL raise `agents.sign_in_required` and block task dispatch until authenticated. ExOS SHALL reject a running adoption with `instance_running` without stopping it and refuse mounts masking the view, runner hook, slot or skill root. Failure before task dispatch SHALL stop later steps, preserve completed receipts, identify the failed step and report any initial task as `not_run`. No dispatched step SHALL be replayed.
+ExOS SHALL execute one ordered plan. Create or adopt a stopped container, attach the resolved view, start the container with the runner held, scrub and attach any subscription slot (owned by the resolved agent user) and isolate its skill root, write mode-appropriate non-secret configuration, install the approved skills, enable access and attach the model grant (relay mode) or required provider egress grants (subscription mode under governed egress), check sign-in, attach any approved worktree, then start the runner and wait for readiness before dispatching the initial task. If a borrowed slot reports signed out or unknown at sign-in check, ExOS SHALL durably park the execution in `waiting_for_sign_in` across restarts, emit `agents.sign_in_required`, and hold worktree attachment, runner startup and task dispatch until `agent_account_linked` is confirmed by the status adapter; upon confirmation ExOS SHALL re-verify the bound instance UUID, active view and slot isolation and resume the remaining steps without replaying completed ones. ExOS SHALL reject a running adoption with `instance_running` without stopping it and refuse mounts masking the view, runner hook, slot or skill root. Failure or revocation before task dispatch SHALL stop later steps, preserve completed receipts (including any held slot so the owner can revoke/release it), identify the failed step and report any initial task as `not_run`. No dispatched step SHALL be replayed.
+
+#### Scenario: Signed-out slot parks and resumes provisioning
+
+- **WHEN** `agents.provision` borrows a signed-out Codex slot with an approved worktree and initial task
+- **THEN** ExOS parks the execution in `waiting_for_sign_in` (surviving appliance restart), emits `agents.sign_in_required`, and holds the worktree, runner and task
+- **AND** after the owner completes `agents.sign_in.start` and `codex login status` confirms authentication, ExOS journals `agent_account_linked` and resumes mounting the worktree, starting the runner and dispatching the task without replaying earlier steps.
 
 #### Scenario: Combined plan
 
@@ -99,7 +110,7 @@ When `add-agent-skills` (upmaru/exos#23) is available, `agents.provision` SHALL 
 
 ### Requirement: Access and revocation operations
 
-ExOS SHALL provide `agents.access.enable`, `agents.access.disable`, `agents.sign_in.start`, `agents.slots.create`, `agents.slots.delete` and `agents.revoke`, all owner-only by default. `agents.revoke` SHALL disable agent access, remove the model grant and release the agent's slot without deleting it. `agents.slots.delete` SHALL refuse a slot that has a holder and otherwise delete its volume.
+ExOS SHALL provide `agents.access.enable`, `agents.access.disable`, `agents.sign_in.start`, `agents.sign_in.verify`, `agents.slots.create`, `agents.slots.delete` and `agents.revoke`, all owner-only by default. `agents.revoke` SHALL disable agent access, stop the agent and task process tree (force-stopping the container if a slot mount is busy), remove the model grant, detach the private skill root and slot, scrub non-credential entries from the slot and release it without deleting the volume. `agents.slots.delete` SHALL refuse a slot that has a holder and otherwise delete its volume.
 
 #### Scenario: Revoke everything
 
