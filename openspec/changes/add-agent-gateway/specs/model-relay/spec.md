@@ -94,62 +94,67 @@ For a provider registered as `local-<id>`, the gateway SHALL forward relay reque
 
 ### Requirement: Subscription sign-in slots
 
-For a program using a ChatGPT or Claude subscription, ExOS SHALL keep its credential on a slot: a custom storage volume `agent-auth-slot-<slot-id>` created by `agents.slots.create` for one program and owned by the `person:` principal who created it, prepared with the resolved agent user's UID/GID and mounted at the program's configuration directory (`CODEX_HOME` for Codex with `cli_auth_credentials_store = "file"`, `CLAUDE_CONFIG_DIR` for Claude Code) of at most one instance at a time. ExOS SHALL resolve an external agent caller's verified owning person principal and lend a slot only to agents belonging to the slot's owner, refusing all other callers with `no_free_slot`.
+For a program using a ChatGPT or Claude subscription, ExOS SHALL keep its credential on a slot: a custom storage volume `agent-auth-slot-<slot-id>` created by `agents.slots.create` for one program and owned by the `person:` principal who created it, prepared with the resolved agent user's UID/GID and mounted at the program's configuration directory (`CODEX_HOME` for Codex with `cli_auth_credentials_store = "file"`, `CLAUDE_CONFIG_DIR` for Claude Code) of at most one instance at a time under a unique `slot_lease_id`. `exos-assertion/1` SHALL remain unchanged: ExOS SHALL retain the verified caller as `requested_by`, resolve its owning `person:` principal exclusively from a trusted, owner-managed ExOS policy binding (`principal -> owning_person`) that MUST NOT confer owner authority, and lend a slot only to agents bound to the slot's owner, refusing unbound callers or callers bound to another person with `no_free_slot`.
 
-ExOS SHALL isolate any skill directory covered by the slot with storage private to the holder's instance UUID before running the program (including sign-in or an empty selection), verify that mount order survives container restarts, and refuse activation with `invalid_target` if isolation cannot be established. Skill files, markers and staging data SHALL stay off the reusable slot. In addition, after stopping the holder's process tree and detaching the slot on release, and again before attaching the slot to a new holder, ExOS SHALL scrub every directory entry and subdirectory on the slot volume not in the program's qualified credential filename allowlist (`auth.json` for Codex; `.credentials.json` plus any minimal qualified account metadata file for Claude Code), operating on directory entries only and NEVER reading, parsing, copying or logging credential bytes.
+ExOS SHALL isolate any skill directory covered by the slot with storage private to the holder's instance UUID before running the program (including sign-in or an empty selection), verify that mount order survives container restarts, and refuse activation with `invalid_target` if isolation cannot be established. Skill files, markers and staging data SHALL stay off the reusable slot. In addition, after stopping the holder's process tree and detaching the slot on release, and again before attaching the slot to a new holder, ExOS SHALL retain ONLY pure credential files (`auth.json` for Codex; `.credentials.json` for Claude Code — NEVER mixed-purpose files such as `.claude.json`), validate each retained entry as a regular file without following links (`O_NOFOLLOW` / `lstat`), delete all other entries, and NEVER read, parse, copy or log credential bytes. If detach fails (even after force-stop), or if scrub fails or detects a non-regular or linked retained entry, ExOS SHALL transition the slot to `quarantined` and MUST NOT return it to the free pool or lend it again.
 
-Both governed `exos-incus` operations and native `/1.0` (`exos-incus-gateway`) SHALL refuse instance `copy` and `snapshot create` on any instance currently holding a slot with `slot_attached`, and SHALL strip any `agent-auth-slot-*` disk device and UUID-private skill overlay from copied or restored instance configs. Startup reconciliation SHALL refuse to start any container referencing a slot it does not currently hold in ExOS's slot registry. ExOS SHALL release and scrub the slot when its holder is revoked or deleted (including out-of-band native container deletion observed by the Incus event follower), and SHALL refuse provisioning with `no_free_slot` when none is free.
+Both governed `exos-incus` operations and native `/1.0` (`exos-incus-gateway`) SHALL reserve every `agent-auth-slot-*` custom storage volume (`slot_volume_reserved`) against direct volume attachment, profile-derived attachment, volume copy, volume snapshot, volume backup and volume export; SHALL refuse instance `copy` and `snapshot create` on any instance currently holding a slot with `slot_attached`; and SHALL strip any `agent-auth-slot-*` disk device and UUID-private skill overlay from copied or restored instance configs. Startup reconciliation SHALL refuse to start any container referencing a slot it does not currently hold in ExOS's slot registry. ExOS SHALL release and scrub (or quarantine on failure) the slot when its holder is revoked or deleted (including out-of-band native container deletion observed by the Incus event follower), and SHALL refuse provisioning with `no_free_slot` when none is free.
 
-`agents.sign_in.start` SHALL verify the UUID-private skill overlay, start ONLY the verified official program's interactive login command (`codex login --device-auth`; `claude auth login` or `/login` — never a general shell and never `claude setup-token`) inside the holder with a PTY, and return a short-lived, single-use, owner-bound attach descriptor for an ExOS-owned sensitive PTY WebSocket (`GET /agents/sign-in/{session_id}/pty`). ExOS SHALL mark that session sensitive and SHALL NOT journal, seal, store, parse, log or broadcast its content on `/live` or activity topics; only start, end and exit metadata SHALL be journaled.
+`agents.sign_in.start` SHALL verify the UUID-private skill overlay, start ONLY the verified official program's interactive login command (`codex login --device-auth`; `claude auth login` or `/login` — never a general shell and never `claude setup-token`) inside the holder with a PTY, bind a short-lived, single-use attach token in memory only to `{session_id, owner_principal, holder_instance_uuid, slot_id, slot_lease_id, expires_at}`, and return `{session_id, websocket_path: "/agents/sign-in/{session_id}/pty", token, expires_at}` once in the live response without storing the token in sealed journal content, durable execution results, recovery payloads, events or logs. Apex admission (`ExOS.Admission.Routes`) SHALL admit strictly `GET /agents/sign-in/{session_id}/pty` under context `agents` for the designated owner holding scope `agents.sign_in` (returning `404 unknown_route` for any other `/agents/...` path). Clients SHALL pass the attach token in the `x-exos-sign-in-token` header (never in URLs); ExOS core SHALL atomically validate and consume the token against owner, holder UUID, slot lease, expiry and revocation before bridging raw PTY frames to `exos-incus` over the private provider socket, and SHALL disconnect immediately if revoked while connected. ExOS SHALL record metadata only for sensitive sign-in sessions and SHALL NOT seal, store, parse, log or broadcast PTY bytes on `/live` or activity topics.
 
-ExOS SHALL learn a slot's state only from the program's own status command (`codex login status`, `claude auth status --json`), run at provisioning, on sign-in session close or `agents.sign_in.verify`, and after an authentication failure. ExOS SHALL emit `agents.sign_in_required` with the slot, program, account label, holder and reason (`never_signed_in`, `signed_out`, `auth_failed`, or `expiring_soon` ONLY when the status command reports an actual non-refreshable session expiry within seven days, never for short-lived auto-refreshing access tokens). When the status command confirms an authenticated subscription session, ExOS SHALL journal `agent_account_linked` without credentials and clear `agents.sign_in_required`. While a slot has no holder, ExOS SHALL report its cached `{state, last_checked_at, expires_at}` from the last holder check. ExOS SHALL NOT relay subscription traffic, read or copy subscription credentials, or copy credentials from outside the slot.
+ExOS SHALL learn a slot's state only from the program's own status command (`codex login status`, `claude auth status --json`), run at provisioning, on sign-in session close or `agents.sign_in.verify`, and after an authentication failure. ExOS SHALL emit `agents.sign_in_required` with the slot, program, account label, holder, `slot_lease_id` and reason (`never_signed_in`, `signed_out`, `auth_failed`, or `expiring_soon` ONLY when the status command reports an actual non-refreshable session expiry within seven days, never for short-lived auto-refreshing access tokens). When the status command confirms an authenticated subscription session, ExOS SHALL journal `agent_account_linked` (carrying slot, holder UUID and `slot_lease_id`, never a credential) and clear `agents.sign_in_required`. While a slot has no holder, ExOS SHALL report its cached `{state, last_checked_at, expires_at}` from the last holder check. ExOS SHALL NOT relay subscription traffic, read or copy subscription credentials, or copy credentials from outside the slot.
 
-#### Scenario: Slot reuse does not transfer skills, hooks or transcripts
+#### Scenario: Slot reuse does not transfer skills, hooks, `.claude.json` or transcripts
 
-- **WHEN** an agent with skills, modified `settings.json` hooks, `CLAUDE.md` or `config.toml` overrides, and session transcripts under `projects/` or `sessions/` releases its slot and another instance borrows it without requesting skills
-- **THEN** ExOS scrubs all non-credential entries on release and before borrow without reading credential bytes
-- **AND** the new holder sees none of the previous holder's skills, hooks, config overrides or transcripts, while the subscription sign-in remains active.
+- **WHEN** an agent with skills, modified `settings.json` hooks, `.claude.json` MCP/trust entries, `CLAUDE.md` or `config.toml` overrides, and session transcripts under `projects/` or `sessions/` releases its slot and another instance borrows it without requesting skills
+- **THEN** ExOS retains only the verified regular credential file (`auth.json` or `.credentials.json`, never following symlinks) and scrubs all other entries on release and before borrow without reading credential bytes
+- **AND** provisioning writes fresh non-secret per-container config while the subscription sign-in remains active.
+
+#### Scenario: Failed scrub or symlinked credential quarantines slot
+
+- **WHEN** a holder replaces `.credentials.json` with a symbolic link or scrubbing fails during release
+- **THEN** ExOS transitions the slot to `quarantined` and refuses to lend it to any subsequent instance.
 
 #### Scenario: Isolation fails
 
 - **WHEN** the private skill directory cannot be established
 - **THEN** ExOS refuses activation with `invalid_target` before launching the program.
 
-#### Scenario: Sign in once via sensitive PTY WebSocket, reuse across containers
+#### Scenario: Sign in once via admitted sensitive PTY WebSocket, reuse across containers
 
-- **WHEN** the owner attaches via CLI or app to the `agents.sign_in.start` sensitive PTY WebSocket in `codex-1`, completes `codex login --device-auth`, revokes `codex-1`, and provisions `codex-2` in subscription mode
+- **WHEN** the owner attaches via CLI or app to `GET /agents/sign-in/{session_id}/pty` with an owner assertion (`agents.sign_in` scope) and single-use `x-exos-sign-in-token` header, completes `codex login --device-auth`, revokes `codex-1`, and provisions `codex-2` in subscription mode
 - **THEN** `codex-2` borrows slot 1 and Codex is already signed in
-- **AND** no `agents.sign_in_required` is emitted.
+- **AND** wrong-owner, expired, replayed or non-owner agent attaches are refused, and revoking `codex-1` while attached disconnects the PTY immediately.
 
 #### Scenario: One holder at a time
 
 - **WHEN** slot 1 is held by `codex-1` and is the only Codex slot, and another Codex agent is provisioned in subscription mode
 - **THEN** the plan is refused with `no_free_slot` before any step runs.
 
-#### Scenario: Copy and snapshot refused while held and stripped on restore
+#### Scenario: Slot volume reserved and copy/snapshot refused while held
 
-- **WHEN** the owner or an agent attempts `copy` or `snapshot create` on `codex-1` while it holds slot 1
-- **THEN** both governed and native `/1.0` gateways refuse with `slot_attached`
+- **WHEN** any native or governed request attempts direct volume attach, profile-derived attach, volume copy, snapshot, backup or export on `agent-auth-slot-*`, or attempts instance `copy` or `snapshot create` on `codex-1` while it holds slot 1
+- **THEN** both governed and native `/1.0` gateways refuse with `slot_volume_reserved` or `slot_attached`
 - **AND** restoring an older snapshot or copying a container never attaches an `agent-auth-slot-*` device or exposes any file from the slot.
 
 #### Scenario: Out-of-band holder deletion releases and scrubs slot
 
 - **WHEN** the owner deletes `codex-1` directly via native `incus delete` without running `agents.revoke`
-- **THEN** ExOS's event follower observes the deletion, scrubs non-credential files from slot 1 and marks slot 1 free with its cached `last_checked_at` state.
+- **THEN** ExOS's event follower observes the deletion, scrubs non-credential files from slot 1 and marks slot 1 free (or `quarantined` on failure) with its cached `last_checked_at` state.
 
-#### Scenario: Sign-in content is not kept
+#### Scenario: Sign-in attach token and PTY content are never kept
 
-- **WHEN** the owner completes `claude auth login` over the `agents.sign_in.start` sensitive PTY WebSocket
-- **THEN** the journal records the session's start, end and exit status only
-- **AND** no PTY byte is stored, sealed, parsed, logged or sent on `/live`.
+- **WHEN** the owner executes `agents.sign_in.start` and completes `claude auth login` over `GET /agents/sign-in/{session_id}/pty`
+- **THEN** the journal records metadata only (session start, end, exit status and byte counts), while an ordinary `incus exec` terminal session continues to be sealed as control
+- **AND** neither the single-use attach token nor any PTY byte appears in sealed journal content, durable execution results, recovery payloads, logs or `/live`.
 
 #### Scenario: Signed out later without false expiry alerts
 
 - **WHEN** the program's status command reports signed out at agent start or after an authentication failure
-- **THEN** ExOS emits `agents.sign_in_required` naming the slot, holder and reason
+- **THEN** ExOS emits `agents.sign_in_required` naming the slot, holder, `slot_lease_id` and reason
 - **AND** a short-lived auto-refreshing access token expiry alone does NOT emit `expiring_soon`.
 
-#### Scenario: Another person's slot
+#### Scenario: Unbound or foreign person caller refused without gaining owner authority
 
-- **WHEN** an external agent bound to one person principal requests subscription mode and only another person's slots are free
-- **THEN** the plan is refused with `no_free_slot`.
+- **WHEN** an external agent with no ExOS person binding, or bound to another `person:` principal, requests subscription mode or calls an owner-only slot operation
+- **THEN** subscription provisioning is refused with `no_free_slot`, owner-only operations are refused as not permitted, and `requested_by` preserves the verified caller principal.

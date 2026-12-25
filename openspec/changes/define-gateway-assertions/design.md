@@ -163,7 +163,7 @@ The seed's `domain` (on Macus, `macus.internal`) defines the hosts:
 | --- | --- |
 | `incus.<domain>` | scope `incus.native` |
 | `docker.<domain>` | scope `docker.engine` |
-| `<domain>` | a path whose first segment names an ExOS context: `activity`, `catalog`, `executions`, `ingress`, `journal`, `policy`, `socket`, `workloads` |
+| `<domain>` | a path whose first segment names an ExOS context: `activity`, `agents` (strictly `GET /agents/sign-in/{session_id}/pty` upgrade when `add-agent-gateway` is enabled), `catalog`, `executions`, `ingress`, `journal`, `models`, `policy`, `socket`, `workloads` |
 | anything else | refused, `host_not_routed` |
 
 ExOS context routes need no host-level scope at admission, because the context evaluates the principal's policy grants per operation. A path on `<domain>` outside the contexts, including `/admission` itself and Incus or Docker paths such as `/1.0`, is refused with `unknown_route`, so Phoenix never serves a workload protocol. The provider table becomes data contributed by the enabled provider modules in the router slice. #11's "every other host goes to ExOS" is narrowed: unknown labels are refused instead of forwarded.

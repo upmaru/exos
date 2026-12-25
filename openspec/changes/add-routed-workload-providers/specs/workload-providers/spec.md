@@ -63,7 +63,13 @@ Defines the native Incus and Docker providers, how routed traffic is journaled, 
 
 ### Requirement: Routed traffic journaled
 
-ExOS SHALL journal every routed request, outcome and upgraded connection as `routed_request`, `routed_outcome` and `routed_stream` entries. Request and response bodies up to the content limit and interactive terminal streams SHALL be stored as sealed content. Larger bodies and binary transfers SHALL be recorded as SHA-256 digest and size. No routed content SHALL appear in events, the feed, journal metadata, logs or telemetry.
+ExOS SHALL journal every routed request, outcome and upgraded connection as `routed_request`, `routed_outcome` and `routed_stream` entries. Request and response bodies up to the content limit and ordinary interactive terminal streams SHALL be stored as sealed content. Larger bodies and binary transfers SHALL be recorded as SHA-256 digest and size. Sensitive sign-in PTY streams (`GET /agents/sign-in/{session_id}/pty`, `add-agent-gateway`) SHALL be exempt from stream sealing: ExOS SHALL record metadata only (open, close, owner principal, slot ID, holder UUID, exit status and byte counts) and SHALL NOT seal, store, parse, log or broadcast any PTY frame bytes. No routed content SHALL appear in events, the feed, journal metadata, logs or telemetry.
+
+#### Scenario: Sensitive sign-in PTY records metadata only while ordinary terminal seals
+
+- **WHEN** the owner completes a sensitive sign-in session over `GET /agents/sign-in/{session_id}/pty` and separately runs an ordinary interactive `incus exec` session
+- **THEN** the `incus exec` stream is stored as sealed content
+- **AND** the sign-in PTY stream records open, close, exit status and byte counts only, with zero PTY bytes in sealed content, logs or events.
 
 #### Scenario: Image pull
 

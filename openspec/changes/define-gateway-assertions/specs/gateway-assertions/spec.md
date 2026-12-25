@@ -173,7 +173,7 @@ ExOS SHALL compare the assertion with the request the router forwards: `method` 
 
 ### Requirement: Host and route scopes
 
-ExOS SHALL require scope `incus.native` for host `incus.<domain>` and `docker.engine` for `docker.<domain>`, where `<domain>` comes from the seed, and SHALL refuse a missing scope with `403 scope_missing` naming it. On host `<domain>` it SHALL admit only paths whose first segment names an ExOS context (`activity`, `catalog`, `executions`, `ingress`, `journal`, `policy`, `socket`, `workloads`) and SHALL leave per-operation authorization to that context; any other path, including `/admission` and Incus or Docker paths, SHALL be refused with `404 unknown_route`. Any other host SHALL be refused with `403 host_not_routed`.
+ExOS SHALL require scope `incus.native` for host `incus.<domain>` and `docker.engine` for `docker.<domain>`, where `<domain>` comes from the seed, and SHALL refuse a missing scope with `403 scope_missing` naming it. On host `<domain>` it SHALL admit only paths whose first segment names an ExOS context (`activity`, `agents`, `catalog`, `executions`, `ingress`, `journal`, `models`, `policy`, `socket`, `workloads`) and SHALL leave per-operation authorization to that context — with `agents` admitting strictly the `GET /agents/sign-in/{session_id}/pty` WebSocket upgrade for the designated owner holding scope `agents.sign_in` (refusing every other `/agents/...` path with `404 unknown_route`); any other path, including `/admission` and Incus or Docker paths, SHALL be refused with `404 unknown_route`. Any other host SHALL be refused with `403 host_not_routed`.
 
 #### Scenario: Agent reaches for native Incus
 

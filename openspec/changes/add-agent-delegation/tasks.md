@@ -5,7 +5,7 @@ Direct orchestration depends on governed Incus create and access. Runner and mod
 ## 1. Qualification
 
 - [ ] 1.1 Qualify share mounts: an Incus disk device from `/mnt/tama-shares/<name>/<folder>` with `shift` into a container, ownership, live changes both ways, a read-only share, and a symbolic link leaving the share. Verification: VM test record with a VirtioFS stand-in.
-- [ ] 1.2 Qualify the program adapters against #24’s pinned view versions and the ACP-shaped contract (design decision 3a): pi `--mode rpc` (`prompt`, `steer`, `follow_up`, `abort`, `agent_settled`), Codex through both `codex-acp` and native `codex app-server`, and Claude Code stream-json. Verification: fixture transcripts per program, mapped to the contract's updates and stop reasons.
+- [ ] 1.2 Qualify the program adapters against #24’s pinned view versions and the ACP-shaped contract (design decision 3a): pi `--mode rpc` (`prompt`, `steer`, `follow_up`, `abort`, `agent_settled`), Codex through both `codex-acp` and native `codex app-server`, and Claude Code stream-json (verifying the exact CLI flag vector, including `--verbose`, against the pinned binary). Verification: fixture transcripts per program, mapped to the contract's updates and stop reasons.
 
 ## 2. Mounts
 
