@@ -121,7 +121,7 @@ The seed is a JSON file that the appliance provisioner writes outside the Nix st
 
 The digest covers headers that change what a receiver does with a request but are not hop-by-hop or rewritten by proxies:
 
-- exact names: `content-encoding`, `content-type`, `if-match`, `if-modified-since`, `if-none-match`, `if-range`, `if-unmodified-since`, `range`, `sec-websocket-protocol`, `upgrade`, `x-registry-auth`, `x-registry-config`;
+- exact names: `content-encoding`, `content-type`, `if-match`, `if-modified-since`, `if-none-match`, `if-range`, `if-unmodified-since`, `range`, `sec-websocket-protocol`, `upgrade`, `x-exos-sign-in-token`, `x-registry-auth`, `x-registry-config`;
 - every header whose name starts with `x-incus-` (file push mode, owner and write mode; image upload properties) or `x-docker-` (BuildKit session headers).
 
 `content-length` and `transfer-encoding` are excluded because proxies rewrite framing; the body binding (decision 6) covers them at the receiver. `exos-*` headers, `authorization`, cookies and `x-forwarded-*` are excluded: the gateway strips client copies of `exos-*` and credentials, and the router sets the forwarded headers.
