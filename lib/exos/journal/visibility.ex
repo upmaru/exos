@@ -90,7 +90,7 @@ defmodule ExOS.Journal.Visibility do
 
   defp own?(_, _, _), do: false
 
-  # Only while the decision is open. The resources are not in the metadata, so
+  # Only while this approver could decide it. The resources are not in the metadata, so
   # compare their digest with that of each binding this approver was given.
   defp assigned?(%{approver: true, caller: a}, %{kind: "approval_requested"} = entry, m) do
     now = System.os_time(:millisecond)
@@ -98,13 +98,8 @@ defmodule ExOS.Journal.Visibility do
     with true <- entry.principal != a.principal,
          %Approval{decision: nil, expiry_sequence: nil, expires_at: expiry} when expiry > now <-
            Projection.checked(Approval, m["approval_id"]),
-         %{} = descriptor <- descriptor(m) do
-      a
-      |> bindings(descriptor)
-      |> Enum.any?(fn resources ->
-        Approvals.resources_digest(m["approval_id"], resources) == m["resources_sha256"] and
-          Policy.can_decide?(a, descriptor, resources)
-      end)
+         %{} = resources <- Enum.find(bindings(a, m), &(digest(m, &1) == m["resources_sha256"])) do
+      decidable?(a, m, resources)
     else
       _ -> false
     end
@@ -112,13 +107,22 @@ defmodule ExOS.Journal.Visibility do
 
   defp assigned?(_, _, _), do: false
 
-  defp descriptor(%{"operation_id" => id, "contract_version" => version}) do
-    Enum.find(Registry.descriptors(), &(&1.operation_id == id and &1.contract_version == version))
+  defp digest(m, resources), do: Approvals.resources_digest(m["approval_id"], resources)
+
+  # The same lookup as a decision, so a withdrawn operation or package profile hides
+  # the request as well.
+  defp decidable?(a, %{"operation_id" => id, "contract_version" => version}, resources) do
+    case Registry.resolve(id, a.target, resources) do
+      {:ok, {%{contract_version: ^version} = descriptor, _}} ->
+        Policy.can_decide?(a, descriptor, resources)
+
+      _ ->
+        false
+    end
   end
 
-  defp bindings(a, descriptor) do
-    key =
-      {a.gateway, a.principal, a.target, descriptor.operation_id, descriptor.contract_version}
+  defp bindings(a, %{"operation_id" => id, "contract_version" => version}) do
+    key = {a.gateway, a.principal, a.target, id, version}
 
     case Application.get_env(:exos, Approvals) do
       %{^key => grants} when is_list(grants) -> for %{resources: %{} = r} <- grants, do: r
