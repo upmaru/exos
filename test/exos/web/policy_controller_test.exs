@@ -20,7 +20,7 @@ defmodule ExOS.Web.PolicyControllerTest do
   setup do
     {public, key} = keypair()
     :ok = Keys.put(seed(public))
-    clock = :atomics.new(1, signed: true)
+    clock = :atomics.new(2, signed: true)
     Process.put(:clock, clock)
     previous = for k <- [Approvals, Audit, Dispatcher], do: {k, Application.fetch_env(:exos, k)}
 
@@ -39,9 +39,36 @@ defmodule ExOS.Web.PolicyControllerTest do
   # The store's clock runs `shift` ms away from the real one.
   defp shift(ms), do: :atomics.put(Process.get(:clock), 1, ms)
 
+  # Every look at that clock takes `ms`, like a slow database would.
+  defp stall(ms), do: :atomics.put(Process.get(:clock), 2, ms)
+
+  # Runs `change` while a replacement by the owner waits for the journal writer.
+  defp while_waiting(bytes, caller, change) do
+    :sys.suspend(Writer)
+    task = Task.async(fn -> OwnerGrants.replace(caller, bytes) end)
+    await_write(Process.whereis(Writer))
+    change.()
+    :sys.resume(Writer)
+    Task.await(task)
+  end
+
+  defp await_write(writer) do
+    {:messages, messages} = Process.info(writer, :messages)
+
+    unless Enum.any?(messages, &match?({:"$gen_call", _, {:run, _, _, _, _}}, &1)) do
+      Process.sleep(5)
+      await_write(writer)
+    end
+  end
+
   defp start(options) do
     clock = Process.get(:clock)
-    now = fn -> now() + :atomics.get(clock, 1) end
+
+    now = fn ->
+      Process.sleep(:atomics.get(clock, 2))
+      now() + :atomics.get(clock, 1)
+    end
+
     start_supervised!({Store, Keyword.merge([target: target(), clock: now], options)})
   end
 
@@ -285,6 +312,8 @@ defmodule ExOS.Web.PolicyControllerTest do
       late = %{"issued_at" => now() - 10_000, "deadline" => now() - 1}
       refused(put_grants(key, bytes, "owner", @owner, late), 401, "assertion_expired")
       refused(read(key, "owner", @owner, late), 401, "assertion_expired")
+      # Not even another refusal, which would tell something about the policy.
+      refused(put_grants(key, bytes, "macus", @owner, late), 401, "assertion_expired")
       assert active() == identity
     end
   end
@@ -596,13 +625,47 @@ defmodule ExOS.Web.PolicyControllerTest do
       baseline()
       identity = active()
       caller = Map.put(caller("owner", @owner), :deadline, now() + 200)
-      :sys.suspend(Writer)
-      task = Task.async(fn -> OwnerGrants.replace(caller, grants(2)) end)
-      Process.sleep(300)
-      :sys.resume(Writer)
-      assert {:error, :assertion_expired} = Task.await(task)
+      late = fn -> Process.sleep(300) end
+      assert {:error, :assertion_expired} = while_waiting(grants(2), caller, late)
       assert active() == identity
       assert owner_changes() == []
+    end
+
+    test "changes nothing when the baseline or the document ends while the write waits" do
+      timed = %{"expires_at" => now() + 60 * @minute}
+      baseline(timed)
+      caller = Map.put(caller("owner", @owner), :deadline, now() + @minute)
+      late = fn -> shift(61 * @minute) end
+
+      # The provisioner sets the clock right again after each case.
+      renew = fn revision, overrides ->
+        shift(0)
+        renewed = json("baseline", Map.put(overrides, "revision", revision))
+        {:ok, :activated} = Store.activate(renewed)
+      end
+
+      assert {:error, :policy_baseline_not_valid} = while_waiting(grants(2), caller, late)
+      renew.(2, timed)
+      same = json("owner_grants")
+      assert {:error, :policy_baseline_not_valid} = while_waiting(same, caller, late)
+      renew.(3, timed)
+
+      # A clock that goes back meanwhile cannot tell whether the baseline has ended.
+      back = fn -> shift(-10 * @minute) end
+      assert {:error, :clock_unreliable} = while_waiting(grants(2), caller, back)
+      renew.(4, %{})
+      assert {:error, :policy_not_valid} = while_waiting(grants(2, timed), caller, late)
+      assert %{baseline_revision: 4, owner_grants_revision: 1} = active()
+      assert owner_changes() == []
+    end
+
+    test "is not reported after the signed deadline, however long the read took", %{key: key} do
+      baseline()
+      stall(600)
+      conn = read(key, "owner", @owner, %{"deadline" => now() + 500})
+      stall(0)
+      refute conn.resp_body =~ "agents-create"
+      refused(conn, 401, "assertion_expired")
     end
 
     test "can still be narrowed without a reader key", %{key: key, public: public} do

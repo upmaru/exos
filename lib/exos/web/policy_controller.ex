@@ -28,7 +28,13 @@ defmodule ExOS.Web.PolicyController do
     policy_outside_baseline: {422, "the baseline does not allow every entry"}
   }
 
-  def show(conn, _), do: serve(conn, &OwnerGrants.read/1)
+  def show(conn, _), do: serve(conn, &read/1)
+
+  # The read may have waited for the database until after the deadline.
+  defp read(assertion) do
+    report = OwnerGrants.read(assertion)
+    if expired?(assertion), do: {:error, :assertion_expired}, else: report
+  end
 
   # The document is the signed body, byte for byte, not its decoded form.
   def replace(conn, _) do
@@ -44,13 +50,15 @@ defmodule ExOS.Web.PolicyController do
       a.api_version != "1" or not is_nil(a.generation) ->
         refuse(conn, :unsupported_execution_api)
 
-      a.deadline <= System.os_time(:millisecond) ->
+      expired?(a) ->
         refuse(conn, :assertion_expired)
 
       true ->
         reply(conn, action.(a))
     end
   end
+
+  defp expired?(assertion), do: assertion.deadline <= System.os_time(:millisecond)
 
   defp reply(conn, {:ok, response}), do: json(conn, response)
 

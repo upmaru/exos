@@ -540,24 +540,30 @@ defmodule ExOS.Policy.Store do
   # or answered, before that. An expired baseline or one whose expiry cannot be judged
   # designates nobody.
   defp designated(%{settings: settings, installation: id}, principal, request) do
-    now = clock()
-
     with {:mode, :baseline} <- {:mode, settings.mode},
          {:target, true} <-
            {:target, Map.get(request, :target, settings.target) == settings.target},
          {:ok, documents} <- active_documents(settings, id),
          %Document{} = baseline <- Enum.find(documents, &(&1.kind == :baseline)),
-         :ok <- usable(Repo.get!(Installation, id), [baseline], now),
-         {:valid, true} <- {:valid, Document.valid_at?(baseline, now)},
+         :ok <- designates(id, baseline),
          {:owner, true} <- {:owner, principal in baseline.owners} do
       {:ok, baseline}
     else
       {:mode, _} -> {:error, :policy_wrong_mode}
       {:target, _} -> {:error, :policy_wrong_target}
-      {:valid, _} -> {:error, :policy_baseline_not_valid}
       {:owner, _} -> {:error, :policy_not_owner}
       nil -> {:error, :policy_incomplete}
       {:error, _} = error -> error
+    end
+  end
+
+  defp designates(id, baseline) do
+    now = clock()
+
+    with :ok <- usable(Repo.get!(Installation, id), [baseline], now) do
+      if Document.valid_at?(baseline, now),
+        do: :ok,
+        else: {:error, :policy_baseline_not_valid}
     end
   end
 
@@ -586,36 +592,39 @@ defmodule ExOS.Policy.Store do
          do: activate.(nil)
   end
 
-  # Runs in the transaction of the change, after any wait for the writer.
-  defp journal(change, {installation, baseline, document}, request, content) do
+  # Runs in the transaction of the change, after any wait for the writer. Everything
+  # that depends on the time is checked again there.
+  defp journal(change, {id, baseline, document} = declared, request, content) do
     now = System.os_time(:millisecond)
 
-    cond do
-      now >= Map.get(request, :deadline, now + 1) ->
-        {:error, :assertion_expired}
-
-      change == :unchanged ->
-        {:ok, nil}
-
-      true ->
-        {:ok, policy} = Policy.compose(:baseline, installation, [baseline, document])
-
-        metadata =
-          Map.merge(Policy.evidence(policy), %{
-            "event" => "owner_grants",
-            "digest" => document.digest
-          })
-
-        %{
-          kind: "policy",
-          target: document.target,
-          principal: document.issuer,
-          gateway: request[:gateway],
-          metadata: Map.merge(Map.get(request, :metadata, %{}), metadata)
-        }
-        |> then(&if(content, do: Map.put(&1, :content, content), else: &1))
-        |> Journal.append_in_transaction(now)
+    with :ok <- in_time(request, now),
+         :ok <- designates(id, baseline),
+         :ok <- valid(document, clock()) do
+      if change == :unchanged,
+        do: {:ok, nil},
+        else: declared |> entry(request, content) |> Journal.append_in_transaction(now)
     end
+  end
+
+  defp in_time(%{deadline: deadline}, now) when now >= deadline,
+    do: {:error, :assertion_expired}
+
+  defp in_time(_, _), do: :ok
+
+  defp entry({id, baseline, document}, request, content) do
+    {:ok, policy} = Policy.compose(:baseline, id, [baseline, document])
+    change = %{"event" => "owner_grants", "digest" => document.digest}
+    metadata = Map.merge(Policy.evidence(policy), change)
+
+    entry = %{
+      kind: "policy",
+      target: document.target,
+      principal: document.issuer,
+      gateway: request[:gateway],
+      metadata: Map.merge(Map.get(request, :metadata, %{}), metadata)
+    }
+
+    if content, do: Map.put(entry, :content, content), else: entry
   end
 
   defp install(state, document, bytes, signature, record \\ fn _ -> {:ok, nil} end) do
