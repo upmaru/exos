@@ -1027,11 +1027,12 @@ defmodule ExOS.Policy.StoreTest do
       owner = json("owner_grants", %{})
       agent = json("owner_grants", %{"issuer" => "agent:claude"})
 
-      assert {:error, :policy_wrong_issuer} = Store.activate_owner_grants(owner, "agent:claude")
+      assert {:error, :policy_not_owner} = Store.activate_owner_grants(owner, "agent:claude")
       assert {:error, :policy_wrong_issuer} = Store.activate_owner_grants(owner, "second")
-      assert {:error, :policy_wrong_issuer} = Store.activate_owner_grants(agent, "agent:claude")
+      assert {:error, :policy_not_owner} = Store.activate_owner_grants(agent, "agent:claude")
+      assert {:error, :policy_wrong_issuer} = Store.activate_owner_grants(agent, "owner")
 
-      assert {:error, :policy_wrong_mode} =
+      assert {:error, :policy_wrong_kind} =
                Store.activate_owner_grants(json("baseline", %{"revision" => 2}), "owner")
 
       assert {:error, :policy_wrong_target} =

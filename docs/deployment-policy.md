@@ -96,17 +96,66 @@ config :exos, ExOS.Policy.Store,
 
 ## Activate a policy
 
-Only trusted host code activates policy, through `ExOS.Policy.Store`. No route does. A refused document leaves the active policy in place for as long as that is valid.
+Trusted host code activates policy through `ExOS.Policy.Store`. The only route to it is the one for [owner grants](#change-the-owner-grants). A refused document leaves the active policy in place for as long as that is valid.
 
 | Function | Document | Trust comes from |
 | --- | --- | --- |
 | `activate(bytes)` | `baseline`, `standalone` | The protected path the document arrives on |
 | `activate(bytes, %{key_id: id, signature: raw})` | `central` | An ML-DSA-65 signature over `"exos-policy/1" <> <<0>> <> bytes` |
-| `activate_owner_grants(bytes, principal)` | `owner_grants` | The verified principal, which the active baseline must name as an owner |
+| `activate_owner_grants(bytes, principal, request)` | `owner_grants` | The verified principal, which the active baseline must name as an owner |
 
 ExOS checks the issuer, target, generation, validity window and revision. A higher revision activates. The same revision with the same digest changes nothing and succeeds. The same revision with another digest, and any older revision, are refused. This memory of used revisions survives a mode change. Owner grants with an entry outside the baseline are refused whole, and the error names the entries.
 
 Activation is one database insert. Every later reading of the policy sees it, including one inside an open journal transaction.
+
+## Change the owner grants
+
+In `baseline` mode an owner reads and replaces the owner grants over the private gateway API. Both routes take a [signed request](gateway-access.md#verify-and-forward-a-request) with API version `"1"`. Without a configured mode they do not exist.
+
+| Route | Signed scope | Body |
+| --- | --- | --- |
+| `GET /policy` | `policy.read` | Empty |
+| `PUT /policy/owner-grants` | `policy.write` | The complete new `owner_grants` document, as `application/json` |
+
+**The scope is not enough.** Only a principal that the active baseline lists in `owners` can replace the grants. No grant, approval or host setting gives this right to anyone else, so never list a principal that an agent can sign in as. An owner cannot name a principal, or anything else, that the baseline does not contain.
+
+ExOS activates the exact bytes that were signed. It answers with `result`, `revision` and `digest`. The result is `activated`, or `unchanged` if this document was already active. It means that the revision is stored. A policy that is [stopped](#expiry-and-the-clock) stays stopped.
+
+**After a lost answer or a `503`**, compare `owner_grants.revision` and `digest` in `GET /policy` with what you sent, or send the same document again under a fresh assertion.
+
+### What `GET /policy` returns
+
+| Field | Meaning |
+| --- | --- |
+| `mode`, `target` | `baseline` and the host ID |
+| `status` | `active`, or why no policy is in force, such as `policy_incomplete` or `clock_unreliable` |
+| `policy` | The [identity](#at-admission) of the policy in force, or `null` |
+| `baseline`, `owner_grants` | The newest stored revision of each, or `null`: `issuer`, `revision`, `digest`, `not_before` and `expires_at` |
+
+An owner also gets `activated_at` and the `document` in both, and `not_permitted` in `owner_grants`. That lists the entries that the current baseline no longer allows, with the fields at fault. They have no effect. An owner can read all this while the policy is stopped.
+
+An operator reader needs `journal.read` as well and gets no document contents. Everyone else, including agents that the policy names, gets `policy_forbidden`.
+
+### Refusals
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `policy_malformed`, `policy_format_unsupported` | Not a valid document of this format |
+| 403 | `scope_missing` | The assertion lacks the scope in `scope` |
+| 403 | `policy_forbidden` | The caller may not do this. Nothing about the document or the policy is revealed |
+| 409 | `policy_wrong_mode` | The host is in `enrolled` or `standalone` mode |
+| 409 | `policy_incomplete`, `policy_baseline_not_valid`, `policy_clock_unreliable` | The baseline is missing, expired, or cannot be checked against the clock. The provisioner has to act |
+| 409 | `policy_older`, `policy_revision_conflict` | The revision number is used. Read the policy and choose a higher one |
+| 422 | `policy_outside_baseline` | `entries` names each entry beyond the baseline, such as `grants/claude-builds`, and its `fields` |
+| 422 | `policy_wrong_kind`, `policy_wrong_issuer`, `policy_wrong_target`, `policy_not_valid` | The document is not for this caller, host or time |
+| 503 | `policy_unavailable` | Retry. The change may have been made |
+
+An accepted change commits together with a `policy` journal entry. It has the `event` `owner_grants`, the owner, the document's `digest`, the resulting `policy` identity and the sequence of the request, with the document as [sealed content](capability-dispatch.md#sealed-content). Without a reader key the entry has no content, so an owner can still withdraw a grant. A refused change leaves a `refusal` entry with the code.
+
+### Who the owner can name
+
+- **Approvers** can decide requests for the operations and projects of their entry. They also need the host's [approval grant](capability-dispatch.md#preview-and-approve-a-destructive-operation).
+- **Operator readers** can read every journal entry on the target, with the signed scope `journal.read` and without a host setting. Sealed content, checkpoints and entries that belong to no target still need [host configuration](execution-intake.md#read-the-journal). This right ends when the policy no longer names them or stops.
 
 ## After a restart
 
