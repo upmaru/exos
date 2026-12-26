@@ -5,10 +5,12 @@ defmodule ExOS.Journal.Checkpoint do
   every link through the new one. A filtered page is insufficient evidence.
   """
   alias ExOS.{CanonicalJSON, Journal, Repo, UUIDv7}
-  alias ExOS.Journal.Writer
+  alias ExOS.Journal.{Marker, Writer}
   alias Teals.MLDSA65
 
-  @domain "exos-journal-checkpoint/1" <> <<0>>
+  @checkpoint "exos-journal-checkpoint/1" <> <<0>>
+  @manifest "exos-journal-retention/1" <> <<0>>
+  @acknowledgement "exos-journal-retention-ack/1" <> <<0>>
   @genesis String.duplicate("0", 64)
 
   # Verify only the new suffix on a deferred read connection. The signer
@@ -45,8 +47,7 @@ defmodule ExOS.Journal.Checkpoint do
   defp sign_and_store(host, key, e) do
     fields = %{"host" => host, "sequence" => e.sequence, "entry_hash" => e.entry_hash}
 
-    with {:ok, sig} <- MLDSA65.sign(key, message(fields)) do
-      proof = Map.put(fields, "signature", Base.url_encode64(sig, padding: false))
+    with {:ok, proof} <- sign(key, @checkpoint, fields) do
       row = %{id: UUIDv7.generate(), host: host, document: CanonicalJSON.encode!(proof)}
 
       {1, _} =
@@ -59,10 +60,26 @@ defmodule ExOS.Journal.Checkpoint do
     end
   end
 
+  @doc false
+  def sign_manifest(host, key, %{sequence: n, entry_hash: hash, digest: digest}) do
+    fields = %{"host" => host, "sequence" => n, "entry_hash" => hash, "snapshot_sha256" => digest}
+    sign(key, @manifest, fields)
+  end
+
+  defp sign(key, domain, fields) do
+    with {:ok, sig} <- MLDSA65.sign(key, message(domain, fields)),
+         do: {:ok, Map.put(fields, "signature", Base.url_encode64(sig, padding: false))}
+  end
+
   @doc """
   Verify decoded checkpoint and entry documents against a pinned host and
   public key. Supply nil only when verifying from genesis. On any error keep
   the saved checkpoint and report the failure.
+
+  To verify a retained journal from its first entry, `previous` may be the manifest
+  of a cut that this reader itself accepted with `verify_cut/6`. Never pass one that
+  only the host vouches for. A reader whose checkpoint is older than the cut, and that
+  has no such manifest, gets `:incomplete_proof` and must report unverifiable history.
   """
   def advance(host, public, previous, candidate, entries) do
     with {:ok, from, hash} <- anchor(host, public, previous),
@@ -77,27 +94,103 @@ defmodule ExOS.Journal.Checkpoint do
     _ -> {:error, :invalid_proof}
   end
 
+  @doc """
+  The check a gateway makes before it acknowledges a retention manifest.
+
+  `saved` is its own checkpoint, which must be at or after the cut. `previous` is the
+  last manifest it accepted, or nil if nothing was removed yet. `entries` are all
+  documents after that cut through `saved`. The gateway keeps the manifest durably
+  before it signs, because it is the only bridge across the removed entries.
+  """
+  def verify_cut(host, public, saved, previous, manifest, entries) do
+    with {:ok, from, hash, digest} <- cut(host, public, previous),
+         {:ok, cut, cut_hash, cut_digest} <- verify_manifest(host, public, manifest),
+         {:ok, to, expected} <- verify(host, public, saved),
+         :ok <- if(cut > to, do: {:error, :unwitnessed_cut}, else: :ok),
+         :ok <- if(cut <= from, do: {:error, :rollback}, else: :ok),
+         :ok <- continuity(entries, from, hash, to, expected) do
+      removed = Enum.take(entries, cut - from)
+
+      cond do
+        List.last(removed)["entry_hash"] != cut_hash -> {:error, :divergent_history}
+        snapshot(removed, digest) != cut_digest -> {:error, :snapshot_mismatch}
+        true -> :ok
+      end
+    end
+  rescue
+    _ -> {:error, :invalid_proof}
+  end
+
+  defp snapshot(entries, digest) do
+    entries
+    |> Enum.map(&Marker.from_document/1)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.reduce(digest, &Marker.digest/2)
+  end
+
+  @doc false
+  def verify_manifest(host, public, manifest) do
+    with %{
+           "host" => ^host,
+           "sequence" => n,
+           "entry_hash" => <<hash::binary-size(64)>>,
+           "snapshot_sha256" => <<digest::binary-size(64)>>
+         }
+         when map_size(manifest) == 5 and is_integer(n) and n > 0 <- manifest,
+         :ok <- signed(public, @manifest, manifest) do
+      {:ok, n, hash, digest}
+    else
+      _ -> {:error, :invalid_manifest}
+    end
+  end
+
+  @doc """
+  Verify a gateway's acknowledgement: the manifest's `host`, `sequence`, `entry_hash`
+  and `snapshot_sha256`, with the `gateway` and `key_id` that signed it. The signature
+  covers the domain `exos-journal-retention-ack/1`, a zero byte and their canonical
+  JSON.
+  """
+  def verify_acknowledgement(public, manifest, acknowledgement) do
+    bound = Map.drop(acknowledgement, ["gateway", "key_id", "signature"])
+
+    with true <- bound == Map.delete(manifest, "signature"),
+         :ok <- signed(public, @acknowledgement, acknowledgement) do
+      :ok
+    else
+      _ -> {:error, :invalid_acknowledgement}
+    end
+  end
+
+  defp cut(_, _, nil), do: {:ok, 0, @genesis, @genesis}
+  defp cut(host, public, manifest), do: verify_manifest(host, public, manifest)
+
   defp anchor(_, _, nil), do: {:ok, 0, @genesis}
+
+  defp anchor(host, public, %{"snapshot_sha256" => _} = manifest) do
+    with {:ok, n, hash, _} <- verify_manifest(host, public, manifest), do: {:ok, n, hash}
+  end
+
   defp anchor(host, public, previous), do: verify(host, public, previous)
 
-  defp verify(
-         host,
-         public,
-         %{"host" => host, "signature" => sig, "sequence" => n, "entry_hash" => hash} = cp
-       )
-       when map_size(cp) == 4 and is_integer(n) and n > 0 and byte_size(hash) == 64 and
-              byte_size(sig) == 4412 do
+  defp verify(host, public, %{"host" => host, "sequence" => n, "entry_hash" => hash} = cp)
+       when map_size(cp) == 4 and is_integer(n) and n > 0 and byte_size(hash) == 64 do
+    with :ok <- signed(public, @checkpoint, cp), do: {:ok, n, hash}
+  end
+
+  defp verify(_, _, _), do: {:error, :invalid_checkpoint}
+
+  defp signed(public, domain, %{"signature" => sig} = document) when byte_size(sig) == 4412 do
     with {:ok, bytes} <- Base.url_decode64(sig, padding: false),
-         :ok <- MLDSA65.verify(public, message(Map.delete(cp, "signature")), bytes) do
-      {:ok, n, hash}
+         :ok <- MLDSA65.verify(public, message(domain, Map.delete(document, "signature")), bytes) do
+      :ok
     else
       _ -> {:error, :invalid_checkpoint}
     end
   end
 
-  defp verify(_, _, _), do: {:error, :invalid_checkpoint}
+  defp signed(_, _, _), do: {:error, :invalid_checkpoint}
 
-  defp message(fields), do: @domain <> CanonicalJSON.encode!(fields)
+  defp message(domain, fields), do: domain <> CanonicalJSON.encode!(fields)
 
   defp continuity(entries, from, hash, to, expected) do
     case Enum.reduce_while(entries, {from, hash}, &link/2) do

@@ -10,8 +10,10 @@ defmodule ExOS.Journal do
         sequence, recorded_at, kind, target, principal, gateway, metadata,
         content_sha256 and previous_hash)
 
-  The first entry's `previous_hash` is 64 zeros. Database triggers refuse updates and
-  deletes. Appends fail closed: any failure is `:journal_unavailable`.
+  The first entry's `previous_hash` is 64 zeros. After a verified prefix is removed
+  (`ExOS.Journal.Cut`), the chain starts at the hash of that cut. Database triggers
+  refuse updates and any other delete. Appends fail closed: any failure is
+  `:journal_unavailable`.
 
   Entries include routed requests, refusals, execution receipts and capability
   intents, denials and outcomes. The metadata API uses the same document
@@ -28,7 +30,7 @@ defmodule ExOS.Journal do
 
   alias ExOS.{Assertion, CanonicalJSON, Principal, Repo}
   alias ExOS.Gateway.{Keys, Seed}
-  alias ExOS.Journal.{AssertionUse, Content, Entry, Replay, Writer}
+  alias ExOS.Journal.{AssertionUse, Content, Cut, Entry, Replay, Writer}
 
   @genesis String.duplicate("0", 64)
   @domain "exos-journal/1" <> <<0>>
@@ -213,22 +215,40 @@ defmodule ExOS.Journal do
     _ -> {:error, :journal_unavailable}
   end
 
-  @doc "Recomputes every entry's hash and link. Returns the last sequence or the first bad one."
+  @doc """
+  Recomputes the hash and link of every retained entry. Returns the last sequence or
+  the first bad one.
+  """
   @spec verify_chain() :: {:ok, non_neg_integer()} | {:error, {:broken_at, pos_integer()}}
   def verify_chain do
     with {:ok, {sequence, _}} <- verified_tip({0, @genesis}), do: {:ok, sequence}
   end
 
+  # A tip that a later cut removed was verified when it was cut.
   @doc false
-  def verified_tip({sequence, hash}) do
+  def verified_tip(tip, base \\ &Cut.current/0) do
     Repo.transaction(
       fn ->
+        {sequence, hash} = start(tip, base.())
         entries = from(e in Entry, where: e.sequence > ^sequence, order_by: e.sequence)
         verify_segment(Repo.stream(entries, max_rows: 256), sequence, hash)
       end,
       mode: :deferred,
       timeout: :infinity
     )
+  end
+
+  defp start({sequence, _}, %Cut{sequence: cut, entry_hash: hash}) when sequence < cut,
+    do: {cut, hash}
+
+  defp start({sequence, hash} = tip, %Cut{sequence: sequence, entry_hash: hash}), do: tip
+
+  defp start({sequence, hash} = tip, _) do
+    entry = Repo.get(Entry, sequence)
+
+    if entry && entry.entry_hash == hash && valid?(entry),
+      do: tip,
+      else: Repo.rollback({:broken_at, sequence})
   end
 
   # A signer can race ordinary appends between its read snapshot and the
@@ -239,16 +259,8 @@ defmodule ExOS.Journal do
       Repo.all(from e in Entry, where: e.sequence > ^sequence, order_by: e.sequence, limit: 65)
 
     if length(entries) > 64, do: Repo.rollback(:journal_unavailable)
+    {^sequence, ^hash} = start({sequence, hash}, Cut.current())
     verify_segment(entries, sequence, hash)
-  end
-
-  defp check_anchor!(0, @genesis), do: :ok
-
-  defp check_anchor!(sequence, hash) do
-    entry = Repo.get(Entry, sequence)
-
-    unless entry && entry.entry_hash == hash && valid?(entry),
-      do: Repo.rollback({:broken_at, sequence})
   end
 
   @doc false
@@ -264,16 +276,15 @@ defmodule ExOS.Journal do
     Replay.upgrade!(fn attrs -> insert_entry(attrs, now()) end)
   end
 
-  defp verify_segment(entries, sequence, hash) do
-    check_anchor!(sequence, hash)
+  defp verify_segment(entries, sequence, hash),
+    do: Enum.reduce(entries, {sequence, hash}, &follow!/2)
 
-    Enum.reduce(entries, {sequence, hash}, fn entry, {last, previous} ->
-      if entry.sequence == last + 1 and entry.previous_hash == previous and valid?(entry) do
-        {entry.sequence, entry.entry_hash}
-      else
-        Repo.rollback({:broken_at, entry.sequence})
-      end
-    end)
+  # Verifies one entry against the link before it, inside a transaction.
+  @doc false
+  def follow!(entry, {last, previous}) do
+    if entry.sequence == last + 1 and entry.previous_hash == previous and valid?(entry),
+      do: {entry.sequence, entry.entry_hash},
+      else: Repo.rollback({:broken_at, entry.sequence})
   end
 
   @doc "Decodes an entry's metadata."
@@ -357,7 +368,7 @@ defmodule ExOS.Journal do
       )
 
     case Repo.one(query) do
-      nil -> nil
+      nil -> Cut.reader_key()
       entry -> metadata(entry)["key_id"]
     end
   end
@@ -417,7 +428,7 @@ defmodule ExOS.Journal do
             fragment("json_extract(?, '$.code')", e.metadata) == ^code
       )
 
-    Repo.exists?(query)
+    Repo.exists?(query) or Cut.refused?(gateway, id, code)
   end
 
   defp writer_opts(opts) do

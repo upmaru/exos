@@ -12,7 +12,7 @@ A new receipt hashes the dispatch ID and request digest. For earlier receipts th
 - [Execution tests](../../../test/exos/web/execution_controller_test.exs) recover both views and check lost receipts, expiry, attribution, retry and dispatch count. [Approval tests](../../../test/exos/approvals_test.exs) restore a consumed approval without authorizing another effect.
 - [Journal tests](../../../test/exos/journal_test.exs) exercise update, delete, replacement and ignored writes. No metadata prefix is removed.
 
-## Checkpoints and reads (partial 3.1 and 5.1)
+## Checkpoints and reads (3.1 and partial 5.1)
 
 Provision a distinct ML-DSA-65 host key in Teals seed-form DER via `services.exos.checkpointKeyFile` or `EXOS_CHECKPOINT_KEY_FILE`. Keep the private file outside the Nix store. Pin its public key and host ID separately at the reader. Without a key the checkpoint route is unavailable. With a key, the signer issues every five minutes and on request, appending a maintenance event and caching the signed tip atomically.
 
@@ -20,9 +20,37 @@ Use admitted API version 1 requests. `GET /journal?after=0` scans at most 64 seq
 
 The signer verifies new entries after its prior signed tip in a deferred read transaction. It starts at genesis after restart. The writer rechecks the verified tip and up to 64 concurrent appends before committing. A larger backlog returns a retryable error. This bounds the writer work independently of the journal length. Stream joins and pages also use deferred snapshots so a concurrent commit cannot split a receipt from its history.
 
-The signed bytes are `exos-journal-checkpoint/1`, a zero byte and canonical JSON of `host`, `sequence` and `entry_hash`. The signature is unpadded base64url. Pass exactly the intervening documents through the candidate sequence to [Checkpoint.advance/5](../../../lib/exos/journal/checkpoint.ex). Retain the last independent checkpoint on any error. Filtered pages can omit links. [Proof tests](../../../test/exos/checkpoint_test.exs) cover attribution, rollback, divergent branches, missing or reordered links and undetectable replacement of an unwitnessed suffix.
+The signed bytes are `exos-journal-checkpoint/1`, a zero byte and canonical JSON of `host`, `sequence` and `entry_hash`. The signature is unpadded base64url. Pass exactly the intervening documents through the candidate sequence to [Checkpoint.advance/5](../../../lib/exos/journal/checkpoint.ex). Retain the last independent checkpoint on any error. Filtered pages can omit links. [Proof tests](../../../test/exos/checkpoint_test.exs) cover the cases listed under [tamper evidence](#tamper-evidence-31).
 
-The local cache cannot establish external continuity. Off-host custody, verified retention cuts, assigned approvers and content grants remain open. This change enables no new governed operation. Provider recovery, the Incus event follower, storage pressure, appliance and SD-card qualification need separate evidence.
+The local cache cannot establish external continuity. A gateway keeps its own checkpoint, and Macus does so in task 6.1. Assigned approvers and content grants remain open. This change enables no new governed operation. Provider recovery, the Incus event follower, storage pressure, appliance and SD-card qualification need separate evidence.
+
+## Tamper evidence (3.1)
+
+[Checkpoint](../../../lib/exos/journal/checkpoint.ex) holds the checks a gateway makes. [Cut](../../../lib/exos/journal/cut.ex) removes a verified prefix on the host.
+
+| Case | Result |
+| --- | --- |
+| Target, principal, gateway, execution or step link altered, each alone | `invalid_proof` for the reader. The host finds the entry, signs nothing and refuses to rebuild |
+| A receipt that conflicts with its entries | No access through status or journal reads |
+| Tip below the saved checkpoint | `rollback` |
+| Another hash at the saved sequence, or a branch that does not contain it | `divergent_history` |
+| Missing or reordered entries | `incomplete_proof` |
+| Entries lost after the last saved checkpoint, before anyone saw them | Not detectable. The test shows a replacement passing |
+| Sealed content removed | The chain and proofs still verify |
+
+**Cuts.** `Cut.propose/3` picks the largest cut at or before a sequence and signs a manifest: canonical JSON of `host`, `sequence`, `entry_hash` and `snapshot_sha256` under the domain `exos-journal-retention/1`. A cut never separates linked entries and never covers an execution or local call that is unfinished or indeterminate, a usable approval, or an entry that still has sealed content.
+
+A gateway passes the manifest, its own saved checkpoint and all entries since the last cut to `Checkpoint.verify_cut/6`. That refuses a cut above the saved checkpoint, another hash, or a digest that replaying those entries does not give. The gateway saves the manifest and then signs the same fields with its `gateway` and `key_id` under `exos-journal-retention-ack/1`.
+
+`Cut.prune/4` requires that signature from a currently provisioned gateway key. It verifies the prefix again, then removes it in the transaction that appends the `entries_pruned` record. The manifest and acknowledgement stay in `journal_cuts`. Database triggers refuse to delete any entry that no recorded cut covers.
+
+**Snapshot.** No execution or approval spans a cut, so the snapshot holds only what must outlive the entries: used dispatch IDs, refusal keys and reader key changes ([Marker](../../../lib/exos/journal/marker.ex)). A repeated dispatch gets `dispatch_conflict`. Startup and rebuild check the markers against the acknowledged digest and the chained record, and stop with `snapshot_mismatch` if they differ.
+
+A reader whose checkpoint is older than a cut, and that did not accept its manifest, gets `incomplete_proof`. It must report unverifiable history.
+
+[Checkpoint tests](../../../test/exos/checkpoint_test.exs), [cut tests](../../../test/exos/journal/cut_test.exs) and [execution tests](../../../test/exos/web/execution_controller_test.exs) cover all of this with fixtures.
+
+**Open.** The design names no route for the manifest and its acknowledgement, so no gateway can take part yet and nothing is pruned. One provisioned gateway is enough to acknowledge. Another gateway whose checkpoint is older then loses continuity. An execution that stays indeterminate blocks every cut after it, because no operation resolves one yet.
 
 ## Sealed content (2.2)
 
