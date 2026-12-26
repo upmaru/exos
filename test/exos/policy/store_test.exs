@@ -119,6 +119,20 @@ defmodule ExOS.Policy.StoreTest do
     end
   end
 
+  defp tick do
+    send(Store, :tick)
+    :sys.get_state(Store)
+  end
+
+  defp block_mark do
+    Repo.query!("""
+    CREATE TRIGGER fail_mark BEFORE UPDATE OF clock_high_water ON policy_installations
+    BEGIN SELECT RAISE(ABORT, 'disk full'); END
+    """)
+  end
+
+  defp unblock_mark, do: Repo.query!("DROP TRIGGER fail_mark")
+
   defp enroll(public, options \\ []) do
     options = enrolled(public, options)
     start(options)
@@ -513,6 +527,32 @@ defmodule ExOS.Policy.StoreTest do
       assert {:error, :policy_unconfirmed} = Store.current()
     end
 
+    test "a refresh that cannot write or match the evidence stops a usable policy",
+         %{public: public, continuity: continuity, evidence: evidence} do
+      options = enroll(public, continuity: continuity)
+      {:ok, held} = PolicyContinuity.held(evidence)
+
+      for {found, failure, reason} <- [
+            {:none, :write, :continuity_unavailable},
+            {{:ok, held}, :read, :continuity_unavailable},
+            {{:ok, %{held | revision: 2}}, nil, :policy_older},
+            {{:ok, %{held | digest: "sha256:other"}}, nil, :policy_revision_conflict}
+          ] do
+        assert {:ok, _} = Store.current()
+        PolicyContinuity.set(evidence, found)
+        PolicyContinuity.fail(evidence, failure)
+        assert {:error, ^reason} = confirm()
+        assert {:error, :policy_unconfirmed} = Store.current()
+
+        # Evidence that matches again does not replace the refresh.
+        PolicyContinuity.fail(evidence, nil)
+        PolicyContinuity.set(evidence, {:ok, held})
+        restart(options)
+        assert {:error, :policy_unconfirmed} = Store.current()
+        assert :ok = confirm()
+      end
+    end
+
     test "unreadable or missing evidence needs a refresh, which restores it",
          %{public: public, continuity: continuity, evidence: evidence} do
       options = enroll(public, continuity: continuity)
@@ -626,6 +666,115 @@ defmodule ExOS.Policy.StoreTest do
       assert installation().clock_high_water == @now - @minute
     end
 
+    test "a mark that cannot be saved stops a policy with an expiry until it can",
+         %{public: public, continuity: continuity} do
+      options = enroll(public, continuity: continuity)
+      advance(@minute)
+      block_mark()
+      tick()
+      assert {:error, :policy_unavailable} = Store.current()
+
+      # A restart cannot save it either.
+      restart(options)
+      assert {:error, :policy_unavailable} = Store.current()
+
+      unblock_mark()
+      assert {:error, :policy_unavailable} = Store.current()
+      tick()
+      assert installation().clock_high_water == @now + @minute
+      assert {:allow, _} = decide()
+    end
+
+    test "a step back during a failed save is noticed although it is above the mark",
+         %{public: public} do
+      enroll(public)
+      advance(60 * @minute - 1)
+      block_mark()
+      tick()
+      unblock_mark()
+      advance(-30 * @minute)
+
+      # Another document does not hide it.
+      assert {:ok, :activated} = activate_central(%{"revision" => 2})
+      assert {:error, :clock_unreliable} = Store.current()
+      assert :ok = confirm()
+      tick()
+      assert {:allow, _} = decide()
+
+      advance(10 * @minute)
+      block_mark()
+      tick()
+      unblock_mark()
+      advance(-@minute)
+      tick()
+      assert {:error, :clock_unreliable} = Store.current()
+    end
+
+    test "a policy without a validity window needs no saved time" do
+      start(standalone())
+      assert {:ok, :activated} = Store.activate(json("standalone", %{}))
+      advance(@minute)
+      tick()
+      assert installation().clock_high_water == @now
+      block_mark()
+      tick()
+      assert {:allow, _} = decide()
+    end
+
+    test "a policy that replaces one with an expiry does not wait for the saved time" do
+      start(baseline())
+      assert {:ok, :activated} = Store.activate(json("baseline", %{}))
+      timed = json("owner_grants", %{"expires_at" => @now + 10 * @minute})
+      assert {:ok, :activated} = Store.activate_owner_grants(timed, "owner")
+      block_mark()
+      tick()
+      assert {:error, :policy_unavailable} = Store.current()
+      lasting = json("owner_grants", %{"revision" => 2})
+      assert {:ok, :activated} = Store.activate_owner_grants(lasting, "owner")
+      assert {:allow, _} = decide()
+    end
+
+    test "start and activation save the time, without clearing a hold",
+         %{public: public, continuity: continuity} do
+      options = enroll(public, continuity: continuity)
+      stop_supervised!(Store)
+      advance(20 * @minute)
+      start(options)
+      assert installation().clock_high_water == @now + 20 * @minute
+
+      advance(10 * @minute)
+      assert {:ok, :activated} = activate_central(%{"revision" => 2})
+      assert installation().clock_high_water == @now + 30 * @minute
+      advance(-1)
+      assert {:error, :clock_unreliable} = Store.current()
+      :sys.get_state(Store)
+      advance(@minute)
+      assert {:ok, :activated} = activate_central(%{"revision" => 3})
+      assert %{clock_suspect: 1} = installation()
+      assert {:error, :clock_unreliable} = Store.current()
+    end
+
+    test "a clock that is corrected after start and before use is not suspect",
+         %{public: public, continuity: continuity} do
+      options = enroll(public, continuity: continuity)
+      stop_supervised!(Store)
+      advance(-@minute)
+      start(options)
+      assert %{clock_suspect: 0} = installation()
+      advance(2 * @minute)
+      assert {:allow, _} = decide()
+    end
+
+    test "the tick notices a clock that is still behind after a start",
+         %{public: public, continuity: continuity} do
+      options = enroll(public, continuity: continuity)
+      stop_supervised!(Store)
+      advance(-@minute)
+      start(options)
+      tick()
+      assert %{clock_suspect: 1, clock_high_water: @now} = installation()
+    end
+
     test "the tick notices it without a caller", %{public: public} do
       enroll(public)
       advance(-1)
@@ -645,6 +794,18 @@ defmodule ExOS.Policy.StoreTest do
       assert {:error, :clock_unreliable} = Store.current()
       :sys.get_state(Store)
       assert {:ok, :unchanged} = Store.activate(bytes)
+      assert {:allow, _} = decide()
+
+      # It also ends the wait for a time that could not be saved, or a step back since.
+      advance(@minute)
+      block_mark()
+      tick()
+      unblock_mark()
+      assert {:error, :policy_unavailable} = Store.current()
+      advance(-@minute)
+      assert {:ok, :unchanged} = Store.activate(bytes)
+      assert {:allow, _} = decide()
+      tick()
       assert {:allow, _} = decide()
       advance(10 * @minute + 1)
       assert {:error, :policy_not_valid} = Store.current()

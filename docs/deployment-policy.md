@@ -102,7 +102,7 @@ The installation ID changes when a host loses its policy storage. An authority m
 
 ## Expiry and the clock
 
-A policy with a validity window is checked on every use. ExOS also stores the highest time it has seen, at activation and every 30 seconds. If the clock falls behind that mark, the policy stops with `clock_unreliable`, and stays stopped when the clock recovers or the host restarts. An enrolled host clears this with an online refresh, which requires its clock to be within five minutes of the authority's. Other modes clear it when the provisioner activates the baseline or standalone document again. A step back smaller than the time since the last mark goes unnoticed, so it can extend a policy by at most 30 seconds.
+A policy with a validity window is checked on every use. ExOS also stores the highest time it has seen, at start, at activation and every 30 seconds. If that time cannot be saved, the policy answers `policy_unavailable` until it can. If the clock falls behind that mark, the policy stops with `clock_unreliable`, and stays stopped when the clock recovers or the host restarts. An enrolled host clears this with an online refresh, which requires its clock to be within five minutes of the authority's. Other modes clear it when the provisioner activates the baseline or standalone document again. A step back smaller than the time since the last mark goes unnoticed, so it can extend a policy by at most 30 seconds.
 
 ## Examples
 

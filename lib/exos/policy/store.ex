@@ -20,7 +20,8 @@ defmodule ExOS.Policy.Store do
     * `:enrollment_ended`, `:enrollment_lost`: the host needs a new enrollment
       generation.
     * `:policy_untrusted`, `:policy_unavailable`: stored policy does not verify, or
-      the database cannot be read.
+      the database cannot be read. The second also applies to a policy with a validity
+      window while the clock's high-water mark cannot be saved.
 
   Without a configured mode the process does not start.
   """
@@ -132,6 +133,9 @@ defmodule ExOS.Policy.Store do
 
       bound? and installation.clock_suspect != 0 ->
         {:error, :clock_unreliable}
+
+      bound? and lookup(:clock_saved) != true ->
+        @unavailable
 
       lookup(:usable) == true ->
         :ok
@@ -263,6 +267,12 @@ defmodule ExOS.Policy.Store do
       put(:usable, resumes?(settings, installation, evidence))
       state = %{state | settings: settings, installation: installation.id}
       cache_active(state)
+
+      # A clock that is behind at start may still be corrected before the first use.
+      if clock() < installation.clock_high_water,
+        do: put(:clock_saved, true),
+        else: save_clock(state)
+
       state
     else
       {:ok, reason} when is_atom(reason) -> refuse(state, reason)
@@ -392,22 +402,62 @@ defmodule ExOS.Policy.Store do
   end
 
   defp tick(state) do
-    with {:ok, documents} <- active_documents(state.settings, state.installation),
-         true <- Enum.any?(documents, &clock_bound?/1),
-         do: advance_clock(state, clock())
-
+    save_clock(state)
     state
-  rescue
-    _ -> state
   end
 
-  defp advance_clock(%{installation: id} = state, now) do
-    advance = fn ->
-      behind = from i in Installation, where: i.id == ^id and i.clock_high_water <= ^now
-      {:ok, Repo.update_all(behind, set: [clock_high_water: now])}
-    end
+  # Without a recent mark a step back would go unnoticed. A policy with a validity
+  # window therefore waits until the mark can be saved again.
+  defp save_clock(state) do
+    put(:clock_saved, clock_saved?(state))
+  rescue
+    _ -> put(:clock_saved, false)
+  end
 
-    with {:ok, {0, _}} <- write(advance), do: suspect_clock(state)
+  defp clock_saved?(state) do
+    case active_documents(state.settings, state.installation) do
+      {:ok, documents} ->
+        not Enum.any?(documents, &clock_bound?/1) or advance_clock(state, clock())
+
+      _ ->
+        false
+    end
+  end
+
+  # The time seen in memory still shows a step back when the last mark was not saved.
+  defp advance_clock(%{installation: id} = state, now) do
+    if now < clock_seen() do
+      suspect_clock(state)
+      false
+    else
+      put(:clock_seen, now)
+      mark_saved?(state, write(fn -> {:ok, raise_mark(id, now)} end))
+    end
+  end
+
+  defp mark_saved?(_, {:ok, {1, _}}), do: true
+
+  defp mark_saved?(state, {:ok, _}) do
+    suspect_clock(state)
+    false
+  end
+
+  defp mark_saved?(_, _) do
+    Logger.error("The policy's clock mark cannot be saved")
+    false
+  end
+
+  defp raise_mark(id, now) do
+    behind = from i in Installation, where: i.id == ^id and i.clock_high_water <= ^now
+    Repo.update_all(behind, set: [clock_high_water: now])
+  end
+
+  defp clock_seen, do: lookup(:clock_seen) || 0
+
+  # The caller has saved `now` as the mark.
+  defp note_clock(now) do
+    put(:clock_seen, now)
+    put(:clock_saved, true)
   end
 
   # The mark stays, so a restart finds the clock suspect too. If this write fails,
@@ -486,10 +536,23 @@ defmodule ExOS.Policy.Store do
          {:ok, change} <- newer(state, document),
          :ok <- raise_evidence(state, document),
          {:ok, _} <- write(fn -> store(state, document, bytes, signature, change, now) end) do
-      # Only provisioning vouches for local policy, so repeating it is its refresh.
-      if document.kind in [:baseline, :standalone], do: put(:usable, true)
+      activated(state, document, now)
       cache_active(state)
       {:ok, change}
+    end
+  end
+
+  # Only provisioning vouches for local policy, so repeating it is its refresh.
+  defp activated(_, %{kind: kind}, now) when kind in [:baseline, :standalone] do
+    note_clock(now)
+    put(:usable, true)
+  end
+
+  defp activated(state, document, now) do
+    cond do
+      not clock_bound?(document) -> :ok
+      now < clock_seen() -> suspect_clock(state)
+      true -> note_clock(now)
     end
   end
 
@@ -574,7 +637,12 @@ defmodule ExOS.Policy.Store do
       })
     end
 
-    if document.kind in [:baseline, :standalone], do: refreshed(id, now)
+    cond do
+      document.kind in [:baseline, :standalone] -> refreshed(id, now)
+      clock_bound?(document) -> raise_mark(id, now)
+      true -> :ok
+    end
+
     {:ok, change}
   end
 
@@ -587,6 +655,7 @@ defmodule ExOS.Policy.Store do
          :ok <- newest(state, revision, digest),
          :ok <- confirm_evidence(state, revision, digest),
          {:ok, _} <- write(fn -> {:ok, refreshed(state.installation, now)} end) do
+      note_clock(now)
       put(:usable, true)
       :ok
     else
@@ -625,14 +694,20 @@ defmodule ExOS.Policy.Store do
     end
   end
 
-  defp confirm_evidence(%{settings: settings, installation: id}, revision, digest) do
-    case Continuity.check(settings, id) do
-      {:ok, {held, _}} when held > revision -> {:error, :policy_older}
-      {:ok, {^revision, ^digest}} -> :ok
-      {:ok, {^revision, _}} -> {:error, :policy_revision_conflict}
-      {:error, _} = error -> error
-      _ -> Continuity.write(settings, id, revision, digest)
-    end
+  # If the evidence cannot be brought to the confirmed revision, or is already past it,
+  # the policy stops as it does when an activation cannot move the evidence.
+  defp confirm_evidence(%{settings: settings, installation: id} = state, revision, digest) do
+    result =
+      case Continuity.check(settings, id) do
+        {:ok, {held, _}} when held > revision -> {:error, :policy_older}
+        {:ok, {^revision, ^digest}} -> :ok
+        {:ok, {^revision, _}} -> {:error, :policy_revision_conflict}
+        {:error, _} = error -> error
+        _ -> Continuity.write(settings, id, revision, digest)
+      end
+
+    if result != :ok, do: require_refresh(state)
+    result
   end
 
   # A database error refuses the call. Repeated crashes here would take core down.
