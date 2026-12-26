@@ -187,8 +187,8 @@ defmodule ExOS.Dispatcher do
   # Resolving a governed plan reaches the provider, so it takes a slot like a dispatch.
   defp propose(caller, context, descriptor, module, input) do
     if Governance.governed?(descriptor) do
-      Budget.reserve(context, fn _lease, limits ->
-        Governance.prepare(caller, context, descriptor, module, input, limits)
+      Budget.reserve(context, fn lease, limits ->
+        Governance.prepare(caller, context, descriptor, module, input, {lease, limits})
       end)
     else
       {:ok, nil}
@@ -200,8 +200,8 @@ defmodule ExOS.Dispatcher do
     with :ok <- Governance.available(descriptor), do: {:ok, nil}
   end
 
-  defp prepare(_, caller, context, descriptor, module, input, limits),
-    do: Governance.prepare(caller, context, descriptor, module, input, limits)
+  defp prepare(_, caller, context, descriptor, module, input, slot),
+    do: Governance.prepare(caller, context, descriptor, module, input, slot)
 
   defp execute(approval_id, caller, context, descriptor, module, input, source, stream) do
     {receipt, request} = source
@@ -226,7 +226,7 @@ defmodule ExOS.Dispatcher do
 
       admitted =
         with {:ok, plan} <-
-               prepare(approval_id, caller, context, descriptor, module, input, limits) do
+               prepare(approval_id, caller, context, descriptor, module, input, {lease, limits}) do
           Content.with_sealed(
             request,
             &admit(approval_id, admission, descriptor, module, input, &1, plan)

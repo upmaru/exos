@@ -2,6 +2,8 @@ defmodule ExOS.Capability.Budget do
   @moduledoc """
   Reserves capacity before dispatch commits an intent. The reservation follows
   the worker so losing its caller cannot free capacity while it is still running.
+  A worker that resolves a plan holds the reservation in the same way, and the caller
+  gets it back for the dispatch that follows.
   """
   use GenServer
 
@@ -39,6 +41,9 @@ defmodule ExOS.Capability.Budget do
 
   def activate(lease), do: call({:activate, lease})
 
+  @doc "Called by a planning worker, which then keeps the slot if its caller disappears."
+  def hold(lease), do: call({:hold, lease})
+
   defp call(message) do
     GenServer.call(__MODULE__, message, :infinity)
   catch
@@ -58,9 +63,20 @@ defmodule ExOS.Capability.Budget do
     end
   end
 
-  def handle_call({:activate, lease}, {worker, _}, leases) do
+  def handle_call({:hold, lease}, {worker, _}, leases) do
     with {principal, owner, :pending} <- Map.get(leases, lease),
          true <- Process.alive?(owner) do
+      planning = {:planning, worker, Process.monitor(worker)}
+      {:reply, :ok, Map.put(leases, lease, {principal, owner, planning})}
+    else
+      _ -> {:reply, {:rejected, :unavailable}, leases}
+    end
+  end
+
+  def handle_call({:activate, lease}, {worker, _}, leases) do
+    with {principal, owner, state} when state != :active <- Map.get(leases, lease),
+         true <- Process.alive?(owner) do
+      planned(state)
       monitor = Process.monitor(worker)
       Process.demonitor(lease, [:flush])
       active = Map.put(Map.delete(leases, lease), monitor, {principal, worker, :active})
@@ -70,13 +86,38 @@ defmodule ExOS.Capability.Budget do
     end
   end
 
+  # A caller that releases has the plan or has stopped its worker.
   def handle_call({:release, lease}, _from, leases) do
+    with {_, _, state} <- Map.get(leases, lease), do: planned(state)
     Process.demonitor(lease, [:flush])
     {:reply, :ok, Map.delete(leases, lease)}
   end
 
   @impl true
-  def handle_info({:DOWN, ref, :process, _, _}, leases), do: {:noreply, Map.delete(leases, ref)}
+  def handle_info({:DOWN, ref, :process, _, _}, leases) do
+    leases =
+      case Map.pop(leases, ref) do
+        # The caller is gone and its plan still runs.
+        {{principal, _, {:planning, worker, monitor}}, rest} ->
+          Map.put(rest, monitor, {principal, worker, :active})
+
+        {nil, _} ->
+          Map.new(leases, &finish_plan(&1, ref))
+
+        {_, rest} ->
+          rest
+      end
+
+    {:noreply, leases}
+  end
+
+  defp finish_plan({lease, {principal, owner, {:planning, _, ref}}}, ref),
+    do: {lease, {principal, owner, :pending}}
+
+  defp finish_plan(entry, _), do: entry
+
+  defp planned({:planning, _, monitor}), do: Process.demonitor(monitor, [:flush])
+  defp planned(_), do: true
 
   defp full?(leases, principal, limits) do
     used = Enum.count(leases, fn {_, {key, _, _}} -> key == principal end)

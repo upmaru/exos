@@ -15,12 +15,9 @@ defmodule ExOS.Capability.Governance do
   """
 
   alias ExOS.{CanonicalJSON, Capability, Journal, Policy, Repo}
-  alias ExOS.Capability.Approval
+  alias ExOS.Capability.{Approval, Budget}
   alias ExOS.Journal.Entry
   alias ExOS.Policy.{Request, Store}
-
-  @plan_fields Enum.sort(Request.plan_fields())
-  @digest ~r/\Asha256:[0-9a-f]{64}\z/
 
   @type evidence :: %{optional(String.t()) => term()}
   @type refusal :: {:error, {:policy, :unavailable | :approval_required, evidence()}}
@@ -59,14 +56,14 @@ defmodule ExOS.Capability.Governance do
 
   @doc """
   Resolves the plan of a governed call, outside the writer because the provider may be
-  slow. The caller holds a dispatch reservation. A core capability has no plan.
+  slow. `lease` is the caller's dispatch reservation. A core capability has no plan.
   """
-  @spec prepare(map(), map(), Capability.descriptor(), module(), map(), map()) ::
+  @spec prepare(map(), map(), Capability.descriptor(), module(), map(), {reference(), map()}) ::
           {:ok, Request.t() | nil} | refusal()
-  def prepare(caller, context, descriptor, module, input, limits) do
+  def prepare(caller, context, descriptor, module, input, {lease, limits}) do
     with true <- governed?(descriptor),
          :ok <- available(descriptor),
-         {:ok, plan} <- resolve(module, context, input, limits.timeout_ms) do
+         {:ok, plan} <- resolve(module, context, input, lease, limits.timeout_ms) do
       {:ok, request(caller, descriptor, plan)}
     else
       false -> {:ok, nil}
@@ -77,13 +74,10 @@ defmodule ExOS.Capability.Governance do
 
   @doc "The resolved plan as the approver reviews it."
   @spec plan(Request.t()) :: map()
-  def plan(%Request{} = request), do: Map.take(request, @plan_fields)
+  def plan(%Request{} = request), do: Map.take(request, Request.plan_fields())
 
-  defp plan?(plan) do
-    is_map(plan) and not is_struct(plan) and Enum.sort(Map.keys(plan)) == @plan_fields and
-      is_binary(plan.plan_digest) and Regex.match?(@digest, plan.plan_digest) and
-      match?({:ok, _}, CanonicalJSON.encode(plan))
-  end
+  # The approver reviews the plan as canonical JSON.
+  defp plan?(plan), do: Request.plan?(plan) and match?({:ok, _}, CanonicalJSON.encode(plan))
 
   @doc "Whether the policy would let this plan be proposed for approval."
   @spec propose(Capability.descriptor(), Request.t() | nil, integer()) ::
@@ -97,23 +91,41 @@ defmodule ExOS.Capability.Governance do
     end)
   end
 
-  @doc "The request behind a preview that comes back for a decision, or `nil`."
+  @doc """
+  The request behind a preview that comes back for a decision, or `nil`. A preview does
+  not hold the requester's scopes, which are checked when proposing and at admission.
+  """
   @spec reviewed(Capability.descriptor(), map()) :: Request.t() | nil
-  def reviewed(descriptor, preview),
-    do: if(plan?(preview[:plan]), do: request(preview, descriptor, preview.plan))
+  def reviewed(descriptor, preview) do
+    requester = Map.put(preview, :scopes, descriptor.permissions)
+    if plan?(preview[:plan]), do: request(requester, descriptor, preview.plan)
+  end
 
   @doc """
   Whether the active policy names `approver` for the plan under review. The request
-  must have been made under the same policy installation.
+  must have been made under the same policy installation. An approver can always deny,
+  but can approve only what the policy still grants.
   """
-  @spec decide(Capability.descriptor(), Request.t() | nil, map(), Approval.t()) ::
-          {:ok, evidence()} | refusal()
-  def decide(descriptor, request, approver, approval) do
+  @spec decide(
+          Capability.descriptor(),
+          Request.t() | nil,
+          map(),
+          Approval.t(),
+          {:approve | :deny, integer()}
+        ) :: {:ok, evidence()} | refusal()
+  def decide(descriptor, request, approver, approval, {decision, now}) do
     governing(descriptor, request, fn policy ->
-      if given_under(approval.request_sequence) == installation(policy) and
-           Policy.approver?(policy, approver.principal, request),
-         do: {:ok, Map.merge(identity(policy), installation(policy))},
-         else: refuse(:approval_required, policy, "approver_not_named")
+      cond do
+        given_under(approval.request_sequence) != installation(policy) or
+            not Policy.approver?(policy, approver.principal, request) ->
+          refuse(:approval_required, policy, "approver_not_named")
+
+        decision == :approve ->
+          propose(descriptor, request, now)
+
+        true ->
+          {:ok, Map.merge(identity(policy), installation(policy))}
+      end
     end)
   end
 
@@ -221,23 +233,24 @@ defmodule ExOS.Capability.Governance do
   defp refuse(code, evidence), do: {:error, {:policy, code, evidence}}
 
   # The timer also stops a stalled plan whose caller disappeared.
-  defp resolve(module, context, input, timeout) do
+  defp resolve(module, context, input, lease, timeout) do
     task =
       Task.Supervisor.async_nolink(ExOS.DispatchWorkers, fn ->
         {:ok, _} = :timer.kill_after(timeout)
 
         # Keep provider exceptions and private values out of task reports.
         try do
-          module.plan(context, input)
+          with :ok <- Budget.hold(lease),
+               {:ok, plan} <- module.plan(context, input),
+               true <- plan?(plan),
+               do: {:ok, plan}
         catch
           _, _ -> :error
         end
       end)
 
-    with {:ok, {:ok, plan}} <- Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill),
-         true <- plan?(plan) do
-      {:ok, plan}
-    else
+    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
+      {:ok, {:ok, plan}} -> {:ok, plan}
       _ -> :error
     end
   rescue

@@ -562,6 +562,22 @@ defmodule ExOS.GovernedDispatchTest do
       assert %{"policy_reason" => "approval_not_valid"} = denial()
     end
 
+    test "can be approved only while the policy grants it, and denied at any time" do
+      baseline()
+      {:ok, %{result: plan}} = propose()
+      {:ok, %{result: unwanted}} = propose()
+      {:ok, :activated} = withdraw()
+      assert {:error, :approval_required} = Approvals.decide(@owner, plan, :approve)
+      assert entries("approval_decided") == []
+      assert {:ok, :deny} = Approvals.decide(@owner, unwanted, :deny)
+      assert [%{"policy" => %{"owner_grants_revision" => 2}}] = entries("approval_decided")
+
+      # The first request is still open and counts again with the grant.
+      {:ok, :activated} = owner_grants(3)
+      assert {:ok, :approve} = Approvals.decide(@owner, plan, :approve)
+      assert {:ok, _} = create(plan.approval_id)
+    end
+
     test "is hidden from the approver's journal, which cannot match it to a project" do
       baseline()
       {:ok, _} = propose()
@@ -582,6 +598,17 @@ defmodule ExOS.GovernedDispatchTest do
             fn _ -> raise "private detail" end,
             fn _ -> Process.sleep(:infinity) end,
             fn plan -> {:ok, Map.delete(plan, :limits)} end,
+            fn plan -> {:ok, %{plan | config: [%{}]}} end,
+            fn plan -> {:ok, %{plan | config: [%{key: "a", restricted: false} | :tail]}} end,
+            fn plan -> {:ok, %{plan | devices: [%{type: "disk", restricted: false}]}} end,
+            fn plan -> {:ok, %{plan | devices: nil}} end,
+            fn plan -> {:ok, %{plan | image: %{remote: "images"}}} end,
+            fn plan -> {:ok, %{plan | image: "images"}} end,
+            fn plan -> {:ok, %{plan | profiles: "default"}} end,
+            fn plan -> {:ok, %{plan | networks: [nil]}} end,
+            fn plan -> {:ok, %{plan | project: 1}} end,
+            fn plan -> {:ok, %{plan | limits: []}} end,
+            fn plan -> {:ok, %{plan | limits: %{"cpu" => "2"}}} end,
             fn plan -> {:ok, Map.put(plan, :principal, "owner")} end,
             fn plan -> {:ok, %{plan | plan_digest: nil}} end,
             fn plan -> {:ok, %{plan | plan_digest: "sha256:short"}} end,
@@ -618,8 +645,37 @@ defmodule ExOS.GovernedDispatchTest do
     {:ok, caller} = Task.start(fn -> propose() end)
     assert_receive {:stalled, worker}
     monitor = Process.monitor(worker)
+    gone = Process.monitor(caller)
     Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^gone, :process, ^caller, _}
+    # The plan still runs, so it still holds the slot.
+    assert Process.alive?(worker)
+    assert {:error, %{code: :limit_exceeded}} = propose()
     assert_receive {:DOWN, ^monitor, :process, ^worker, _}, 1_000
+    until(fn -> :sys.get_state(Budget) == %{} end)
+    GovernedFixture.resolve_with(&{:ok, &1})
+    assert {:ok, _} = create(approved())
+    assert :sys.get_state(Budget) == %{}
+  end
+
+  test "a finished plan gives the slot back to its caller, and nothing keeps it after both" do
+    test = self()
+    {:ok, limits} = Budget.limits()
+
+    {:ok, caller} =
+      Task.start(fn ->
+        Budget.reserve(@agent, fn lease, ^limits ->
+          Task.await(Task.async(fn -> :ok = Budget.hold(lease) end))
+          send(test, :planned)
+          Process.sleep(:infinity)
+        end)
+      end)
+
+    assert_receive :planned
+    pending? = &match?([{"agent:claude", ^caller, :pending}], Map.values(&1))
+    until(fn -> pending?.(:sys.get_state(Budget)) end)
+    Process.exit(caller, :kill)
+    until(fn -> :sys.get_state(Budget) == %{} end)
   end
 
   test "a governed read that the policy wants approved is refused" do

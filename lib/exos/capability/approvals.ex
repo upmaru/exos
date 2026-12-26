@@ -155,7 +155,8 @@ defmodule ExOS.Capability.Approvals do
            Registry.resolve(descriptor.operation_id, approver.target, input),
          true <- Policy.can_decide?(approver, descriptor, input),
          {:active, now} <- check_expiry(approval, approver, descriptor),
-         {:ok, evidence} <- Governance.decide(descriptor, governed, approver, approval) do
+         {:ok, evidence} <-
+           Governance.decide(descriptor, governed, approver, approval, {decision, now}) do
       metadata =
         Map.merge(evidence, %{
           "correlation_id" => id,
