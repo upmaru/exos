@@ -1,0 +1,675 @@
+defmodule ExOS.Web.PolicyControllerTest do
+  @moduledoc "Who can read the policy and replace the owner grants, over the signed gateway API."
+  use ExOS.ConnCase
+
+  import ExOS.PolicyFixtures, except: [document: 1, document: 2]
+  import ExUnit.CaptureLog
+
+  alias ExOS.{Admission, Dispatcher, GovernedFixture, Journal, Policy, Repo}
+  alias ExOS.Assertion.Headers
+  alias ExOS.Capability.{Approvals, Audit, Registry}
+  alias ExOS.Gateway.Keys
+  alias ExOS.Journal.{Entry, Writer}
+  alias ExOS.Policy.{OwnerGrants, Revision, Store}
+
+  @path "/policy/owner-grants"
+  @owner ["policy.read", "policy.write"]
+  @operator ["journal.read", "policy.read"]
+  @minute 60_000
+
+  setup do
+    {public, key} = keypair()
+    :ok = Keys.put(seed(public))
+    clock = :atomics.new(1, signed: true)
+    Process.put(:clock, clock)
+    previous = for k <- [Approvals, Audit, Dispatcher], do: {k, Application.fetch_env(:exos, k)}
+
+    on_exit(fn ->
+      Keys.put({:error, :no_seed})
+
+      Enum.each(previous, fn
+        {k, {:ok, value}} -> Application.put_env(:exos, k, value)
+        {k, :error} -> Application.delete_env(:exos, k)
+      end)
+    end)
+
+    {:ok, key: key, public: public}
+  end
+
+  # The store's clock runs `shift` ms away from the real one.
+  defp shift(ms), do: :atomics.put(Process.get(:clock), 1, ms)
+
+  defp start(options) do
+    clock = Process.get(:clock)
+    now = fn -> now() + :atomics.get(clock, 1) end
+    start_supervised!({Store, Keyword.merge([target: target(), clock: now], options)})
+  end
+
+  defp baseline(overrides \\ %{}) do
+    start(mode: :baseline, issuer: "macus")
+    {:ok, :activated} = Store.activate(json("baseline", overrides))
+    {:ok, :activated} = Store.activate_owner_grants(json("owner_grants"), "owner")
+    :ok
+  end
+
+  defp json(kind, overrides \\ %{}), do: kind |> fields(overrides) |> Jason.encode!()
+
+  defp grants(revision, overrides \\ %{}),
+    do: json("owner_grants", Map.put(overrides, "revision", revision))
+
+  defp admitted(key, name, scopes, method, path, bytes, overrides) do
+    headers = if method == "PUT", do: [{"content-type", "application/json"}], else: []
+    digest = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+
+    signed =
+      %{
+        "host" => "macus.internal",
+        "method" => method,
+        "path" => path,
+        "principal" => name,
+        "api_version" => "1",
+        "scopes" => Enum.sort(scopes),
+        "headers_sha256" => Headers.sha256(headers),
+        "body" => %{"length" => byte_size(bytes), "sha256" => digest}
+      }
+      |> Map.merge(overrides)
+      |> claims()
+      |> signed_request(key, headers)
+
+    {:ok, admitted} = Admission.admit(signed)
+
+    conn =
+      build_conn()
+      |> Map.put(:host, "macus.internal")
+      |> put_req_header("exos-assertion", signed.assertion)
+      |> put_req_header("exos-journal-sequence", to_string(admitted.journal_sequence))
+      |> put_req_header("content-length", to_string(byte_size(bytes)))
+
+    Enum.reduce(headers, conn, fn {k, v}, acc -> put_req_header(acc, k, v) end)
+  end
+
+  defp put_grants(key, bytes, name \\ "owner", scopes \\ @owner, overrides \\ %{}),
+    do: put(admitted(key, name, scopes, "PUT", @path, bytes, overrides), @path, bytes)
+
+  defp read(key, name \\ "owner", scopes \\ @owner, overrides \\ %{}),
+    do: get(admitted(key, name, scopes, "GET", "/policy", "", overrides), "/policy")
+
+  defp report(key), do: json_response(read(key), 200)
+
+  defp refused(conn, status, code) do
+    assert %{"error" => %{"code" => ^code} = error} = json_response(conn, status)
+    assert error["retryable"] == (status == 503)
+    assert %{"code" => ^code} = List.last(entries("refusal"))
+    error
+  end
+
+  defp entries(kind) do
+    import Ecto.Query
+    query = from e in Entry, where: e.kind == ^kind, order_by: e.sequence
+    query |> Repo.all() |> Enum.map(&Journal.metadata/1)
+  end
+
+  defp active do
+    {:ok, policy} = Store.current()
+    Policy.identity(policy)
+  end
+
+  describe "a designated owner" do
+    test "narrows a grant, and later decisions follow the new revision", %{key: key} do
+      baseline()
+      {:ok, before} = Store.current()
+      assert {:allow, _} = Policy.evaluate(before, plan(), nil, now())
+
+      # The document is the signed body itself, whitespace included.
+      bytes = " " <> grants(2, %{"grants" => []}) <> "\n"
+      conn = put_grants(key, bytes)
+
+      assert %{"result" => "activated", "revision" => 2, "digest" => digest} =
+               json_response(conn, 200)
+
+      assert get_resp_header(conn, "cache-control") == ["no-store"]
+      {:ok, policy} = Store.current()
+      assert {:deny, %{layer: :owner_grants}} = Policy.evaluate(policy, plan(), nil, now())
+      assert Repo.get_by!(Revision, kind: :owner_grants, revision: 2).document == bytes
+
+      # One entry has the change, who made it and the sealed document.
+      entry = Repo.one!(changes())
+      assert %{principal: "owner", gateway: "macus", target: "exos-vz-1"} = entry
+      metadata = Journal.metadata(entry)
+
+      assert %{
+               "event" => "owner_grants",
+               "digest" => ^digest,
+               "admission_sequence" => sequence,
+               "policy" => %{"baseline_revision" => 1, "owner_grants_revision" => 2} = identity
+             } = metadata
+
+      assert identity["digest"] == active().digest
+      assert %{"path" => @path, "method" => "PUT"} = Journal.metadata(Repo.get!(Entry, sequence))
+      assert open_content(entry) == bytes
+      refute entry.metadata =~ "incus_instance_create"
+      assert {:ok, _} = Journal.verify_chain()
+    end
+
+    test "leaves no document in the log, even at debug level", %{key: key} do
+      baseline()
+      level = Logger.level()
+      Logger.configure(level: :debug)
+      on_exit(fn -> Logger.configure(level: level) end)
+      log = capture_log(fn -> assert json_response(put_grants(key, grants(2)), 200) end)
+      assert log =~ "INSERT INTO \"journal_entries\""
+      refute log =~ "agents-create"
+    end
+
+    test "sees after a lost reply whether the revision is active, and can repeat it", %{key: key} do
+      baseline()
+      bytes = grants(2, %{"grants" => []})
+      _lost = put_grants(key, bytes)
+
+      assert %{"status" => "active", "owner_grants" => %{"revision" => 2, "digest" => digest}} =
+               report(key)
+
+      assert {:ok, %{digest: ^digest}} = Policy.Document.parse(bytes)
+      identity = active()
+
+      assert %{"result" => "unchanged", "revision" => 2, "digest" => ^digest} =
+               json_response(put_grants(key, bytes), 200)
+
+      assert active() == identity
+      assert [%{"policy" => %{"owner_grants_revision" => 2}}] = owner_changes()
+    end
+
+    test "cannot reuse a revision or go back", %{key: key} do
+      baseline()
+      assert json_response(put_grants(key, grants(3)), 200)
+      identity = active()
+      refused(put_grants(key, grants(3, %{"grants" => []})), 409, "policy_revision_conflict")
+      refused(put_grants(key, grants(2)), 409, "policy_older")
+      assert active() == identity
+    end
+
+    test "gets a document beyond the baseline refused whole, with its entries", %{key: key} do
+      baseline()
+      identity = active()
+      allowed = grant(%{"id" => "allowed"})
+      delete = grant(%{"id" => "delete", "operations" => ["incus_instance_delete"]})
+      newcomer = grant(%{"id" => "newcomer", "principals" => ["agent:newcomer"]})
+      [approver] = fields("owner_grants")["approvers"]
+
+      bytes =
+        grants(2, %{
+          "grants" => [allowed, delete, newcomer],
+          "approvers" => [%{approver | "principals" => ["agent:newcomer"]}],
+          "operator_readers" => [
+            %{"principals" => ["agent:newcomer"], "targets" => [target()]}
+          ]
+        })
+
+      log =
+        capture_log(fn ->
+          error = refused(put_grants(key, bytes), 422, "policy_outside_baseline")
+
+          assert error["entries"] == [
+                   %{"entry" => "grants/delete", "fields" => ["operations"]},
+                   %{"entry" => "grants/newcomer", "fields" => ["principals"]},
+                   %{"entry" => "approvers/0", "fields" => ["principals"]},
+                   %{"entry" => "operator_readers/0", "fields" => ["principals"]}
+                 ]
+
+          refute inspect(error) =~ "agent:newcomer"
+        end)
+
+      refute log =~ "newcomer"
+      assert active() == identity
+      assert owner_changes() == []
+
+      # The journal has the document only as sealed content.
+      for entry <- Repo.all(Entry), do: refute(entry.metadata =~ "newcomer")
+    end
+
+    test "gets a typed reason for a document that does not fit", %{key: key} do
+      baseline()
+      identity = active()
+
+      for {bytes, status, code} <- [
+            {json("baseline", %{"revision" => 2}), 422, "policy_wrong_kind"},
+            {grants(2, %{"issuer" => "macus"}), 422, "policy_wrong_issuer"},
+            {grants(2, %{"target" => "exos-vz-2"}), 422, "policy_wrong_target"},
+            {grants(2, %{"expires_at" => 1}), 422, "policy_not_valid"},
+            {grants(2, %{"format" => "exos-policy/9"}), 400, "policy_format_unsupported"},
+            {grants(2, %{"extra" => true}), 400, "policy_malformed"},
+            {grants("2"), 400, "policy_malformed"},
+            {"[]", 400, "policy_malformed"},
+            {String.duplicate(" ", 262_144) <> grants(2), 400, "policy_malformed"}
+          ],
+          do: refused(put_grants(key, bytes), status, code)
+
+      # The usual receiver refuses JSON that has two meanings.
+      twice = String.replace(grants(2), "{", ~s({"revision":1,), global: false)
+      assert_error_sent(400, fn -> put_grants(key, twice) end)
+      assert %{"code" => "invalid_body"} = List.last(entries("refusal"))
+      assert active() == identity
+    end
+
+    test "cannot have another body activated than the signed one", %{key: key} do
+      baseline()
+      identity = active()
+      signed = grants(2, %{"grants" => []})
+      other = String.replace(signed, ~s("revision":2), ~s("revision":3))
+      assert byte_size(other) == byte_size(signed)
+      conn = admitted(key, "owner", @owner, "PUT", @path, signed, %{})
+
+      assert %{"error" => %{"code" => "body_integrity"}} =
+               json_response(put(conn, @path, other), 403)
+
+      assert active() == identity
+    end
+
+    test "needs the signed scope, a supported version and time", %{key: key} do
+      baseline()
+      identity = active()
+      bytes = grants(2)
+
+      error = refused(put_grants(key, bytes, "owner", ["policy.read"]), 403, "scope_missing")
+      assert error["scope"] == "policy.write"
+      error = refused(read(key, "owner", ["policy.write"]), 403, "scope_missing")
+      assert error["scope"] == "policy.read"
+
+      for overrides <- [%{"generation" => 3}, %{"api_version" => "2"}] do
+        code = "unsupported_execution_api"
+        refused(put_grants(key, bytes, "owner", @owner, overrides), 400, code)
+        refused(read(key, "owner", @owner, overrides), 400, code)
+      end
+
+      # Admission tolerates 30 seconds of skew. A context does not act late.
+      late = %{"issued_at" => now() - 10_000, "deadline" => now() - 1}
+      refused(put_grants(key, bytes, "owner", @owner, late), 401, "assertion_expired")
+      refused(read(key, "owner", @owner, late), 401, "assertion_expired")
+      assert active() == identity
+    end
+  end
+
+  describe "anyone else" do
+    test "is refused without learning about the policy or the document", %{key: key} do
+      baseline()
+      identity = active()
+
+      for name <- ["agent:claude", "agent:pi", "macus", "owner:other"] do
+        documents = [
+          grants(2),
+          grants(2, %{"issuer" => name}),
+          grants(1),
+          grants(2, %{"extra" => true}),
+          grants(2, %{"grants" => [grant(%{"projects" => ["production"]})]})
+        ]
+
+        for bytes <- documents do
+          error = refused(put_grants(key, bytes, name), 403, "policy_forbidden")
+          assert Map.keys(error) == ["code", "message", "retryable"]
+        end
+
+        refused(read(key, name), 403, "policy_forbidden")
+        refused(read(key, name, ["policy.read", "journal.read"]), 403, "policy_forbidden")
+      end
+
+      assert active() == identity
+      assert owner_changes() == []
+    end
+
+    test "loses the owner's rights with the baseline that gave them", %{key: key} do
+      baseline(%{"owners" => ["owner", "second"]})
+      assert json_response(put_grants(key, grants(2, %{"issuer" => "second"}), "second"), 200)
+      {:ok, :activated} = Store.activate(json("baseline", %{"revision" => 2}))
+      late = grants(3, %{"issuer" => "second"})
+      refused(put_grants(key, late, "second"), 403, "policy_forbidden")
+      refused(read(key, "second"), 403, "policy_forbidden")
+      assert %{baseline_revision: 2, owner_grants_revision: 2} = active()
+    end
+  end
+
+  describe "GET /policy" do
+    test "gives the owner both documents and the identity", %{key: key} do
+      baseline()
+
+      assert %{
+               "mode" => "baseline",
+               "target" => "exos-vz-1",
+               "status" => "active",
+               "policy" => identity,
+               "baseline" => %{"revision" => 1, "document" => document},
+               "owner_grants" => %{"issuer" => "owner", "not_permitted" => []} = owner_grants
+             } = report(key)
+
+      assert identity == active() |> Jason.encode!() |> Jason.decode!()
+      assert document == fields("baseline")
+      assert owner_grants["document"] == fields("owner_grants")
+      assert owner_grants["activated_at"] <= now()
+    end
+
+    test "names owner grants that a later baseline does not permit", %{key: key} do
+      start(mode: :baseline, issuer: "macus")
+      wide = %{"grants" => [grant(%{"projects" => ["agents", "builds"]})]}
+      {:ok, :activated} = Store.activate(json("baseline", wide))
+      assert json_response(put_grants(key, grants(1, wide)), 200)
+      builds = plan(%{project: "builds"})
+      {:ok, policy} = Store.current()
+      assert {:allow, _} = Policy.evaluate(policy, builds, nil, now())
+
+      {:ok, :activated} = Store.activate(json("baseline", %{"revision" => 2}))
+      {:ok, policy} = Store.current()
+      assert {:deny, %{layer: :baseline}} = Policy.evaluate(policy, builds, nil, now())
+
+      assert %{
+               "status" => "active",
+               "policy" => %{"baseline_revision" => 2, "owner_grants_revision" => 1},
+               "owner_grants" => %{
+                 "revision" => 1,
+                 "not_permitted" => [
+                   %{"entry" => "grants/agents-create", "fields" => ["projects"]}
+                 ]
+               }
+             } = report(key)
+
+      # The active revision again is still a document beyond the baseline.
+      refused(put_grants(key, grants(1, wide)), 422, "policy_outside_baseline")
+    end
+
+    test "shows the owner a baseline without owner grants", %{key: key} do
+      start(mode: :baseline, issuer: "macus")
+      refused(read(key), 403, "policy_forbidden")
+      refused(put_grants(key, grants(1)), 409, "policy_incomplete")
+      {:ok, :activated} = Store.activate(json("baseline"))
+
+      assert %{"status" => "policy_incomplete", "policy" => nil, "owner_grants" => nil} =
+               report(key)
+
+      assert json_response(put_grants(key, grants(1)), 200)
+      assert %{"status" => "active"} = report(key)
+    end
+
+    test "gives an operator the active revisions without their contents", %{key: key} do
+      baseline()
+      Application.put_env(:exos, Audit, %{{"macus", "operator", target()} => ["journal.read"]})
+      refused(read(key, "operator", ["policy.read"]), 403, "policy_forbidden")
+      report = json_response(read(key, "operator", @operator), 200)
+      assert %{"status" => "active", "policy" => %{"owner_grants_revision" => 1}} = report
+
+      for name <- ["baseline", "owner_grants"] do
+        assert %{"revision" => 1, "digest" => "sha256:" <> _} = report[name]
+        refute is_map_key(report[name], "document") or is_map_key(report[name], "not_permitted")
+      end
+
+      refute inspect(report) =~ "agent:claude"
+      refused(put_grants(key, grants(2), "operator"), 403, "policy_forbidden")
+    end
+  end
+
+  describe "owner grants that name people" do
+    setup do
+      start_supervised!(%{id: :provider, start: {GovernedFixture, :start_link, [self()]}})
+
+      for module <- [GovernedFixture.Write, GovernedFixture.Read],
+          do: :ok = Registry.register(module)
+
+      on_exit(fn -> Enum.each(GovernedFixture.operations(), &Registry.withdraw/1) end)
+      projects = ["agents", "builds"]
+
+      host = fn scope ->
+        for p <- projects, do: %{permissions: [scope], resources: %{"project" => p}}
+      end
+
+      agent = {"macus", "agent:claude", target(), "fixture.create", "1"}
+      deputy = {"macus", "deputy", target(), "fixture.create", "1"}
+      Application.put_env(:exos, Dispatcher, %{agent => host.("incus.write")})
+      Application.put_env(:exos, Approvals, %{deputy => host.("approvals.decide")})
+
+      people = fn names, projects ->
+        %{
+          "grants" => [GovernedFixture.grant(%{"projects" => ["agents", "builds"]})],
+          "approvers" => [
+            %{
+              "principals" => names,
+              "targets" => [target()],
+              "operations" => GovernedFixture.operations(),
+              "projects" => projects
+            }
+          ],
+          "operator_readers" => [%{"principals" => names, "targets" => [target()]}]
+        }
+      end
+
+      start(mode: :baseline, issuer: "macus")
+      {:ok, :activated} = Store.activate(json("baseline", people.(["owner", "deputy"], projects)))
+      {:ok, people: people}
+    end
+
+    defp caller(name, scopes),
+      do: %{gateway: "macus", principal: name, target: target(), scopes: scopes}
+
+    defp propose(project) do
+      agent = caller("agent:claude", ["incus.write"])
+      input = %{"project" => project, "name" => "web"}
+      {:ok, %{result: plan}} = Dispatcher.dry_run(agent, "fixture.create", "1", input)
+      {agent, input, plan}
+    end
+
+    test "an approver decides for the named project and no other", %{key: key, people: people} do
+      deputy = caller("deputy", ["approvals.decide"])
+      assert json_response(put_grants(key, grants(1, people.(["owner"], ["agents"]))), 200)
+      {agent, input, plan} = propose("agents")
+      assert {:error, :approval_required} = Approvals.decide(deputy, plan, :approve)
+
+      assert json_response(put_grants(key, grants(2, people.(["deputy"], ["agents"]))), 200)
+      {_, _, builds} = propose("builds")
+      assert {:error, :approval_required} = Approvals.decide(deputy, builds, :approve)
+      assert {:ok, :approve} = Approvals.decide(deputy, plan, :approve)
+
+      # The owner withdraws the grant before the approved call arrives.
+      assert json_response(put_grants(key, grants(3, %{"grants" => [], "approvers" => []})), 200)
+
+      assert {:error, %{code: :unavailable}} =
+               Dispatcher.dispatch(agent, "fixture.create", "1", input, plan.approval_id)
+
+      assert %{"policy" => %{"baseline_revision" => 1, "owner_grants_revision" => 3}} =
+               List.last(entries("capability_denied"))
+
+      refute_received {:called, _, _}
+    end
+
+    test "an operator reader reads the target's journal while the policy names them",
+         %{key: key, people: people} do
+      journal = fn scopes ->
+        get(admitted(key, "deputy", scopes, "GET", "/journal", "", %{}), "/journal")
+      end
+
+      assert json_response(put_grants(key, grants(1, people.(["owner"], ["agents"]))), 200)
+      refused(journal.(["journal.read"]), 403, "journal_forbidden")
+      agent = caller("agent:claude", ["incus.write"])
+      input = %{"project" => "agents", "name" => "web"}
+
+      {:error, %{correlation_id: correlation}} =
+        Dispatcher.dispatch(agent, "fixture.create", "1", input)
+
+      {:ok, _} = Journal.append(%{kind: "journal", principal: "system:exos", metadata: %{}})
+
+      assert json_response(put_grants(key, grants(2, people.(["deputy"], ["agents"]))), 200)
+      refused(journal.([]), 403, "journal_forbidden")
+      %{"entries" => seen} = json_response(journal.(["journal.read"]), 200)
+      principals = Enum.map(seen, & &1["principal"])
+      assert "owner" in principals
+      assert Enum.any?(seen, &(&1["metadata"]["event"] == "owner_grants"))
+
+      # The host's own entries, its checkpoints and sealed content need host configuration.
+      assert Enum.all?(seen, &(&1["target"] == target()))
+      sealed = Enum.find(seen, &(&1["metadata"]["event"] == "owner_grants"))["sequence"]
+
+      for {path, code} <- [
+            {"/journal/checkpoint", "journal_forbidden"},
+            {"/journal/#{sealed}/content", "journal_content_forbidden"}
+          ] do
+        scopes = ["journal.content.read", "journal.read"]
+        refused(get(admitted(key, "deputy", scopes, "GET", path, "", %{}), path), 403, code)
+      end
+
+      operator = caller("deputy", ["journal.read"])
+      assert {:ok, [_ | _]} = Audit.lookup(operator, correlation)
+      assert {:error, :unavailable} = Audit.lookup(%{operator | scopes: []}, correlation)
+
+      # Reading ends with the grant, and while the policy cannot be used.
+      assert json_response(put_grants(key, grants(3, people.(["owner"], ["agents"]))), 200)
+      refused(journal.(["journal.read"]), 403, "journal_forbidden")
+
+      assert {:error, :unavailable} = Audit.lookup(operator, correlation)
+    end
+  end
+
+  describe "a policy that cannot be used" do
+    test "keeps its clock hold, and the owner can see why", %{key: key} do
+      baseline(%{"expires_at" => now() + 60 * @minute})
+      identity = active()
+      shift(-10 * @minute)
+      refused(put_grants(key, grants(2)), 409, "policy_clock_unreliable")
+      shift(0)
+      # The clock is right again, but only the provisioner ends the hold.
+      refused(put_grants(key, grants(2)), 409, "policy_clock_unreliable")
+
+      assert %{
+               "status" => "clock_unreliable",
+               "policy" => nil,
+               "owner_grants" => %{"revision" => 1}
+             } =
+               report(key)
+
+      {:ok, :unchanged} = Store.activate(Repo.get_by!(Revision, kind: :baseline).document)
+      assert active() == identity
+      assert json_response(put_grants(key, grants(2)), 200)
+    end
+
+    test "owner grants with an expiry move the clock mark and do not end its hold", %{key: key} do
+      baseline()
+      mark = fn -> Repo.one!(Policy.Installation).clock_high_water end
+      shift(5 * @minute)
+      timed = %{"expires_at" => now() + 60 * @minute}
+      before = mark.()
+      assert json_response(put_grants(key, grants(2, timed)), 200)
+      assert mark.() >= before + 5 * @minute
+      shift(0)
+      assert %{"status" => "clock_unreliable"} = report(key)
+      assert json_response(put_grants(key, grants(3, timed)), 200)
+      assert %{"status" => "clock_unreliable"} = report(key)
+    end
+
+    test "an expired baseline designates nobody", %{key: key} do
+      baseline(%{"expires_at" => now() + 60 * @minute})
+      shift(61 * @minute)
+      refused(put_grants(key, grants(2)), 409, "policy_baseline_not_valid")
+      assert %{"status" => "policy_not_valid", "policy" => nil} = report(key)
+    end
+
+    test "activates nothing unless the journal entry commits too", %{key: key} do
+      baseline()
+      identity = active()
+      bytes = grants(2)
+
+      Repo.query!("""
+      CREATE TRIGGER block_change BEFORE INSERT ON journal_entries
+      WHEN NEW.kind = 'policy' AND json_extract(NEW.metadata, '$.event') = 'owner_grants'
+      BEGIN SELECT RAISE(ABORT, 'blocked'); END
+      """)
+
+      capture_log(fn -> refused(put_grants(key, bytes), 503, "policy_unavailable") end)
+      assert active() == identity
+      assert %{"owner_grants" => %{"revision" => 1}} = report(key)
+      Repo.query!("DROP TRIGGER block_change")
+      assert %{"result" => "activated"} = json_response(put_grants(key, bytes), 200)
+    end
+
+    test "is not reported from a database that cannot be read", %{key: key} do
+      baseline()
+      Repo.query!("ALTER TABLE policy_revisions RENAME TO unreadable")
+      refused(read(key), 503, "policy_unavailable")
+      Repo.query!("ALTER TABLE unreadable RENAME TO policy_revisions")
+      assert %{"status" => "active"} = report(key)
+    end
+
+    test "changes nothing after the signed deadline, however long the write waited" do
+      baseline()
+      identity = active()
+      caller = Map.put(caller("owner", @owner), :deadline, now() + 200)
+      :sys.suspend(Writer)
+      task = Task.async(fn -> OwnerGrants.replace(caller, grants(2)) end)
+      Process.sleep(300)
+      :sys.resume(Writer)
+      assert {:error, :assertion_expired} = Task.await(task)
+      assert active() == identity
+      assert owner_changes() == []
+    end
+
+    test "can still be narrowed without a reader key", %{key: key, public: public} do
+      baseline()
+      :ok = Keys.put(seed_without_reader(public))
+      assert json_response(put_grants(key, grants(2, %{"grants" => []})), 200)
+      assert %{content_sha256: nil} = Repo.one!(changes())
+      assert %{owner_grants_revision: 2} = active()
+    end
+  end
+
+  describe "other modes" do
+    test "refuse both routes and keep their policy", %{key: key} do
+      start(mode: :standalone, issuer: "operator")
+      {:ok, :activated} = Store.activate(json("standalone"))
+      identity = active()
+      Application.put_env(:exos, Audit, %{{"macus", "owner", target()} => ["journal.read"]})
+
+      for scopes <- [@owner, @owner ++ @operator] do
+        scopes = Enum.uniq(scopes)
+        refused(put_grants(key, grants(1), "owner", scopes), 409, "policy_wrong_mode")
+        refused(read(key, "owner", scopes), 409, "policy_wrong_mode")
+      end
+
+      assert active() == identity
+      :ok = stop_supervised(Store)
+      {authority, private} = keypair()
+      start(mode: :enrolled, issuer: "opsmaru", generation: 3, keys: %{"k1" => authority})
+      central = json("central")
+      {:ok, signature} = Teals.MLDSA65.sign(private, Policy.Authority.policy_message(central))
+      {:ok, :activated} = Store.activate(central, %{key_id: "k1", signature: signature})
+      refused(put_grants(key, grants(1)), 409, "policy_wrong_mode")
+      refused(read(key), 409, "policy_wrong_mode")
+      assert [%{kind: :central, revision: 1}] = elem(Store.snapshot(), 1).documents
+      refute Repo.get_by(Revision, kind: :owner_grants)
+    end
+
+    test "a policy for another target of the host is not served", %{key: key, public: public} do
+      :ok = Keys.put(%{seed(public) | targets: [target(), "exos-vz-2"]})
+      baseline()
+      other = %{"target" => "exos-vz-2"}
+      refused(read(key, "owner", @owner, other), 422, "policy_wrong_target")
+      refused(put_grants(key, grants(2), "owner", @owner, other), 422, "policy_wrong_target")
+      assert %{owner_grants_revision: 1} = active()
+    end
+
+    test "without a mode the routes do not exist and use up nothing", %{key: key} do
+      unknown = json_response(get(build_conn(), "/policy/nothing"), 404)
+
+      for {method, path, bytes} <- [{"GET", "/policy", ""}, {"PUT", @path, grants(1)}] do
+        conn = admitted(key, "owner", @owner, method, path, bytes, %{})
+        call = if method == "PUT", do: &put(&1, path, bytes), else: &get(&1, path)
+        assert json_response(call.(conn), 404) == unknown
+        assert json_response(call.(conn), 404) == unknown
+      end
+
+      assert entries("refusal") == []
+    end
+  end
+
+  defp changes do
+    import Ecto.Query
+
+    from e in Entry,
+      where: e.kind == "policy" and e.gateway == "macus",
+      order_by: e.sequence
+  end
+
+  defp owner_changes, do: changes() |> Repo.all() |> Enum.map(&Journal.metadata/1)
+end

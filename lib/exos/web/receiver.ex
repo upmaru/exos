@@ -16,7 +16,7 @@ defmodule ExOS.Web.Receiver do
   def init(opts), do: opts
 
   @impl true
-  def call(%{method: "POST"} = conn, _opts) do
+  def call(%{method: method} = conn, _opts) when method in ["POST", "PUT"] do
     with {:ok, admitted} <- delivery(conn),
          {:ok, verified, bytes} <- inline(conn, admitted) do
       assign(verified, :admitted, %{admitted | body: bytes})
