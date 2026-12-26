@@ -95,14 +95,25 @@ Activation is one database insert. Every later reading of the policy sees it, in
 
 Baseline and standalone hosts resume with their stored policy. An enrolled host does not know whether its disk was restored from an old snapshot, so it holds its policy as `policy_unconfirmed` until one of these proves it is current.
 
-- **Continuity evidence.** A deployment can provide a record outside the restorable disk by implementing [`ExOS.Policy.Continuity`](../lib/exos/policy/continuity.ex). If the record names the stored installation, generation, revision and digest, the host resumes offline. ExOS moves the record forward before it activates a newer policy, so a snapshot from before a revocation never matches. If the record cannot be updated, the host stops using the policy until an online refresh. **No implementation ships with ExOS yet.**
-- **An online refresh.** `challenge()` returns the issuer, target, generation, installation and a single-use nonce. The authority adds its current `revision` and `digest` and an `issued_at` time in Unix milliseconds, and signs `"exos-policy-confirmation/1" <> <<0>> <> canonical_json`. Pass the exact payload and signature to `confirm/2` within five minutes. Delivering a policy again is not a refresh, because a stored copy could be delivered too. If the answer names another revision, the host stops with `policy_superseded`, also across restarts, until it has the named revision and refreshes again.
+- **Continuity evidence.** A deployment can provide a record outside the restorable disk by implementing [`ExOS.Policy.Continuity`](../lib/exos/policy/continuity.ex). If the record names the stored installation, generation, revision and digest, the host resumes offline. ExOS moves the record forward before it activates a newer policy, so a snapshot from before a revocation never matches. If the record cannot be updated, during an activation or a refresh, the host stops using the policy until an online refresh succeeds. **No implementation ships with ExOS yet.**
+- **An online refresh.** `challenge()` returns the issuer, target, generation, installation and a single-use nonce. The authority adds its current `revision` and `digest` and an `issued_at` time in Unix milliseconds, and signs `"exos-policy-confirmation/1" <> <<0>> <> canonical_json`. Pass the exact payload and signature to `confirm/2` within five minutes. Delivering a policy again is not a refresh, because a stored copy could be delivered too. If the answer names another revision, the host stops with `policy_superseded`, also across restarts, until it has the named revision and refreshes again. An answer that the host cannot save stops the policy too.
 
 The installation ID changes when a host loses its policy storage. An authority must confirm a generation only for the installation it enrolled, and require a new generation otherwise. With continuity evidence the host detects the loss itself and reports `enrollment_lost`.
 
 ## Expiry and the clock
 
-A policy with a validity window is checked on every use. ExOS also stores the highest time it has seen, at activation and every 30 seconds. If the clock falls behind that mark, the policy stops with `clock_unreliable`, and stays stopped when the clock recovers or the host restarts. An enrolled host clears this with an online refresh, which requires its clock to be within five minutes of the authority's. Other modes clear it when the provisioner activates the baseline or standalone document again. A step back smaller than the time since the last mark goes unnoticed, so it can extend a policy by at most 30 seconds.
+A policy with a validity window is checked on every use. ExOS also stores the highest time it has seen, at start, at activation and every 30 seconds. The policy stops with `clock_unreliable` if:
+
+- the clock falls behind that mark;
+- the mark cannot be saved, for example on a full disk;
+- the authority's answer to a refresh differs from the host's clock by more than five minutes.
+
+It stays stopped when the clock recovers, when the mark can be saved again and when the host restarts. An enrolled host clears this with an online refresh, which requires its clock to be within five minutes of the authority's. Other modes clear it when the provisioner activates the baseline or standalone document again. A policy without a validity window does not stop.
+
+Two gaps remain:
+
+- A step back smaller than the time since the last mark goes unnoticed, so it can extend a policy by at most 30 seconds.
+- While the database refuses writes, the stop itself cannot be saved. ExOS keeps it in memory, tries to save it every 30 seconds, and stops the policy again if it restarts and still cannot write. If ExOS restarts before the stop was saved and the database accepts writes again, the policy resumes when it otherwise could, with the last saved mark. A clock moved back in that time goes unnoticed if it is still at or after that mark.
 
 ## Examples
 
