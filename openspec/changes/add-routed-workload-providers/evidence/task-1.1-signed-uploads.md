@@ -9,7 +9,7 @@ Tracks [upmaru/exos#71](https://github.com/upmaru/exos/issues/71). Task 1.1 stay
 - **Sender.** The bytes are those Macus's exOS client wrote, [captured](../../../../nix/tests/uploads/capture.exs) at Macus commit `fad4f2c` with a throwaway key. Running Macus itself would need its whole server build in this repository. The capture keeps heads, trailers and the SHA-256 of each complete request. The replay rebuilds the bodies and stops if a digest differs.
 - **Receiver.** It verifies the assertion and body signatures with OpenSSL, stages each body and commits only on a match. A commit is a file, so effects are counted.
 - **Control.** Every case first runs without a proxy, where Macus's trailers must commit. A failure behind Caddy is then Caddy's, not the harness's.
-- **Cases.** Empty, exactly 4 MiB, 4 MiB + 1 byte and unknown length (300,000 bytes and empty). Missing, changed, short and foreign signatures. A wrong length, a changed body byte, a connection lost halfway and a reply lost after the commit. Each invalid upload must have no effect and leave nothing staged. Each request must arrive at most once.
+- **Cases.** Empty, exactly 4 MiB, 4 MiB + 1 byte and unknown length (300,000 bytes and empty). Missing, changed, short and foreign signatures. A wrong length, a changed body byte, a connection lost halfway, one lost after a complete record but before the last chunk, and a reply lost after the commit. Each invalid upload must have no effect and leave nothing staged. Each request must arrive exactly once, with the expected refusal and status.
 - **Candidate.** The same uploads with a fixed end record in the body instead of trailers. Macus does not send it: the replay builds it from the values Macus signed.
 
 ## Results

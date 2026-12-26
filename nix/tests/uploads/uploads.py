@@ -31,11 +31,14 @@ import threading
 INLINE_LIMIT = 4 * 1024 * 1024
 MAGIC = b"exos-body-end/1\x00"
 SIGNATURE_BYTES = 3309
-RECORD_BYTES = len(MAGIC) + 8 + 32 + SIGNATURE_BYTES
+# The size the contract states, checked against the fields below.
+RECORD_BYTES = 3365
 NAMES = ("exos-body-length", "exos-body-sha256", "exos-body-signature")
 # SubjectPublicKeyInfo header of a raw ML-DSA-65 public key.
 SPKI = bytes.fromhex("308207b2300b0609608648016503040312038207a100")
 TIMEOUT = 20
+COMMITTED = "committed"
+INCOMPLETE = "incomplete"
 
 
 def decode(text):
@@ -113,18 +116,18 @@ class Receiver:
         try:
             self.receive(method, path, headers, stream, staged, seen)
             staged.rename(self.committed / staged.name)
-            seen["result"] = "committed"
+            seen["result"] = COMMITTED
         except Refused as reason:
             seen["result"] = f"refused: {reason}"
         except (Incomplete, OSError):
-            seen["result"] = "incomplete"
+            seen["result"] = INCOMPLETE
         finally:
             staged.unlink(missing_ok=True)
         lost = self.lose_reply
         self.deliveries.put(seen)
-        if lost or seen["result"] == "incomplete":
+        if lost or seen["result"] == INCOMPLETE:
             return False
-        status = "200 OK" if seen["result"] == "committed" else "403 Forbidden"
+        status = "200 OK" if seen["result"] == COMMITTED else "403 Forbidden"
         connection.sendall(f"HTTP/1.1 {status}\r\ncontent-length: 0\r\n\r\n".encode())
         return True
 
@@ -266,7 +269,10 @@ class Upload:
         length = int(self.trailers[NAMES[0]]) if length is None else length
         digest = bytes.fromhex(self.trailers[NAMES[1]])
         signature = signature or self.trailers[NAMES[2]]
-        return MAGIC + length.to_bytes(8, "big") + digest + decode(signature)
+        record = MAGIC + length.to_bytes(8, "big") + digest + decode(signature)
+        if len(record) != RECORD_BYTES:
+            raise SystemExit(f"the end record has {len(record)} bytes")
+        return record
 
     def with_record(self, data=None, record=None):
         """The same body with the end record instead of trailers."""
@@ -277,7 +283,10 @@ class Upload:
 
 
 def cases(uploads):
-    """Yields (carrier, name, wire, where to stop, reply lost, valid)."""
+    """Yields (carrier, name, wire, where to stop, reply lost, result).
+
+    The result is the receiver's when the request arrives as it was sent.
+    """
     empty, limit = uploads["empty"], uploads["inline-limit"]
     over, again = uploads["over-limit"], uploads["over-limit-again"]
     streams = [
@@ -291,49 +300,60 @@ def cases(uploads):
     foreign = again.trailers[NAMES[2]]
     half = len(limit.head) + INLINE_LIMIT // 2
 
-    yield "inline", "empty", empty.head, None, False, True
-    yield "inline", "4 MiB", limit.head + limit.body, None, False, True
-    yield "inline", "changed byte", limit.head + b"\x00" + limit.body[1:], None, False, False
-    yield "inline", "interrupted", limit.head + limit.body, half, False, False
-    yield "inline", "lost reply", limit.head + limit.body, None, True, True
+    yield "inline", "empty", empty.head, None, False, COMMITTED
+    yield "inline", "4 MiB", limit.head + limit.body, None, False, COMMITTED
+    yield "inline", "changed byte", (
+        limit.head + b"\x00" + limit.body[1:]
+    ), None, False, "refused: inline body"
+    yield "inline", "interrupted", limit.head + limit.body, half, False, INCOMPLETE
+    yield "inline", "lost reply", limit.head + limit.body, None, True, COMMITTED
 
     for name, upload in streams:
-        yield "trailers", name, upload.with_trailers(), None, False, True
+        yield "trailers", name, upload.with_trailers(), None, False, COMMITTED
     wrong = str(len(over.body) - 1)
     yield "trailers", "none", over.with_trailers(
         exos_body_length=None, exos_body_sha256=None, exos_body_signature=None
-    ), None, False, False
+    ), None, False, "refused: missing trailers"
     yield "trailers", "no signature", over.with_trailers(
         exos_body_signature=None
-    ), None, False, False
-    yield "trailers", "changed byte", over.with_trailers(changed), None, False, False
+    ), None, False, "refused: missing trailers"
+    yield "trailers", "changed byte", over.with_trailers(
+        changed
+    ), None, False, "refused: length or digest"
     yield "trailers", "wrong length", over.with_trailers(
         exos_body_length=wrong
-    ), None, False, False
+    ), None, False, "refused: length or digest"
     yield "trailers", "another assertion's", over.with_trailers(
         exos_body_signature=foreign
-    ), None, False, False
-    yield "trailers", "interrupted", over.with_trailers(), half, False, False
-    yield "trailers", "lost reply", over.with_trailers(), None, True, True
+    ), None, False, "refused: body signature"
+    yield "trailers", "interrupted", over.with_trailers(), half, False, INCOMPLETE
+    yield "trailers", "lost reply", over.with_trailers(), None, True, COMMITTED
 
     for name, upload in streams:
-        yield "record", name, upload.with_record(), None, False, True
-    yield "record", "none", over.with_record(record=b""), None, False, False
+        yield "record", name, upload.with_record(), None, False, COMMITTED
+    yield "record", "none", over.with_record(
+        record=b""
+    ), None, False, "refused: no end record"
     yield "record", "cut short", over.with_record(
         record=over.record()[:-1]
-    ), None, False, False
-    yield "record", "changed byte", over.with_record(changed), None, False, False
+    ), None, False, "refused: no end record"
+    yield "record", "changed byte", over.with_record(
+        changed
+    ), None, False, "refused: length or digest"
     yield "record", "wrong length", over.with_record(
         record=over.record(length=len(over.body) - 1)
-    ), None, False, False
+    ), None, False, "refused: length or digest"
     yield "record", "another assertion's", over.with_record(
         record=over.record(signature=foreign)
-    ), None, False, False
+    ), None, False, "refused: body signature"
     yield "record", "bytes after it", over.with_record(
         record=over.record() + b"\x00"
-    ), None, False, False
-    yield "record", "interrupted", over.with_record(), half, False, False
-    yield "record", "lost reply", over.with_record(), None, True, True
+    ), None, False, "refused: no end record"
+    yield "record", "interrupted", over.with_record(), half, False, INCOMPLETE
+    # The whole record arrived, but not the end of the request.
+    unended = len(over.with_record()) - len(b"0\r\n\r\n")
+    yield "record", "no last chunk", over.with_record(), unended, False, INCOMPLETE
+    yield "record", "lost reply", over.with_record(), None, True, COMMITTED
 
 
 def send(path, wire, stop, receiver):
@@ -344,10 +364,10 @@ def send(path, wire, stop, receiver):
         try:
             connection.sendall(wire[:stop])
             if stop is not None:
-                # Half the body is staged before the rest is known to be lost,
+                # The body is being staged before the rest is known to be lost,
                 # so the bytes were neither held back nor committed early.
                 if not receiver.staged.wait(TIMEOUT):
-                    raise SystemExit("the first half never reached the receiver")
+                    raise SystemExit("the first part never reached the receiver")
                 return None
         except (BrokenPipeError, ConnectionResetError):
             pass  # Refused early. The answer may still be there.
@@ -358,8 +378,27 @@ def send(path, wire, stop, receiver):
         return int(answer.split(b" ", 2)[1]) if answer else None
 
 
+def expect(routed, case):
+    """The receiver's result, the sender's status and the trailers that arrive."""
+    carrier, name, _, stop, lose_reply, result = case
+    if routed and carrier == "trailers":
+        # The finding this test pins: a Caddy in between delivers no trailer
+        # value. With the signature it also gives up on the whole request.
+        if name not in ("none", "no signature"):
+            return INCOMPLETE, None if stop else 502, set()
+        return "refused: missing trailers", 403, set()
+    arrive = set(NAMES) if carrier == "trailers" and not stop and name != "none" else set()
+    if name == "no signature":
+        arrive.discard(NAMES[2])
+    if stop:
+        return result, None, arrive
+    if lose_reply:
+        return result, 502 if routed else None, arrive
+    return result, 200 if result == COMMITTED else 403, arrive
+
+
 def run(receiver, path, routed, case):
-    carrier, name, wire, stop, lose_reply, valid = case
+    carrier, name, wire, stop, lose_reply, _ = case
     receiver.carrier = carrier
     receiver.lose_reply = lose_reply
     receiver.staged.clear()
@@ -376,21 +415,22 @@ def run(receiver, path, routed, case):
     effects = len(list(receiver.committed.iterdir())) - before
     leftovers = len(list(receiver.staging.iterdir()))
 
-    # The finding this test pins: a Caddy in between delivers no trailer values.
-    delivered = valid and not (routed and carrier == "trailers")
-    problems = []
-    if effects != delivered:
-        problems.append(f"expected {int(delivered)} effects")
-    if len(deliveries) > 1:
-        problems.append("delivered more than once")
-    if delivered and not deliveries:
-        problems.append("never delivered")
-    if leftovers:
-        problems.append("staged bytes were kept")
-    if (status == 200) != (delivered and not lose_reply):
-        problems.append("the status does not match the effect")
+    result, answer, arrive = expect(routed, case)
     seen = deliveries[0] if deliveries else {"result": "not delivered"}
     arrived = {name: len(value) for name, value in seen.get("trailers", {}).items()}
+    problems = []
+    if len(deliveries) != 1:
+        problems.append(f"delivered {len(deliveries)} times")
+    if seen["result"] != result:
+        problems.append(f"expected the receiver to say {result!r}")
+    if status != answer:
+        problems.append(f"expected status {answer}")
+    if effects != (result == COMMITTED):
+        problems.append(f"expected {int(result == COMMITTED)} effects")
+    if set(arrived) != arrive:
+        problems.append(f"expected trailers {sorted(arrive)}")
+    if leftovers:
+        problems.append("staged bytes were kept")
     trailers = f" announced={seen.get('announced')} arrived={arrived}"
     print(
         f"{carrier:8} {name:22} status={status} deliveries={len(deliveries)} "
