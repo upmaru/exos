@@ -14,7 +14,7 @@ Tracks [upmaru/exos#71](https://github.com/upmaru/exos/issues/71). Task 1.1 stay
 
 ## Results
 
-[CI ran the check](https://github.com/upmaru/exos/actions/runs/52018032666/job/160835584706) on x86_64 at commit `0c31941`: **Caddy 2.11.7** from nixpkgs `9aa1957a97793db1ac0df0b9f6a9d1da286a24f9`. All 26 cases gave the expected result, both directly and through Caddy.
+[CI ran the check](https://github.com/upmaru/exos/actions/runs/52020810863/job/160844491685) on x86_64 at commit `8029678`: **Caddy 2.11.7** from nixpkgs `9aa1957a97793db1ac0df0b9f6a9d1da286a24f9`. All 27 cases gave the expected result, both directly and through Caddy.
 
 | Through Caddy | Status | Deliveries | Committed |
 | --- | --- | --- | --- |
@@ -29,7 +29,7 @@ Tracks [upmaru/exos#71](https://github.com/upmaru/exos/issues/71). Task 1.1 stay
 | Trailers: reply to be lost | 502 | 1 | 0, so there was no reply to lose |
 | **End record: 4 MiB + 1, unknown length, unknown length and empty** | **200** | 1 | **1** |
 | End record: none, cut short, changed byte, wrong length, another assertion's signature, bytes after it | 403 | 1 | 0 |
-| End record: interrupted | none | 1 | 0 |
+| End record: interrupted halfway, or before the last chunk | none | 1 | 0 |
 | End record: reply lost after the commit | 502 | 1 | 1 |
 
 - **No trailer value reached the receiver** in any case through Caddy, only the announced names. That includes the upload without a signature, whose two short trailers are far below any size limit.
