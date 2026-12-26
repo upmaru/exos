@@ -17,6 +17,7 @@ defmodule ExOS.Policy do
   core capabilities. Nothing consults it for admission yet.
   """
 
+  alias ExOS.CanonicalJSON
   alias ExOS.Policy.{Approval, Document, Grant, Request}
 
   @kinds %{
@@ -81,6 +82,25 @@ defmodule ExOS.Policy do
       _ -> {:error, :policy_incomplete}
     end
   end
+
+  @doc """
+  Names the policy that governs a decision. In baseline mode the digest covers both
+  documents, so it changes when either does.
+  """
+  @spec identity(t()) :: map()
+  def identity(%__MODULE__{mode: :baseline, layers: [baseline, owner_grants]}) do
+    content = CanonicalJSON.encode!([baseline.digest, owner_grants.digest])
+    digest = :crypto.hash(:sha256, ["exos-effective-policy/1", 0, content])
+
+    %{
+      baseline_revision: baseline.revision,
+      owner_grants_revision: owner_grants.revision,
+      digest: "sha256:" <> Base.encode16(digest, case: :lower)
+    }
+  end
+
+  def identity(%__MODULE__{layers: [document]}),
+    do: Map.take(document, [:issuer, :revision, :digest])
 
   @doc """
   Decides one request at `now` (Unix ms). `approval` is a verified, unspent approval
