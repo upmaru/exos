@@ -6,7 +6,7 @@ defmodule ExOS.Catalog do
   use GenServer
 
   alias ExOS.Capability
-  alias ExOS.Capability.{Budget, Policy, Registry}
+  alias ExOS.Capability.{Budget, Governance, Policy, Registry}
   alias ExOS.Catalog.Document
   alias ExOS.Dispatcher
 
@@ -80,7 +80,10 @@ defmodule ExOS.Catalog do
 
   defp discover(index, descriptors, caller, action) do
     visible =
-      for d <- descriptors, Policy.bindings(caller, d) != [], into: %{}, do: {d.operation_id, d}
+      descriptors
+      |> Enum.filter(&(Policy.bindings(caller, &1) != []))
+      |> Governance.discoverable(caller)
+      |> Map.new(&{&1.operation_id, &1})
 
     case Budget.limits() do
       {:ok, limits} ->

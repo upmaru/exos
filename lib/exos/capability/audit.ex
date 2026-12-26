@@ -10,7 +10,7 @@ defmodule ExOS.Capability.Audit do
   import Ecto.Query
 
   alias ExOS.{CanonicalJSON, Capability}
-  alias ExOS.Capability.Policy
+  alias ExOS.Capability.{Governance, Policy}
   alias ExOS.Executions.Execution
   alias ExOS.Journal
   alias ExOS.Journal.{Content, Entry, Projection}
@@ -19,7 +19,7 @@ defmodule ExOS.Capability.Audit do
   @kinds ~w(capability_denied capability_intent capability_outcome approval_requested approval_decided approval_expired)
 
   @doc false
-  def reject(caller, operation_id, id, code, execution_id \\ nil, request \\ nil)
+  def reject(caller, operation_id, id, code, execution_id \\ nil, request \\ nil, evidence \\ %{})
       when code in [
              :unavailable,
              :invalid_input,
@@ -33,11 +33,12 @@ defmodule ExOS.Capability.Audit do
         :error -> %{}
       end
 
-    metadata = %{
-      "operation_id" => if(Capability.operation_id?(operation_id), do: operation_id),
-      "correlation_id" => id,
-      "code" => Atom.to_string(code)
-    }
+    metadata =
+      Map.merge(evidence, %{
+        "operation_id" => if(Capability.operation_id?(operation_id), do: operation_id),
+        "correlation_id" => id,
+        "code" => Atom.to_string(code)
+      })
 
     attrs = attrs(identity, "capability_denied", link(metadata, execution_id))
 
@@ -51,11 +52,23 @@ defmodule ExOS.Capability.Audit do
   end
 
   @doc false
-  def intent(context, %{effects: :read_only} = descriptor, content) do
-    context
-    |> attrs("capability_intent", intent_metadata(context, descriptor))
-    |> Map.put(:content, content)
-    |> commit()
+  def intent(context, %{effects: :read_only} = descriptor, content, request \\ nil) do
+    attrs =
+      context
+      |> attrs("capability_intent", intent_metadata(context, descriptor))
+      |> Map.put(:content, content)
+
+    if Governance.governed?(descriptor),
+      do: Journal.Writer.run(fn -> admit(attrs, descriptor, request) end),
+      else: commit(attrs)
+  end
+
+  # The policy check and the intent share one transaction.
+  defp admit(attrs, descriptor, request) do
+    now = System.os_time(:millisecond)
+
+    with {:ok, evidence} <- Governance.admit(descriptor, request, nil, now),
+         do: append_and_project(update_in(attrs.metadata, &Map.merge(&1, evidence)), now)
   end
 
   defp link(metadata, nil), do: metadata
@@ -110,7 +123,8 @@ defmodule ExOS.Capability.Audit do
         "contract_version",
         "correlation_id",
         "approval_id",
-        "execution_id"
+        "execution_id",
+        "policy"
       ])
       |> Map.put("intent_sequence", intent.sequence)
       |> Map.put("code", code(outcome))
@@ -267,7 +281,7 @@ defmodule ExOS.Capability.Audit do
       entry
       |> Journal.metadata()
       |> Map.take(
-        ~w(correlation_id operation_id contract_version decision intent_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery withheld execution_id)
+        ~w(correlation_id operation_id contract_version decision intent_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery withheld execution_id policy policy_reason policy_layer)
       )
 
     entry

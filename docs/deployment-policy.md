@@ -2,7 +2,7 @@
 
 Deployment policy says which governed operations a caller may run on a host, and on what. It is an allowlist: ExOS refuses anything a policy does not list.
 
-**Status.** The [document format](../lib/exos/policy/document.ex), its [evaluation](../lib/exos/policy.ex) and [verified activation](../lib/exos/policy/store.ex) exist as library code. No governed provider is registered and no request is decided by this policy yet. Core capabilities keep using their [host grants](capability-dispatch.md).
+**Status.** The [document format](../lib/exos/policy/document.ex), its [evaluation](../lib/exos/policy.ex) and [verified activation](../lib/exos/policy/store.ex) exist as library code, and the [dispatcher](#at-admission) enforces the active policy for [governed capabilities](capability-dispatch.md#governed-operations). ExOS ships no governed provider yet, so only test fixtures use it. Core capabilities keep using their [host grants](capability-dispatch.md) and never read this policy.
 
 ## Modes
 
@@ -61,6 +61,23 @@ If several grants cover the request and one of them has `approval: "always"`, an
 An approval counts only for the same caller, target, enrollment generation, operation, plan digest and policy installation, and only until it expires. Its approver must be named for the operation and project in every document of the mode, and cannot be the requester.
 
 A refusal names the document and what was missing, for example the config key `security.nesting`.
+
+## At admission
+
+ExOS checks the policy when a caller proposes a plan for approval, when an approver decides, and once more at admission. That final check runs in the journal transaction that records the intent, so it sees every activation that committed before it. A policy that activates later applies to the next call. The admitted call completes under the policy it was admitted under.
+
+While no policy can be used, governed operations disappear from discovery, and governed reads and writes are refused before the provider is contacted. With a policy, a caller finds only the operations that every document of the mode lists for them on that target.
+
+Each decision puts the policy's identity in the metadata of its [journal entry](capability-dispatch.md#durable-audit), under `policy`.
+
+| Mode | Identity |
+| --- | --- |
+| `baseline` | `baseline_revision`, `owner_grants_revision` and `digest`, which covers both documents |
+| `enrolled`, `standalone` | `issuer`, `revision` and `digest` |
+
+The entries are `approval_requested`, `approval_decided`, `capability_intent`, `capability_outcome` and a `capability_denied` that the policy caused. The outcome repeats the identity of its intent. The two approval entries also name the policy installation, because a mode change ends them. A denial adds `policy_reason` and, if one document was at fault, `policy_layer`. Without a usable policy it has only the reason, such as `clock_unreliable`. The caller gets `unavailable`, or `approval_required` if an approval is missing or no longer counts.
+
+Core capabilities and entries from before this feature have no `policy` field. Readers must accept that.
 
 ## Select a mode
 

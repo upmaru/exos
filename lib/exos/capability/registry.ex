@@ -7,7 +7,7 @@ defmodule ExOS.Capability.Registry do
   use GenServer
 
   alias ExOS.Capability
-  alias ExOS.Capability.Policy
+  alias ExOS.Capability.{Governance, Policy}
   alias ExOS.Package.Adapter
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -61,7 +61,8 @@ defmodule ExOS.Capability.Registry do
     with true <- is_atom(module) and Code.ensure_loaded?(module),
          true <- function_exported?(module, :execute, 2),
          descriptor <- module.descriptor(),
-         true <- Capability.valid?(descriptor) and Adapter.valid?(descriptor) do
+         true <- Capability.valid?(descriptor) and Adapter.valid?(descriptor),
+         true <- Governance.governed?(descriptor) == function_exported?(module, :plan, 2) do
       {:ok, descriptor}
     else
       _ -> {:error, :invalid_capability}

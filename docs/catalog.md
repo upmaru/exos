@@ -15,7 +15,7 @@ Send `GET /catalog` on the apex host with an empty signed body. Omit `api_versio
 }
 ```
 
-The release starts with an empty registry. Discovery requires all of the descriptor's permissions in the signed scopes and a current [host grant](capability-dispatch.md#scope-a-read-to-resources) covering those permissions and one complete resource binding for the exact gateway, principal, target, operation and version. The response reveals no granted resource values. A caller without matching grants sees an empty list.
+The release starts with an empty registry. Discovery requires all of the descriptor's permissions in the signed scopes and a current [host grant](capability-dispatch.md#scope-a-read-to-resources) covering those permissions and one complete resource binding for the exact gateway, principal, target, operation and version. A [governed operation](capability-dispatch.md#governed-operations) also has to be listed for the caller by the active [deployment policy](deployment-policy.md#at-admission). The response reveals no granted resource values. A caller without matching grants sees an empty list.
 
 ## Search for a contract
 

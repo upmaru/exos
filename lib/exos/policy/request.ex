@@ -17,12 +17,8 @@ defmodule ExOS.Policy.Request do
       no grant covers.
   """
 
-  @fields [
-    :principal,
-    :scopes,
-    :required_scopes,
-    :target,
-    :operation,
+  @caller_fields [:principal, :scopes, :required_scopes, :target, :operation]
+  @plan_fields [
     :plan_digest,
     :project,
     :image,
@@ -33,6 +29,7 @@ defmodule ExOS.Policy.Request do
     :devices,
     :limits
   ]
+  @fields @caller_fields ++ @plan_fields
   @enforce_keys @fields
   defstruct @fields
 
@@ -52,6 +49,48 @@ defmodule ExOS.Policy.Request do
           devices: [%{type: String.t(), host_path: String.t() | nil, restricted: boolean()}],
           limits: %{String.t() => pos_integer() | nil}
         }
+
+  @doc "The fields that come from the provider's plan. The others describe the caller."
+  @spec plan_fields() :: [atom()]
+  def plan_fields, do: @plan_fields
+
+  @doc "Whether `plan` has exactly the plan fields, each in the shape evaluation reads."
+  @spec plan?(term()) :: boolean()
+  def plan?(%{} = plan) when not is_struct(plan) do
+    Enum.sort(Map.keys(plan)) == Enum.sort(@plan_fields) and
+      Enum.all?(plan, fn {field, value} -> shape?(field, value) end)
+  end
+
+  def plan?(_), do: false
+
+  defp shape?(:plan_digest, value),
+    do: is_binary(value) and Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, value)
+
+  defp shape?(field, value) when field in [:project, :instance_type], do: text_or_nil?(value)
+  defp shape?(field, names) when field in [:profiles, :networks], do: all?(names, &is_binary/1)
+
+  defp shape?(:config, items),
+    do: all?(items, &match?(%{key: key, restricted: _} when is_binary(key), &1))
+
+  defp shape?(:devices, items), do: all?(items, &device?/1)
+  defp shape?(:image, nil), do: true
+
+  defp shape?(:image, %{remote: remote, fingerprint: id}),
+    do: is_binary(remote) and is_binary(id)
+
+  defp shape?(:limits, %{} = limits) when not is_struct(limits),
+    do: Enum.all?(limits, &limit?/1)
+
+  defp shape?(_, _), do: false
+
+  defp device?(%{type: type, host_path: path, restricted: _}),
+    do: is_binary(type) and text_or_nil?(path)
+
+  defp device?(_), do: false
+
+  defp limit?({name, amount}), do: is_binary(name) and (is_nil(amount) or is_integer(amount))
+  defp all?(values, check), do: is_list(values) and Enum.all?(values, check)
+  defp text_or_nil?(value), do: is_nil(value) or is_binary(value)
 
   @doc "The settings that need an approval on top of a grant."
   @spec restricted(t()) :: [{:config_key | :device_type, String.t()}]

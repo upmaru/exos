@@ -1,7 +1,7 @@
 defmodule ExOS.Web.ExecutionControllerTest do
   use ExOS.ConnCase
 
-  import Ecto.Query, only: [where: 2]
+  import Ecto.Query, only: [from: 2, where: 2]
   import ExOS.JournalFixtures, only: [cut!: 4, drop_contents: 0, expire_claims: 0, unwritable: 1]
 
   alias ExOS.{Admission, Dispatcher, Executions, GatewayReadFixture, Journal, Repo, UUIDv7}
@@ -9,7 +9,9 @@ defmodule ExOS.Web.ExecutionControllerTest do
   alias ExOS.Capability.{Approval, Approvals, Audit, Registry, Runtime}
   alias ExOS.Executions.Execution
   alias ExOS.Gateway.Keys
+  alias ExOS.GovernedFixture
   alias ExOS.Journal.{Checkpoint, Entry, Replay, Retention, Signer, Storage}
+  alias ExOS.Policy.Store
   alias Teals.MLDSA65
 
   defmodule WaitingRead do
@@ -183,6 +185,90 @@ defmodule ExOS.Web.ExecutionControllerTest do
 
       assert %{"after" => 64, "entries" => [], "more" => true} =
                json_response(status(key, "/journal", %{"scopes" => ["journal.read"]}), 200)
+    end
+  end
+
+  describe "a governed read through the gateway" do
+    setup do
+      GatewayReadFixture.install()
+      start_supervised!({GovernedFixture, self()})
+      :ok = Registry.register(GovernedFixture.Read)
+      on_exit(fn -> Registry.withdraw("fixture.inspect") end)
+      input = %{"project" => "agents", "name" => "one"}
+      grants = Application.fetch_env!(:exos, Dispatcher)
+
+      Application.put_env(
+        :exos,
+        Dispatcher,
+        Map.put(grants, {"macus", "owner", host_id(), "fixture.inspect", "1"}, [
+          %{permissions: ["incus.read"], resources: %{"project" => "agents"}}
+        ])
+      )
+
+      GatewayReadFixture.grant([
+        {"fixture.inspect", "1", input},
+        {"fixture.read", "1", GatewayReadFixture.input()}
+      ])
+
+      start_supervised!({Store, mode: :standalone, issuer: "operator", target: host_id()})
+      governed = %{"operation_id" => "fixture.inspect", "input" => input}
+      scopes = %{"scopes" => Enum.sort(["incus.read" | GatewayReadFixture.scopes()])}
+      {:ok, governed: governed, scopes: scopes}
+    end
+
+    defp activate(revision, grants) do
+      overrides = %{"target" => host_id(), "revision" => revision, "grants" => grants}
+      {:ok, :activated} = Store.activate(GovernedFixture.document("standalone", overrides))
+    end
+
+    test "keeps its policy identity in the receipt's history until a cut removes it", %{
+      key: key,
+      governed: governed,
+      scopes: scopes
+    } do
+      # One receipt from before there was a policy.
+      assert json_response(read(key, %{}, scopes, "before"), 202)["stage"] == "succeeded"
+
+      grant =
+        GovernedFixture.grant(%{"principals" => ["owner"], "targets" => [host_id()]})
+
+      activate(1, [grant])
+
+      assert %{"stage" => "succeeded", "result" => %{"done" => true}} =
+               json_response(read(key, governed, scopes, "admitted"), 202)
+
+      activate(2, [])
+      refused = json_response(read(key, governed, scopes, "refused"), 404)
+      assert refused["error"]["code"] == "unavailable"
+      assert_received {:called, _, _}
+      refute_received {:called, _, _}
+
+      %{"entries" => entries} = json_response(status(key, "/journal"), 200)
+      decided = for %{"kind" => "capability_" <> kind} = e <- entries, do: {kind, e["metadata"]}
+
+      assert [
+               {"intent", old_intent},
+               {"outcome", old_outcome},
+               {"intent", %{"policy" => %{"issuer" => "operator", "revision" => 1} = first}},
+               {"outcome", %{"policy" => first, "code" => "ok"}},
+               {"denied",
+                %{
+                  "policy" => %{"revision" => 2},
+                  "policy_reason" => "operation_not_granted",
+                  "policy_layer" => "standalone"
+                }}
+             ] = decided
+
+      refute is_map_key(old_intent, "policy") or is_map_key(old_outcome, "policy")
+      assert {:ok, _} = Replay.rebuild()
+
+      # A gateway verifies the chain and the cut over both kinds of entry.
+      drop_contents()
+      expire_claims()
+      last = Repo.one!(from e in Execution, select: max(e.journal_sequence))
+      cut!(host_id(), keypair(), key, last)
+      assert Repo.aggregate(Execution, :count) == 0
+      assert {:ok, _} = Replay.verify()
     end
   end
 
