@@ -2,7 +2,7 @@
 
 Deployment policy says which governed operations a caller may run on a host, and on what. It is an allowlist: ExOS refuses anything a policy does not list.
 
-**Status.** The [document format](../lib/exos/policy/document.ex) and its [evaluation](../lib/exos/policy.ex) exist as library code. No governed provider is registered and no request is decided by this policy yet. Core capabilities keep using their [host grants](capability-dispatch.md).
+**Status.** The [document format](../lib/exos/policy/document.ex), its [evaluation](../lib/exos/policy.ex) and [verified activation](../lib/exos/policy/store.ex) exist as library code. No governed provider is registered and no request is decided by this policy yet. Core capabilities keep using their [host grants](capability-dispatch.md).
 
 ## Modes
 
@@ -61,6 +61,48 @@ If several grants cover the request and one of them has `approval: "always"`, an
 An approval counts only for the same caller, target, enrollment generation, operation, plan digest and policy installation, and only until it expires. Its approver must be named for the operation and project in every document of the mode, and cannot be the requester.
 
 A refusal names the document and what was missing, for example the config key `security.nesting`.
+
+## Select a mode
+
+Trusted deployment configuration names the mode, the authority and the host. Without it ExOS runs with no deployment policy.
+
+```elixir
+config :exos, ExOS.Policy.Store,
+  mode: :enrolled,
+  issuer: "opsmaru",
+  target: "tgt_7c1f9e",
+  generation: 3,
+  keys: %{"k1" => authority_public_key}
+```
+
+`generation` and `keys`, the authority's raw ML-DSA-65 public keys, belong only to `enrolled` mode. Changing the mode, issuer, target or generation starts a new installation. An enrollment generation that has ended cannot be used again, so return to `enrolled` mode with a higher one.
+
+## Activate a policy
+
+Only trusted host code activates policy, through `ExOS.Policy.Store`. No route does. A refused document leaves the active policy in place for as long as that is valid.
+
+| Function | Document | Trust comes from |
+| --- | --- | --- |
+| `activate(bytes)` | `baseline`, `standalone` | The protected path the document arrives on |
+| `activate(bytes, %{key_id: id, signature: raw})` | `central` | An ML-DSA-65 signature over `"exos-policy/1" <> <<0>> <> bytes` |
+| `activate_owner_grants(bytes, principal)` | `owner_grants` | The verified principal, which the active baseline must name as an owner |
+
+ExOS checks the issuer, target, generation, validity window and revision. A higher revision activates. The same revision with the same digest changes nothing and succeeds. The same revision with another digest, and any older revision, are refused. This memory of used revisions survives a mode change. Owner grants with an entry outside the baseline are refused whole, and the error names the entries.
+
+Activation is one database insert. Every later reading of the policy sees it, including one inside an open journal transaction.
+
+## After a restart
+
+Baseline and standalone hosts resume with their stored policy. An enrolled host does not know whether its disk was restored from an old snapshot, so it holds its policy as `policy_unconfirmed` until one of these proves it is current.
+
+- **Continuity evidence.** A deployment can provide a record outside the restorable disk by implementing [`ExOS.Policy.Continuity`](../lib/exos/policy/continuity.ex). If the record names the stored installation, generation, revision and digest, the host resumes offline. ExOS moves the record forward before it activates a newer policy, so a snapshot from before a revocation never matches. If the record cannot be updated, the host stops using the policy until an online refresh. **No implementation ships with ExOS yet.**
+- **An online refresh.** `challenge()` returns the issuer, target, generation, installation and a single-use nonce. The authority adds its current `revision` and `digest` and an `issued_at` time in Unix milliseconds, and signs `"exos-policy-confirmation/1" <> <<0>> <> canonical_json`. Pass the exact payload and signature to `confirm/2` within five minutes. Delivering a policy again is not a refresh, because a stored copy could be delivered too. If the answer names another revision, the host stops with `policy_superseded`, also across restarts, until it has the named revision and refreshes again.
+
+The installation ID changes when a host loses its policy storage. An authority must confirm a generation only for the installation it enrolled, and require a new generation otherwise. With continuity evidence the host detects the loss itself and reports `enrollment_lost`.
+
+## Expiry and the clock
+
+A policy with a validity window is checked on every use. ExOS also stores the highest time it has seen, at activation and every 30 seconds. If the clock falls behind that mark, the policy stops with `clock_unreliable`, and stays stopped when the clock recovers or the host restarts. An enrolled host clears this with an online refresh, which requires its clock to be within five minutes of the authority's. Other modes clear it when the provisioner activates the baseline or standalone document again. A step back smaller than the time since the last mark goes unnoticed, so it can extend a policy by at most 30 seconds.
 
 ## Examples
 
