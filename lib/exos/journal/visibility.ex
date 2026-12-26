@@ -8,6 +8,9 @@ defmodule ExOS.Journal.Visibility do
   | Assigned approver | An approval request they can decide now | With `journal.content.read` |
   | Operator | Every entry on the target | With `journal.content.read` |
 
+  Host configuration or the active deployment policy names an operator. One that only
+  the policy names reads the target, not the entries of the host itself.
+
   `journal.content.read` never widens the first column. Like `journal.read`, it needs
   both the signed scope and a permission in the host's `ExOS.Capability.Audit`
   configuration, which no route can change, so an agent cannot grant it.
@@ -27,13 +30,15 @@ defmodule ExOS.Journal.Visibility do
   @doc "What an admitted assertion may read at this moment."
   @spec new(ExOS.Assertion.t()) :: {:ok, t()} | {:error, :forbidden}
   def new(a) do
+    configured = Policy.audit_reader?(a)
+
     access = %__MODULE__{
       caller: a,
-      operator: Policy.audit_reader?(a),
+      operator: configured or Governance.operator_reader?(a),
       own: Executions.readable?(a),
       approver: approver?(a),
       content: content_granted?(a),
-      host: match?({:ok, %{host_id: host}} when host == a.target, Keys.current())
+      host: configured and match?({:ok, %{host_id: host}} when host == a.target, Keys.current())
     }
 
     if access.operator or access.own or access.approver,

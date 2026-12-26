@@ -72,7 +72,7 @@ What a caller sees depends on current host grants as well as the signed scopes.
 | --- | --- | --- | --- |
 | Submitter | `executions.read` and `read_own` | Their own executions. Entries that name an approval are left out | Their own requests, output and results, including those of approved operations |
 | Approver | `approvals.decide` and an approval grant for the same resources | A request by someone else, while they could still decide it | With the content grant |
-| Operator | `journal.read` and the [audit grant](capability-dispatch.md#operator-lookup) | Every entry on the target | With the content grant |
+| Operator | `journal.read`, and the [audit grant](capability-dispatch.md#operator-lookup) or a [policy that names them](deployment-policy.md#who-the-owner-can-name) | Every entry on the target | With the content grant |
 
 The content grant is `journal.content.read`, both as a signed scope and in the caller's `ExOS.Capability.Audit` entry. It makes no further entries visible. Only host configuration can give it, so an agent cannot. For an operator:
 

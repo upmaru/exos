@@ -55,6 +55,22 @@ defmodule ExOS.Capability.Governance do
   end
 
   @doc """
+  Whether the active policy lets this caller read all activity on the target, under
+  the signed `journal.read` scope. Host configuration can grant the same without it.
+  """
+  @spec operator_reader?(map()) :: boolean()
+  def operator_reader?(%{principal: principal, target: target, scopes: scopes}) do
+    with true <- "journal.read" in scopes,
+         {:ok, policy} <- Store.current() do
+      Policy.operator_reader?(policy, principal, target)
+    else
+      _ -> false
+    end
+  end
+
+  def operator_reader?(_), do: false
+
+  @doc """
   Resolves the plan of a governed call, outside the writer because the provider may be
   slow. `lease` is the caller's dispatch reservation. A core capability has no plan.
   """
@@ -86,7 +102,7 @@ defmodule ExOS.Capability.Governance do
     governing(descriptor, request, fn policy ->
       case Policy.evaluate(policy, request, nil, now) do
         {:deny, denial} -> deny(policy, denial)
-        _ -> {:ok, Map.merge(identity(policy), installation(policy))}
+        _ -> {:ok, Map.merge(Policy.evidence(policy), installation(policy))}
       end
     end)
   end
@@ -124,7 +140,7 @@ defmodule ExOS.Capability.Governance do
           propose(descriptor, request, now)
 
         true ->
-          {:ok, Map.merge(identity(policy), installation(policy))}
+          {:ok, Map.merge(Policy.evidence(policy), installation(policy))}
       end
     end)
   end
@@ -146,7 +162,7 @@ defmodule ExOS.Capability.Governance do
         {:deny, denial} -> deny(policy, denial)
         _ when stale? -> refuse(:approval_required, policy, "approval_not_valid")
         {:approval_required, _} -> refuse(:approval_required, policy, "approval_required")
-        {:allow, _} -> {:ok, identity(policy)}
+        {:allow, _} -> {:ok, Policy.evidence(policy)}
       end
     end)
   end
@@ -207,16 +223,9 @@ defmodule ExOS.Capability.Governance do
   defp installation(%Policy{installation: id, generation: generation}),
     do: %{"policy_installation" => id, "policy_generation" => generation}
 
-  defp identity(policy) do
-    identity =
-      Map.new(Policy.identity(policy), fn {key, value} -> {Atom.to_string(key), value} end)
-
-    %{"policy" => identity}
-  end
-
   # What was missing may name resources, so the journal gets only the rule and document.
   defp deny(policy, denial) do
-    evidence = Map.put(identity(policy), "policy_reason", Atom.to_string(denial.reason))
+    evidence = Map.put(Policy.evidence(policy), "policy_reason", Atom.to_string(denial.reason))
 
     refuse(
       :unavailable,
@@ -228,7 +237,7 @@ defmodule ExOS.Capability.Governance do
   end
 
   defp refuse(code, policy, reason),
-    do: refuse(code, Map.put(identity(policy), "policy_reason", reason))
+    do: refuse(code, Map.put(Policy.evidence(policy), "policy_reason", reason))
 
   defp refuse(code, evidence), do: {:error, {:policy, code, evidence}}
 

@@ -2,10 +2,10 @@ defmodule ExOS.Policy.Store do
   @moduledoc """
   Verifies, activates and keeps the deployment policy.
 
-  `activate/2`, `activate_owner_grants/2` and `confirm/2` are the trusted
-  administrative path. No route calls them, and operation input never reaches them.
-  One process runs them in order. Each activation is one insert, so readers see the
-  previous policy or the new one.
+  `activate/2`, `activate_owner_grants/3` and `confirm/2` are the trusted
+  administrative path. Only `ExOS.Policy.OwnerGrants` connects one of them to a route,
+  and operation input never reaches them. One process runs them in order. Each
+  activation is one insert, so readers see the previous policy or the new one.
 
   `current/0` answers from the database, not from a copy in memory. Inside the
   journal writer's transaction it therefore sees every activation that committed
@@ -31,8 +31,8 @@ defmodule ExOS.Policy.Store do
 
   import Ecto.Query
 
-  alias ExOS.Journal.Writer
-  alias ExOS.{Policy, Repo}
+  alias ExOS.{Journal, Policy, Repo}
+  alias ExOS.Journal.{Content, Writer}
 
   alias ExOS.Policy.{
     Authority,
@@ -51,6 +51,26 @@ defmodule ExOS.Policy.Store do
   # Columns of the installation that stop its policy until a refresh.
   @holds [:clock_suspect, :refresh_required]
 
+  @typedoc """
+  The signed request behind owner grants: its gateway and target, the time in Unix
+  milliseconds by which it has to commit, and metadata for the journal entry.
+  """
+  @type request :: %{
+          optional(:gateway) => String.t(),
+          optional(:target) => String.t(),
+          optional(:deadline) => integer(),
+          optional(:metadata) => map()
+        }
+
+  @typedoc "The newest stored documents, and the policy they make or why they make none."
+  @type snapshot :: %{
+          mode: Policy.mode(),
+          target: String.t(),
+          installation: String.t(),
+          documents: [Document.t()],
+          policy: {:ok, Policy.t()} | {:error, atom()}
+        }
+
   @type refusal :: {:error, atom()} | {:error, {:outside_baseline, [Containment.excess()]}}
 
   @doc false
@@ -58,16 +78,26 @@ defmodule ExOS.Policy.Store do
 
   @doc "Returns the policy in force now, or the reason there is none."
   @spec current() :: {:ok, Policy.t()} | {:error, atom()}
-  def current do
+  def current, do: with({:ok, %{policy: policy}} <- snapshot(), do: policy)
+
+  @doc "Whether the deployment configures a policy mode, valid or not."
+  @spec configured?() :: boolean()
+  def configured?, do: status() != {:error, :policy_unconfigured}
+
+  @doc "Returns the stored documents together with what `current/0` makes of them."
+  @spec snapshot() :: {:ok, snapshot()} | {:error, atom()}
+  def snapshot do
     with {:ok, settings, id} <- status(),
          %Installation{ended_at: nil} = installation <- Repo.get(Installation, id),
-         {:ok, documents} <- active_documents(settings, id),
-         {:ok, policy} <- Policy.compose(settings.mode, id, documents),
-         now = clock(),
-         :ok <- usable(installation, documents, now) do
-      if Enum.all?(documents, &Document.valid_at?(&1, now)),
-        do: {:ok, policy},
-        else: {:error, :policy_not_valid}
+         {:ok, documents} <- active_documents(settings, id) do
+      {:ok,
+       %{
+         mode: settings.mode,
+         target: settings.target,
+         installation: id,
+         documents: documents,
+         policy: in_force(settings.mode, installation, documents)
+       }}
     else
       {:error, _} = error -> error
       _ -> @unavailable
@@ -76,6 +106,17 @@ defmodule ExOS.Policy.Store do
     _ -> @unavailable
   catch
     :exit, _ -> @unavailable
+  end
+
+  defp in_force(mode, installation, documents) do
+    now = clock()
+
+    with {:ok, policy} <- Policy.compose(mode, installation.id, documents),
+         :ok <- usable(installation, documents, now) do
+      if Enum.all?(documents, &Document.valid_at?(&1, now)),
+        do: {:ok, policy},
+        else: {:error, :policy_not_valid}
+    end
   end
 
   @doc """
@@ -90,11 +131,15 @@ defmodule ExOS.Policy.Store do
   @doc """
   Activates owner grants declared by `principal`, whose identity the caller has
   verified. The active baseline has to name that principal as an owner and allow
-  every entry.
+  every entry. The journal entry of the change commits together with it.
+
+  `:policy_unavailable` can also mean that the answer was lost. Look at `snapshot/0`,
+  or repeat the same document.
   """
-  @spec activate_owner_grants(binary(), String.t()) ::
+  @spec activate_owner_grants(binary(), String.t(), request()) ::
           {:ok, :activated | :unchanged} | refusal()
-  def activate_owner_grants(document, principal), do: call({:owner_grants, document, principal})
+  def activate_owner_grants(document, principal, request \\ %{}),
+    do: call({:owner_grants, document, principal, request})
 
   @doc """
   Starts an online refresh. The authority signs its current revision together with
@@ -339,12 +384,13 @@ defmodule ExOS.Policy.Store do
     {:reply, result, state}
   end
 
-  def handle_call({:owner_grants, bytes, principal}, _from, state) do
+  def handle_call({:owner_grants, bytes, principal, request}, _from, state) do
     result =
       guarded(fn ->
-        with {:ok, document} <- Document.parse(bytes),
-             :ok <- declared(state, document, principal),
-             do: install(state, document, bytes, nil)
+        with {:ok, baseline} <- designated(state, principal, request),
+             {:ok, document} <- Document.parse(bytes),
+             :ok <- declared(document, principal, baseline),
+             do: declare(state, {document, bytes}, baseline, request)
       end)
 
     {:reply, result, state}
@@ -490,33 +536,109 @@ defmodule ExOS.Policy.Store do
 
   defp signed(_, _, _, _), do: :ok
 
-  defp declared(%{settings: settings} = state, document, principal) do
-    with true <- settings.mode == :baseline and document.kind == :owner_grants,
-         {:target, true} <- {:target, document.target == settings.target},
-         {:ok, documents} <- active_documents(settings, state.installation),
-         {:baseline, %Document{} = baseline} <-
-           {:baseline, Enum.find(documents, &(&1.kind == :baseline))},
-         {:owner, true} <-
-           {:owner, document.issuer == principal and principal in baseline.owners},
-         [] <- Containment.excess(document, baseline) do
-      :ok
+  # The baseline decides who is an owner, so nothing about the document is looked at,
+  # or answered, before that. An expired baseline or one whose expiry cannot be judged
+  # designates nobody.
+  defp designated(%{settings: settings, installation: id}, principal, request) do
+    with {:mode, :baseline} <- {:mode, settings.mode},
+         {:target, true} <-
+           {:target, Map.get(request, :target, settings.target) == settings.target},
+         {:ok, documents} <- active_documents(settings, id),
+         %Document{} = baseline <- Enum.find(documents, &(&1.kind == :baseline)),
+         :ok <- designates(id, baseline),
+         {:owner, true} <- {:owner, principal in baseline.owners} do
+      {:ok, baseline}
     else
-      false -> {:error, :policy_wrong_mode}
+      {:mode, _} -> {:error, :policy_wrong_mode}
       {:target, _} -> {:error, :policy_wrong_target}
-      {:baseline, _} -> {:error, :policy_incomplete}
-      {:owner, _} -> {:error, :policy_wrong_issuer}
+      {:owner, _} -> {:error, :policy_not_owner}
+      nil -> {:error, :policy_incomplete}
       {:error, _} = error -> error
-      excess -> {:error, {:outside_baseline, excess}}
     end
   end
 
-  defp install(state, document, bytes, signature) do
+  defp designates(id, baseline) do
     now = clock()
+
+    with :ok <- usable(Repo.get!(Installation, id), [baseline], now) do
+      if Document.valid_at?(baseline, now),
+        do: :ok,
+        else: {:error, :policy_baseline_not_valid}
+    end
+  end
+
+  defp declared(document, principal, baseline) do
+    cond do
+      document.kind != :owner_grants -> {:error, :policy_wrong_kind}
+      document.target != baseline.target -> {:error, :policy_wrong_target}
+      document.issuer != principal -> {:error, :policy_wrong_issuer}
+      true -> contained(Containment.excess(document, baseline))
+    end
+  end
+
+  defp contained([]), do: :ok
+  defp contained(excess), do: {:error, {:outside_baseline, excess}}
+
+  # The document is sealed into the journal entry. A host without a reader key can still
+  # withdraw a grant: the entry has the digest, and the revision keeps the document.
+  defp declare(state, {document, bytes}, baseline, request) do
+    activate = fn content ->
+      install(state, document, bytes, nil, fn change ->
+        journal(change, {state.installation, baseline, document}, request, content)
+      end)
+    end
+
+    with {:error, :reader_key_unavailable} <- Content.with_sealed(bytes, activate),
+         do: activate.(nil)
+  end
+
+  # Runs in the transaction of the change, after any wait for the writer. Everything
+  # that depends on the time is checked again there.
+  defp journal(change, {id, baseline, document} = declared, request, content) do
+    now = System.os_time(:millisecond)
+
+    with :ok <- in_time(request, now),
+         :ok <- designates(id, baseline),
+         :ok <- valid(document, clock()) do
+      if change == :unchanged,
+        do: {:ok, nil},
+        else: declared |> entry(request, content) |> Journal.append_in_transaction(now)
+    end
+  end
+
+  defp in_time(%{deadline: deadline}, now) when now >= deadline,
+    do: {:error, :assertion_expired}
+
+  defp in_time(_, _), do: :ok
+
+  defp entry({id, baseline, document}, request, content) do
+    {:ok, policy} = Policy.compose(:baseline, id, [baseline, document])
+    change = %{"event" => "owner_grants", "digest" => document.digest}
+    metadata = Map.merge(Policy.evidence(policy), change)
+
+    entry = %{
+      kind: "policy",
+      target: document.target,
+      principal: document.issuer,
+      gateway: request[:gateway],
+      metadata: Map.merge(Map.get(request, :metadata, %{}), metadata)
+    }
+
+    if content, do: Map.put(entry, :content, content), else: entry
+  end
+
+  defp install(state, document, bytes, signature, record \\ fn _ -> {:ok, nil} end) do
+    now = clock()
+
+    commit = fn change ->
+      with {:ok, _} <- store(state, document, bytes, signature, change, now),
+           do: record.(change)
+    end
 
     with :ok <- valid(document, now),
          {:ok, change} <- newer(state, document),
          :ok <- raise_evidence(state, document),
-         :ok <- save(state, fn -> store(state, document, bytes, signature, change, now) end) do
+         :ok <- save(state, fn -> commit.(change) end) do
       # Only provisioning vouches for local policy, so repeating it is its refresh.
       if document.kind in [:baseline, :standalone], do: resume()
       cache_active(state)
@@ -602,7 +724,7 @@ defmodule ExOS.Policy.Store do
 
   defp store(%{installation: id}, document, bytes, signature, change, now) do
     if change == :activated do
-      Repo.insert!(%Revision{
+      row = %Revision{
         installation_id: id,
         kind: document.kind,
         issuer: document.issuer,
@@ -615,7 +737,10 @@ defmodule ExOS.Policy.Store do
         key_id: signature && signature.key_id,
         signature: signature && Base.url_encode64(signature.signature, padding: false),
         activated_at: now
-      })
+      }
+
+      # A debug log of the query would hold the document.
+      Repo.insert!(row, log: false)
     end
 
     cond do

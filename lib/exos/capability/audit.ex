@@ -247,7 +247,7 @@ defmodule ExOS.Capability.Audit do
   A missing grant, invalid ID and missing record all return the same error.
   """
   def lookup(caller, correlation_id) when byte_size(correlation_id) == 36 do
-    with true <- Policy.audit_reader?(caller),
+    with true <- Policy.audit_reader?(caller) or Governance.operator_reader?(caller),
          {:ok, id} <- UUIDv7.cast(correlation_id) do
       history(caller.target, id)
     else
