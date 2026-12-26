@@ -190,8 +190,17 @@ defmodule ExOS.Journal.CutTest do
 
       last = tip()
 
-      for topic <- ["activity:" <> host_id(), "executions:" <> kept] do
-        assert {:ok, events, ^last, false} = Events.page(a, topic, 0)
+      for cursor <- [0, through - 1] do
+        assert Events.page(a, "activity:" <> host_id(), cursor) == {:gap, through}
+      end
+
+      # A cut never splits an execution, so the stream of one has no gap.
+      for {topic, cursor} <- [
+            {"activity:" <> host_id(), through},
+            {"activity:" <> host_id(), through + 1},
+            {"executions:" <> kept, 0}
+          ] do
+        assert {:ok, events, ^last, false} = Events.page(a, topic, cursor)
 
         assert Enum.map(events, &{&1.execution_id, &1.stage}) ==
                  [{kept, "recorded"}, {kept, "not_submitted"}]

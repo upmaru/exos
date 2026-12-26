@@ -2,9 +2,10 @@ defmodule ExOS.Admission.Error do
   @moduledoc """
   Typed admission refusals. Each code has a fixed HTTP status, and only the 503 codes
   are retryable. Refusals never carry journal entries, workload data or the seed.
+  `pruned_through` is the last sequence that a journal cut removed.
   """
 
-  defstruct [:code, :field, :scope]
+  defstruct [:code, :field, :scope, :pruned_through]
 
   @type code ::
           :forwarded_request_invalid
@@ -23,13 +24,19 @@ defmodule ExOS.Admission.Error do
           | :host_not_routed
           | :scope_missing
           | :unknown_route
+          | :activity_gap
           | :keys_unavailable
           | :clock_unreliable
           | :journal_unavailable
           | :reader_key_unavailable
           | :storage_low
 
-  @type t :: %__MODULE__{code: code(), field: String.t() | nil, scope: String.t() | nil}
+  @type t :: %__MODULE__{
+          code: code(),
+          field: String.t() | nil,
+          scope: String.t() | nil,
+          pruned_through: pos_integer() | nil
+        }
 
   @table %{
     forwarded_request_invalid:
@@ -50,6 +57,7 @@ defmodule ExOS.Admission.Error do
     host_not_routed: {403, "the host is not routed by this appliance"},
     scope_missing: {403, "the principal lacks the scope this host requires"},
     unknown_route: {404, "no ExOS context serves this path"},
+    activity_gap: {410, "entries after the cursor were removed"},
     keys_unavailable: {503, "gateway signature verification is unavailable"},
     clock_unreliable: {503, "the host clock is behind the journal"},
     journal_unavailable: {503, "the journal cannot record the request"},
@@ -60,7 +68,7 @@ defmodule ExOS.Admission.Error do
   @doc "Builds a refusal."
   @spec new(code(), keyword()) :: t()
   def new(code, opts \\ []) when is_map_key(@table, code) do
-    %__MODULE__{code: code, field: opts[:field], scope: opts[:scope]}
+    struct!(%__MODULE__{code: code}, opts)
   end
 
   @doc "The HTTP status for a refusal."
@@ -80,6 +88,7 @@ defmodule ExOS.Admission.Error do
       %{"code" => Atom.to_string(code), "message" => message, "retryable" => retryable?(error)}
       |> put_present("field", error.field)
       |> put_present("scope", error.scope)
+      |> put_present("pruned_through", error.pruned_through)
 
     %{"error" => body}
   end

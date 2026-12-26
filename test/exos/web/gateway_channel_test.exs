@@ -2,12 +2,14 @@ defmodule ExOS.Web.GatewayChannelTest do
   use ExOS.DataCase
 
   import Ecto.Query, only: [from: 2]
+  import ExOS.JournalFixtures, only: [cut!: 4, drop_contents: 0, expire_claims: 0, tip: 0]
   import Phoenix.ChannelTest
 
   alias ExOS.{Admission, Assertion, Executions, GatewayReadFixture, Journal, UUIDv7}
   alias ExOS.Assertion.Headers
+  alias ExOS.Executions.Events
   alias ExOS.Gateway.Keys
-  alias ExOS.Journal.Entry
+  alias ExOS.Journal.{Entry, Reader}
   alias ExOS.Web.GatewaySocket
 
   @endpoint ExOS.Web.Endpoint
@@ -312,6 +314,201 @@ defmodule ExOS.Web.GatewayChannelTest do
     ref = push(joined, "renew", resume(key, topic, cursor + 1))
     assert_reply ref, :error, %{"error" => %{"code" => "request_mismatch", "field" => "path"}}
     refute_push "execution", _, 300
+  end
+
+  # As retention would, once a gateway could acknowledge it. Every receipt has ended.
+  defp cut(key, through) do
+    drop_contents()
+    expire_claims()
+    %{manifest: %{"sequence" => ^through}} = cut!(host_id(), keypair(), key, through)
+    :ok
+  end
+
+  defp allow(principal) do
+    grants = Application.fetch_env!(:exos, Executions)
+    owner = Map.fetch!(grants, {"macus", "owner", host_id()})
+
+    Application.put_env(
+      :exos,
+      Executions,
+      Map.put(grants, {"macus", principal, host_id()}, owner)
+    )
+  end
+
+  defp count(kind), do: Repo.aggregate(from(e in Entry, where: e.kind == ^kind), :count)
+
+  defp gap(through) do
+    %{
+      "error" => %{
+        "code" => "activity_gap",
+        "message" => "entries after the cursor were removed",
+        "retryable" => false,
+        "pruned_through" => through
+      }
+    }
+  end
+
+  test "a join below a cut is refused before any event, and one at or above it is not", %{
+    socket: socket,
+    private: key
+  } do
+    %{journal_sequence: through} = submit(key)
+    kept = submit(key)
+    cut(key, through)
+    refusals = count("refusal")
+
+    for cursor <- [0, through - 1] do
+      assert join(socket, @topic, resume(key, @topic, cursor)) == {:error, gap(through)}
+    end
+
+    assert count("refusal") == refusals + 2
+    refute_push "execution", _, 300
+
+    # From the first entry of the retained execution as well as from the cut itself.
+    for cursor <- [through, through + 1] do
+      assert {:ok, _, joined} = join(socket, @topic, resume(key, @topic, cursor))
+      assert_progress(kept)
+      refute_push "gap", _, 50
+      Process.unlink(joined.channel_pid)
+      ref = leave(joined)
+      assert_reply ref, :ok
+    end
+
+    # One execution is removed as a whole or not at all, so its stream is complete.
+    topic = "executions:" <> kept.id
+    assert {:ok, _, _} = join(socket, topic, resume(key, topic, 0))
+    assert_progress(kept)
+  end
+
+  test "a cut that overtakes a joined stream closes it before any later event", %{
+    socket: socket,
+    private: key
+  } do
+    submit(key)
+    assert {:ok, _, joined} = join(socket, @topic, payload(key))
+    monitor = Process.monitor(joined.channel_pid)
+    :ok = :sys.suspend(joined.channel_pid)
+
+    through =
+      try do
+        # The next page is due, but the cut removes its start first.
+        %{journal_sequence: through} = submit(key)
+        submit(key)
+        cut(key, through)
+        through
+      after
+        :ok = :sys.resume(joined.channel_pid)
+      end
+
+    assert_push "gap", payload, 1_500
+    assert payload == gap(through)
+    assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_500
+    refute_push "execution", _, 300
+    refute_push "gap", _, 50
+  end
+
+  test "a cut between two pages is a gap for the next page", %{private: key, sequence: seq} do
+    submit(key)
+    for _ <- 1..70, do: assert({:ok, _} = Journal.append(%{kind: "unrelated"}))
+    %{journal_sequence: through} = submit(key)
+    submit(key)
+    a = %{principal: "owner", gateway: "macus", target: host_id(), scopes: ["executions.read"]}
+    a = Map.merge(a, %{api_version: "1", generation: nil})
+
+    assert {:ok, [_, _, _], next, true} = Events.page(a, @topic, seq)
+    assert next < through
+    cut(key, through)
+    assert Events.page(a, @topic, next) == {:gap, through}
+    assert Events.page(%{a | scopes: []}, @topic, next) == :error
+  end
+
+  test "a renewal keeps the original cursor after a cut has passed it", %{
+    socket: socket,
+    private: key
+  } do
+    first = submit(key)
+    assert {:ok, _, joined} = join(socket, @topic, resume(key, @topic, 0))
+    assert_progress(first)
+    monitor = Process.monitor(joined.channel_pid)
+    # The page that carried these events also reached the join's own admission.
+    :ok = :sys.suspend(joined.channel_pid)
+    cut(key, first.journal_sequence)
+    :ok = :sys.resume(joined.channel_pid)
+
+    ref = push(joined, "renew", resume(key, @topic, 0))
+    assert_reply ref, :ok, _, 1_000
+    assert_progress(submit(key))
+    refute_received {:DOWN, ^monitor, :process, _, _}
+  end
+
+  test "a gap tells nothing about other callers and needs read access", %{
+    socket: socket,
+    private: key
+  } do
+    allow("other")
+    %{journal_sequence: start} = submit(key)
+    submit(key, "other")
+    own = submit(key)
+
+    # Only the other caller's entries lie between, and none was removed.
+    assert {:ok, _, joined} = join(socket, @topic, resume(key, @topic, start))
+    assert_progress(own)
+    refute_push "gap", _, 300
+    Process.unlink(joined.channel_pid)
+    ref = leave(joined)
+    assert_reply ref, :ok
+
+    %{journal_sequence: through} = submit(key, "other")
+    submit(key, "other")
+    cut(key, through)
+
+    # Whether the caller lost an event or never had one there, the answer is the same.
+    for cursor <- [0, own.journal_sequence] do
+      assert join(socket, @topic, resume(key, @topic, cursor)) == {:error, gap(through)}
+    end
+
+    Application.delete_env(:exos, Executions)
+
+    assert {:error, %{"error" => %{"code" => "unknown_route"} = error}} =
+             join(socket, @topic, resume(key, @topic, 0))
+
+    refute Map.has_key?(error, "pruned_through")
+  end
+
+  test "recovery delivers a transition committed after the snapshot once and submits nothing", %{
+    socket: socket,
+    private: key
+  } do
+    %{journal_sequence: through} = submit(key)
+    kept = submit(key)
+    cut(key, through)
+    assert join(socket, @topic, resume(key, @topic, 0)) == {:error, gap(through)}
+
+    a = %{principal: "owner", gateway: "macus", target: host_id(), scopes: ["executions.read"]}
+    a = Map.merge(a, %{api_version: "1", generation: nil})
+    assert {:ok, %{after: snapshot, more: false} = page} = Reader.page(a, through)
+    refute Map.has_key?(page, :pruned_through)
+    assert snapshot == tip()
+
+    seen = for %{"metadata" => %{"execution_id" => id}} <- page.entries, uniq: true, do: id
+    assert seen == [kept.id]
+
+    # Commits before the gateway can join after the snapshot.
+    late = submit(key)
+    intents = count("capability_intent")
+    assert {:ok, _, joined} = join(socket, @topic, resume(key, @topic, snapshot))
+    assert_progress(late)
+    refute_push "execution", _, 300
+    Process.unlink(joined.channel_pid)
+    ref = leave(joined)
+    assert_reply ref, :ok
+
+    # Without a snapshot route, replay after the cut gives the same state.
+    assert {:ok, _, _} = join(socket, @topic, resume(key, @topic, through))
+    assert_progress(kept)
+    assert_progress(late)
+    refute_push "execution", _, 300
+    assert count("capability_intent") == intents
   end
 
   test "a fresh renewal keeps the delivered position and cannot be replayed", %{

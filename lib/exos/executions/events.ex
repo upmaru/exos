@@ -2,7 +2,7 @@ defmodule ExOS.Executions.Events do
   @moduledoc """
   Own-history streams use the same exclusive journal cursor for replay and live
   delivery. Scan a bounded sequence range even when all its rows are invisible.
-  A cursor below the latest cut continues from the cut, where the entries start.
+  A target cursor below the latest cut is a gap, never a page.
   Only committed receipt transitions can produce events.
   """
   import Ecto.Query
@@ -25,6 +25,20 @@ defmodule ExOS.Executions.Events do
 
   def allowed?(_, _), do: false
 
+  @doc """
+  Whether replay after `cursor` has every entry, or the last sequence a cut removed.
+  Nothing here depends on whose entries were removed, so a gap says nothing about them.
+  A cut never splits an execution, so the stream of one has all of its entries.
+  """
+  def continuous("activity:" <> _, cursor) do
+    case Cut.current().sequence do
+      cut when cursor < cut -> {:gap, cut}
+      _ -> :ok
+    end
+  end
+
+  def continuous("executions:" <> _, _), do: :ok
+
   def page(a, topic, cursor) do
     {:ok, page} = Repo.transaction(fn -> snapshot(a, topic, cursor) end, mode: :deferred)
     page
@@ -33,7 +47,8 @@ defmodule ExOS.Executions.Events do
   end
 
   defp snapshot(a, topic, cursor) do
-    if allowed?(a, topic) do
+    with true <- allowed?(a, topic),
+         :ok <- continuous(topic, cursor) do
       latest = Repo.aggregate(Entry, :max, :sequence) || 0
       from = max(cursor, Cut.current().sequence)
       last = min(from + @window, latest)
@@ -44,7 +59,8 @@ defmodule ExOS.Executions.Events do
         {:ok, [], cursor, false}
       end
     else
-      :error
+      false -> :error
+      gap -> gap
     end
   end
 
