@@ -155,7 +155,7 @@ Canonical form:
   The receiver holds back the last 3,365 bytes while it stages and hashes the rest. It commits only when the request framing is complete, the held bytes are a record, its length and digest match what was staged and the signature verifies. The record never reaches the staged file or the workload API.
 - **Old and new forms fail closed.** The signed message is the one the trailers used, so only its place changes. A receiver of this form finds no record in a body signed with trailers and refuses it with `body_integrity`.
 
-**Why not trailers.** The first version of this contract sent the length, digest and signature as HTTP trailers. They did not survive Caddy 2.7.5, and by its source the packaged 2.11.7 behaves the same. The [record](../add-routed-workload-providers/evidence/task-1.1-signed-uploads.md) says which results CI has confirmed (upmaru/exos#71). Go's HTTP/1.1 server limits the whole trailer section to a buffer of about 4 KiB, and one signature is 4,412 characters. Caddy also forwards the trailer names without their values. A larger limit would fix only the first.
+**Why not trailers.** The first version of this contract sent the length, digest and signature as HTTP trailers. They do not survive the packaged Caddy 2.11.7 ([results](../add-routed-workload-providers/evidence/task-1.1-signed-uploads.md), upmaru/exos#71). Go's HTTP/1.1 server limits the whole trailer section to a buffer of about 4 KiB, and one signature is 4,412 characters. Caddy also forwards the trailer names without their values. A larger limit would fix only the first.
 
 **Alternatives considered:**
 

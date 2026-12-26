@@ -14,16 +14,30 @@ Tracks [upmaru/exos#71](https://github.com/upmaru/exos/issues/71). Task 1.1 stay
 
 ## Results
 
-| | Packaged Caddy (CI) | Caddy 2.7.5 on a development Mac |
-| --- | --- | --- |
-| nixpkgs | `9aa1957a97793db1ac0df0b9f6a9d1da286a24f9`, whose Caddy is 2.11.7 | not from nixpkgs |
-| Empty and 4 MiB inline | pending | one effect each |
-| 4 MiB + 1 and unknown length, trailers | pending | no effect: 502, no trailer value arrives |
-| 4 MiB + 1 and unknown length, end record | pending | one effect each |
-| Every invalid upload | pending | no effect, nothing left staged |
-| Reply lost after the commit | pending | one effect, one delivery, 502 to the sender |
+[CI ran the check](https://github.com/upmaru/exos/actions/runs/52018032666/job/160835584706) on x86_64 at commit `0c31941`: **Caddy 2.11.7** from nixpkgs `9aa1957a97793db1ac0df0b9f6a9d1da286a24f9`. All 26 cases gave the expected result, both directly and through Caddy.
 
-The VM test has not run yet. The Mac run used the same script and proxy configuration.
+| Through Caddy | Status | Deliveries | Committed |
+| --- | --- | --- | --- |
+| Inline: empty, 4 MiB | 200 | 1 | 1 |
+| Inline: changed byte | 403 | 1 | 0 |
+| Inline: interrupted | none | 1 | 0 |
+| Inline: reply lost after the commit | 502 | 1 | 1 |
+| **Trailers: 4 MiB + 1, unknown length, unknown length and empty** | **502** | 1 | **0** |
+| Trailers: none, or no signature | 403 | 1 | 0 |
+| Trailers: changed byte, wrong length, another assertion's signature | 502 | 1 | 0 |
+| Trailers: interrupted | none | 1 | 0 |
+| Trailers: reply to be lost | 502 | 1 | 0, so there was no reply to lose |
+| **End record: 4 MiB + 1, unknown length, unknown length and empty** | **200** | 1 | **1** |
+| End record: none, cut short, changed byte, wrong length, another assertion's signature, bytes after it | 403 | 1 | 0 |
+| End record: interrupted | none | 1 | 0 |
+| End record: reply lost after the commit | 502 | 1 | 1 |
+
+- **No trailer value reached the receiver** in any case through Caddy, only the announced names. That includes the upload without a signature, whose two short trailers are far below any size limit.
+- **Without Caddy** the same three trailer uploads returned 200 and were committed once each.
+- **No case left staged bytes** or was delivered twice.
+- **A `502` does not mean that nothing happened.** After a lost reply Caddy answers 502 although the upload was committed.
+
+The same script and proxy configuration gave the same results with Caddy 2.7.5 on a development Mac.
 
 **Why trailers fail**, from the source:
 
