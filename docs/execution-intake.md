@@ -33,7 +33,7 @@ HTTP 202 acknowledges a durable receipt. Inspect `stage` to determine the outcom
 
 Read the returned `Location` using `GET /executions/{id}` with an empty signed body. Both responses include the execution ID, original deadline, latest receipt journal sequence, stage and step ID. A fresh assertion for the same body bytes, gateway, caller and target recovers the same receipt. Changed bytes or ownership for that dispatch ID produce a conflict without an execution ID. Status lookup outside the caller's history returns 404.
 
-**Only the original successful response carries the result.** Status and redelivery return metadata only, even if the first response was lost. They never start work. To intentionally obtain another reading, submit a new dispatch ID. The journal keeps the signed request and the response [sealed to the reader key](capability-dispatch.md#sealed-content). The receipt holds neither.
+**Only the original successful response carries the result.** Status and redelivery return metadata only, even if the first response was lost. They never start work. A caller who lost it can [read the sealed result](#read-the-journal) from the journal. To intentionally obtain another reading, submit a new dispatch ID. The journal keeps the signed request and the response [sealed to the reader key](capability-dispatch.md#sealed-content). The receipt holds neither.
 
 | Stage | Meaning |
 | --- | --- |
@@ -48,6 +48,43 @@ Read the returned `Location` using `GET /executions/{id}` with an empty signed b
 The receipt transition commits with its corresponding journal event. A failed intent write prevents invocation. A failed outcome write withholds the result. Restart reconciliation updates unfinished intents without replay. A terminal receipt cannot reopen.
 
 For a dispatched request, POST returns a structured `error.code` with the correlation ID on failure. Invalid arguments give 400, approval requirements 403, hidden or absent operations 404, limits 429, a reader key withdrawn after the receipt 503 and failed or indeterminate operations 500. Authorized status lookups return HTTP 200 with the recorded stage. Unsupported API versions fail before receipt creation.
+
+## Read the journal
+
+These private routes take a signed request with API version `"1"` and an empty body.
+
+| Route | Returns |
+| --- | --- |
+| `GET /journal?after=17` | `entries` after the sequence, the next `after` and `more`. If older entries were removed, `pruned_through` is the last one |
+| `GET /journal/{sequence}/content` | The entry's `content` reference, `content_sha256` and `sealed`, the `exos-seal/1` envelope |
+| `GET /journal/checkpoint` | A signed checkpoint, for an operator on the host |
+
+What a caller sees depends on current host grants as well as the signed scopes.
+
+| Caller | Needs | Entries | Content |
+| --- | --- | --- | --- |
+| Submitter | `executions.read` and `read_own` | Their own executions. Entries that name an approval are left out | Their own requests and results, including those of approved operations |
+| Approver | `approvals.decide` and an approval grant for the same resources | A request by someone else, while they could still decide it | With the content grant |
+| Operator | `journal.read` and the [audit grant](capability-dispatch.md#operator-lookup) | Every entry on the target | With the content grant |
+
+The content grant is `journal.content.read`, both as a signed scope and in the caller's `ExOS.Capability.Audit` entry. It makes no further entries visible. Only host configuration can give it, so an agent cannot. For an operator:
+
+```elixir
+config :exos, ExOS.Capability.Audit, %{
+  {"macus", "owner", "pi"} => ["journal.read", "journal.content.read"]
+}
+```
+
+The gateway opens the envelope with its [reader key](gateway-access.md#provision-a-journal-reader-key) and returns the plaintext only to the caller who asked. The seal's context is `journal/{host_id}/{content_id}`, with the ID from the `content` reference.
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_cursor` | The sequence or query is malformed |
+| 403 | `journal_forbidden` | The caller has no read grant |
+| 403 | `journal_content_forbidden` | The entry is visible but the content grant is missing |
+| 404 | `journal_content_not_found` | No such entry, no content, or an entry the caller cannot see. The answer does not say which |
+| 410 | `journal_content_removed` | The content was removed. The entry and its digest remain |
+| 503 | `journal_unavailable` | The journal could not be read, or the entry or its content fails verification |
 
 ## Follow execution progress
 

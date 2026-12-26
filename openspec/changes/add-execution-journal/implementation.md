@@ -12,17 +12,17 @@ A new receipt hashes the dispatch ID and request digest. For earlier receipts th
 - [Execution tests](../../../test/exos/web/execution_controller_test.exs) recover both views and check lost receipts, expiry, attribution, retry and dispatch count. [Approval tests](../../../test/exos/approvals_test.exs) restore a consumed approval without authorizing another effect.
 - [Journal tests](../../../test/exos/journal_test.exs) exercise update, delete, replacement and ignored writes. No metadata prefix is removed.
 
-## Checkpoints and reads (3.1 and partial 5.1)
+## Checkpoints and pages (3.1 and 5.1)
 
 Provision a distinct ML-DSA-65 host key in Teals seed-form DER via `services.exos.checkpointKeyFile` or `EXOS_CHECKPOINT_KEY_FILE`. Keep the private file outside the Nix store. Pin its public key and host ID separately at the reader. Without a key the checkpoint route is unavailable. With a key, the signer issues every five minutes and on request, appending a maintenance event and caching the signed tip atomically.
 
-Use admitted API version 1 requests. `GET /journal?after=0` scans at most 64 sequences, returns visible entries, an exclusive `after` cursor and `more`. The current submitter grant is `executions.read` with host `read_own`. An operator needs both the `journal.read` scope and a target-specific audit grant. Only the operator on the host target can request `GET /journal/checkpoint`.
+Use admitted API version 1 requests. `GET /journal?after=0` scans at most 64 sequences, returns visible entries, an exclusive `after` cursor and `more`. [Journal reads](#journal-reads-51) describes who sees what. Only the operator on the host target can request `GET /journal/checkpoint`.
 
 The signer verifies new entries after its prior signed tip in a deferred read transaction. It starts at genesis after restart. The writer rechecks the verified tip and up to 64 concurrent appends before committing. A larger backlog returns a retryable error. This bounds the writer work independently of the journal length. Stream joins and pages also use deferred snapshots so a concurrent commit cannot split a receipt from its history.
 
 The signed bytes are `exos-journal-checkpoint/1`, a zero byte and canonical JSON of `host`, `sequence` and `entry_hash`. The signature is unpadded base64url. Pass exactly the intervening documents through the candidate sequence to [Checkpoint.advance/5](../../../lib/exos/journal/checkpoint.ex). Retain the last independent checkpoint on any error. Filtered pages can omit links. [Proof tests](../../../test/exos/checkpoint_test.exs) cover the cases listed under [tamper evidence](#tamper-evidence-31).
 
-The local cache cannot establish external continuity. A gateway keeps its own checkpoint, and Macus does so in task 6.1. Assigned approvers and content grants remain open. This change enables no new governed operation. Provider recovery, the Incus event follower, storage pressure, appliance and SD-card qualification need separate evidence.
+The local cache cannot establish external continuity. A gateway keeps its own checkpoint, and Macus does so in task 6.1. This change enables no new governed operation. Provider recovery, the Incus event follower, storage pressure, appliance and SD-card qualification need separate evidence.
 
 ## Tamper evidence (3.1)
 
@@ -54,11 +54,23 @@ A reader whose checkpoint is older than a cut, and that did not accept its manif
 
 **Open.** The design names no route for the manifest and its acknowledgement, so no gateway can take part yet and nothing is pruned. One provisioned gateway is enough to acknowledge. Another gateway whose checkpoint is older then loses continuity. An execution that stays indeterminate blocks every cut after it, because no operation resolves one yet.
 
+## Journal reads (5.1)
+
+[Visibility](../../../lib/exos/journal/visibility.ex) decides who reads which entry and whose content. [Journal reads](../../../docs/execution-intake.md#read-the-journal) documents the routes, grants and errors.
+
+- **Submitter.** Content of their own `request` and `capability_outcome` entries needs no grant. An approved mutation's outcome names the approval, so the submitter's page leaves it out while its content stays readable.
+- **Approver.** `approval_requested` now carries `resources_sha256`, an HMAC under the in-memory plan key, so that ExOS can match a request to an approver's binding without storing the resources. After a restart the key is new. Requests from before it can no longer be decided and are no longer shown.
+- **Operator.** An operator on the host also gets entries without a target, such as a local call denied for an invalid identity. Without them the complete chain view would have a hole that no proof could bridge. A host with several targets still needs a grant on each to assemble that view.
+
+[Route tests](../../../test/exos/web/journal_controller_test.exs) open what a submitter, an operator and an approver receive with the reader key. Another agent with every scope, and then with a content grant too, gets the same 404 for each entry as for a missing one. The tests also read with grants or scopes missing and withdrawn, after removal, and with altered content or an altered entry.
+
+One test runs a submission and both reads at debug level and searches the log, all database telemetry and ExOS's own events for the input and result. It also checks that feed events hold only `sequence`, `execution_id` and `stage`. Phoenix passes the connection, and so the request body, to handlers of its own telemetry events. The test requires that no handler but Phoenix's logger is attached.
+
 ## Sealed content (2.2)
 
 A caller seals with [Content.seal/1](../../../lib/exos/journal/content.ex) before it enters the journal writer, then passes the result as `:content` to an append. The writer rechecks the reader key, journals a rotation if there is one, and stores the entry and its envelope in one transaction. `journal_contents` holds envelopes only. Triggers refuse updates, deletes, replacements and content that its entry does not name.
 
-[Task 2.1](#recorded-actions-21) connects requests, responses and searches. Task 5.1 adds the content route and its grant, and task 5.2 replaces the delete trigger with a journaled pruning path.
+[Task 2.1](#recorded-actions-21) connects requests, responses and searches. [Task 5.1](#journal-reads-51) adds the content route and its grant. Task 5.2 replaces the delete trigger with a journaled pruning path.
 
 [Seal](../../../lib/exos/crypto/seal.ex) implements the sender's half of `exos-seal/1` and has no function that opens an envelope. [XWing](../../../lib/exos/crypto/xwing.ex) composes the encapsulation from OTP's `:crypto`, as [decided](../adopt-post-quantum-crypto/design.md) for X-Wing.
 

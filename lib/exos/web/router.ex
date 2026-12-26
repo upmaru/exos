@@ -25,6 +25,7 @@ defmodule ExOS.Web.Router do
 
     get("/journal", JournalController, :index)
     get("/journal/checkpoint", JournalController, :checkpoint)
+    get("/journal/:sequence/content", JournalController, :content)
     get("/catalog", CatalogController, :index)
     post("/catalog/search", CatalogController, :search)
     post("/executions", ExecutionController, :create)
