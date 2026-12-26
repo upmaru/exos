@@ -12,6 +12,7 @@ See the [Linux bootstrap guide](docs/linux-bootstrap.md) for build, launch and r
 - [Gateway access](docs/gateway-access.md) covers the private transport, key provisioning, rotation and assertion verification.
 - [Gateway catalog](docs/catalog.md) explains version negotiation, permission-filtered search and the Dex index comparison.
 - [Execution intake](docs/execution-intake.md) covers signed submissions, receipt recovery and live progress over Phoenix Channels.
+- [Deployment policy](docs/deployment-policy.md) defines the policy modes, the document format and how a governed request is decided. No request uses it yet.
 - [Capability dispatch](docs/capability-dispatch.md) covers registration, scoped reads, single-use approvals, admission limits and recovery after interruption.
 - [Linux host inspection](docs/system-inspection.md) covers the opt-in `system.sample` read, ExOS service health, BEAM metrics and versioned grants.
 - [Workspace files](docs/workspace.md) covers Linux root provisioning, bounded downloads, verified uploads, content search and approved file changes.

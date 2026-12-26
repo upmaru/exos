@@ -1,0 +1,317 @@
+defmodule ExOS.PolicyTest do
+  use ExUnit.Case, async: true
+
+  import ExOS.PolicyFixtures
+
+  alias ExOS.Policy
+  alias ExOS.Policy.Request
+
+  @now 1_800_000_000_000
+  @privileged [%{key: "security.privileged", restricted: true}]
+
+  defp decide(policy, plan, approval \\ nil), do: Policy.evaluate(policy, plan, approval, @now)
+
+  defp grants(overrides), do: %{"grants" => [grant(overrides)]}
+
+  # Standalone policy that grants `security.privileged`, which needs an approval.
+  defp privileged(mode \\ :standalone) do
+    granted = grants(%{"config_keys" => ["security.privileged"]})
+    policy(mode, Map.new(Policy.kinds(mode), &{&1, granted}))
+  end
+
+  describe "baseline mode" do
+    test "a request inside both the baseline and the owner grants is allowed" do
+      assert {:allow, %{grants: ["agents-create"], approver: nil}} =
+               decide(policy(:baseline), plan())
+    end
+
+    test "the owner narrows two baseline projects to one" do
+      policy =
+        policy(:baseline, %{
+          baseline: grants(%{"projects" => ["agents", "builds"]}),
+          owner_grants: grants(%{"projects" => ["builds"]})
+        })
+
+      assert {:allow, _} = decide(policy, plan(%{project: "builds"}))
+
+      assert {:deny,
+              %{reason: :not_granted, layer: :owner_grants, violations: [projects: ["agents"]]}} =
+               decide(policy, plan(%{project: "agents"}))
+    end
+
+    test "an owner grant outside the baseline gives nothing" do
+      policy =
+        policy(:baseline, %{owner_grants: grants(%{"projects" => ["agents", "production"]})})
+
+      assert {:deny,
+              %{reason: :not_granted, layer: :baseline, violations: [projects: ["production"]]}} =
+               decide(policy, plan(%{project: "production"}))
+
+      policy =
+        policy(:baseline, %{
+          owner_grants: grants(%{"operations" => ["incus_instance_delete"]})
+        })
+
+      assert {:deny, %{reason: :operation_not_granted, layer: :baseline}} =
+               decide(policy, plan(%{operation: "incus_instance_delete"}))
+    end
+
+    test "an approval is needed when either side asks for one" do
+      for kind <- [:baseline, :owner_grants] do
+        policy = policy(:baseline, %{kind => grants(%{"approval" => "always"})})
+        assert {:approval_required, %{settings: []}} = decide(policy, plan())
+        assert {:allow, %{approver: "owner"}} = decide(policy, plan(), approval())
+      end
+    end
+
+    test "approvers and operator readers have to be named by both sides" do
+      assert Policy.approver?(policy(:baseline), "owner", plan())
+      assert Policy.operator_reader?(policy(:baseline), "owner", target())
+
+      for kind <- [:baseline, :owner_grants] do
+        policy =
+          policy(:baseline, %{kind => %{"approvers" => [], "operator_readers" => []}})
+
+        refute Policy.approver?(policy, "owner", plan())
+        refute Policy.operator_reader?(policy, "owner", target())
+      end
+    end
+  end
+
+  describe "allowlist" do
+    test "an unlisted config key is denied by name" do
+      nesting = %{key: "security.nesting", restricted: false}
+
+      assert {:deny, %{reason: :not_granted, violations: [config_keys: ["security.nesting"]]}} =
+               decide(policy(:enrolled), plan(%{config: [nesting]}))
+    end
+
+    test "every dimension denies what the grant does not list" do
+      disk = %{type: "disk", host_path: nil, restricted: false}
+      image = plan().image
+
+      for {change, violation} <- [
+            {%{project: "other"}, {:projects, ["other"]}},
+            {%{image: %{image | fingerprint: "b2"}}, {:images, ["b2"]}},
+            {%{image: %{image | remote: "local"}}, {:image_remotes, ["local"]}},
+            {%{image: %{fingerprint: fingerprint()}}, {:image_remotes, [nil]}},
+            {%{instance_type: "virtual-machine"}, {:instance_types, ["virtual-machine"]}},
+            {%{profiles: ["default", "gpu"]}, {:profiles, ["gpu"]}},
+            {%{networks: ["lan"]}, {:networks, ["lan"]}},
+            {%{devices: [%{disk | type: "gpu"}]}, {:device_types, ["gpu"]}},
+            {%{devices: [%{disk | host_path: "/etc"}]}, {:host_paths, ["/etc"]}}
+          ] do
+        assert {:deny, %{reason: :not_granted, violations: [^violation]}} =
+                 decide(policy(:standalone), plan(change), approval())
+      end
+
+      for change <- [
+            %{principal: "agent:other"},
+            %{target: "exos-vz-2"},
+            %{operation: "incus_instance_delete"}
+          ] do
+        assert {:deny, %{reason: :operation_not_granted}} =
+                 decide(policy(:standalone), plan(change))
+      end
+    end
+
+    test "limits are caps, and an amount that is unstated, unbounded or not a count is denied" do
+      policy = policy(:standalone)
+      at_cap = %{"cpu" => 4, "memory_bytes" => 8_589_934_592}
+      assert {:allow, _} = decide(policy, plan(%{limits: at_cap}))
+
+      for {limits, names} <- [
+            {%{at_cap | "cpu" => 5}, ["cpu"]},
+            {%{at_cap | "cpu" => nil}, ["cpu"]},
+            {%{at_cap | "cpu" => 0}, ["cpu"]},
+            {%{at_cap | "cpu" => -1}, ["cpu"]},
+            {%{at_cap | "cpu" => "2"}, ["cpu"]},
+            {Map.delete(at_cap, "cpu"), ["cpu"]},
+            {Map.put(at_cap, "disk_bytes", 1), ["disk_bytes"]},
+            {%{}, ["cpu", "memory_bytes"]}
+          ] do
+        assert {:deny, %{violations: [limits: ^names]}} = decide(policy, plan(%{limits: limits}))
+      end
+    end
+
+    test "two grants never combine to cover one request" do
+      a = grant(%{"id" => "a", "projects" => ["agents"], "networks" => ["agents0"]})
+      b = grant(%{"id" => "b", "projects" => ["builds"], "networks" => ["builds0"]})
+      policy = policy(:standalone, %{standalone: %{"grants" => [a, b]}})
+
+      assert {:allow, %{grants: ["b"]}} =
+               decide(policy, plan(%{project: "builds", networks: ["builds0"]}))
+
+      assert {:deny, %{reason: :not_granted}} = decide(policy, plan(%{networks: ["builds0"]}))
+    end
+
+    test "verified caller scopes bound what policy grants" do
+      for mode <- [:baseline, :enrolled, :standalone] do
+        assert {:deny, %{reason: :scope_missing}} =
+                 decide(policy(mode), plan(%{scopes: ["incus.read"]}))
+
+        assert {:deny, %{reason: :scope_missing}} =
+                 decide(policy(mode), plan(%{required_scopes: []}))
+      end
+    end
+
+    test "a policy outside its validity window decides nothing" do
+      window = %{"not_before" => @now, "expires_at" => @now + 1_000}
+      policy = policy(:enrolled, %{central: window})
+      assert {:allow, _} = Policy.evaluate(policy, plan(), nil, @now)
+      assert {:allow, _} = Policy.evaluate(policy, plan(), nil, @now + 999)
+
+      for now <- [@now - 1, @now + 1_000] do
+        assert {:deny, %{reason: :policy_not_valid, layer: :central}} =
+                 Policy.evaluate(policy, plan(), nil, now)
+      end
+    end
+
+    test "a request has to state every field" do
+      fields = plan() |> Map.from_struct()
+
+      for field <- Map.keys(fields) do
+        assert_raise ArgumentError, fn -> struct!(Request, Map.delete(fields, field)) end
+      end
+    end
+  end
+
+  describe "restricted settings" do
+    test "a granted restricted setting still needs an approval" do
+      plan = plan(%{config: @privileged})
+
+      assert {:approval_required, %{settings: [config_key: "security.privileged"]}} =
+               decide(privileged(), plan)
+
+      assert {:allow, %{approver: "owner"}} = decide(privileged(), plan, approval())
+    end
+
+    test "an approval cannot replace a grant" do
+      assert {:deny, %{violations: [config_keys: ["security.privileged"]]}} =
+               decide(policy(:standalone), plan(%{config: @privileged}), approval())
+    end
+
+    test "a listed host path counts as restricted whatever the provider says" do
+      policy = policy(:standalone, %{standalone: grants(%{"host_paths" => ["/srv/cache"]})})
+      disk = %{type: "disk", host_path: "/srv/cache", restricted: false}
+
+      assert {:approval_required, %{settings: [device_type: "disk"]}} =
+               decide(policy, plan(%{devices: [disk]}))
+
+      for path <- ["/srv", "/srv/cache/deeper", "/srv/cache/../../etc"] do
+        assert {:deny, %{violations: [host_paths: [^path]]}} =
+                 decide(policy, plan(%{devices: [%{disk | host_path: path}]}), approval())
+      end
+    end
+
+    test "an unclear classification counts as restricted" do
+      item = %{key: "limits.cpu", restricted: nil}
+      assert {:approval_required, _} = decide(policy(:standalone), plan(%{config: [item]}))
+    end
+
+    test "an approval counts only for the exact plan, caller, approver and time" do
+      plan = plan(%{config: @privileged})
+
+      for change <- [
+            %{plan_digest: "sha256:" <> String.duplicate("1", 64)},
+            %{principal: "agent:other"},
+            %{target: "exos-vz-2"},
+            %{operation: "incus_instance_delete"},
+            %{generation: 3},
+            %{expires_at: @now},
+            %{approver: "stranger"}
+          ] do
+        assert {:approval_required, _} = decide(privileged(), plan, approval(change))
+      end
+    end
+
+    test "nobody approves their own request, even when named as an approver" do
+      approvers = [
+        %{
+          "principals" => ["agent:claude"],
+          "targets" => [target()],
+          "operations" => ["incus_instance_create"],
+          "projects" => ["agents"]
+        }
+      ]
+
+      policy =
+        policy(:standalone, %{
+          standalone: Map.put(grants(%{"approval" => "always"}), "approvers", approvers)
+        })
+
+      assert {:approval_required, _} =
+               decide(policy, plan(), approval(%{approver: "agent:claude"}))
+    end
+
+    test "an approver decides only for the listed project" do
+      policy = policy(:standalone)
+      assert Policy.approver?(policy, "owner", plan())
+      refute Policy.approver?(policy, "owner", plan(%{project: "builds"}))
+      refute Policy.approver?(policy, "owner", plan(%{operation: "incus_instance_delete"}))
+      refute Policy.approver?(policy, "owner", plan(%{target: "exos-vz-2"}))
+    end
+
+    test "a second grant without an approval does not bypass one that asks for it" do
+      strict = grant(%{"id" => "strict", "approval" => "always"})
+      policy = policy(:standalone, %{standalone: %{"grants" => [strict, grant()]}})
+      assert {:approval_required, _} = decide(policy, plan())
+    end
+  end
+
+  describe "modes" do
+    test "a mode accepts only its own documents, all of them, for one target" do
+      baseline = document("baseline")
+      owner = document("owner_grants")
+      central = document("central")
+      standalone = document("standalone")
+
+      for {mode, documents} <- [
+            {:baseline, [baseline]},
+            {:baseline, [owner]},
+            {:baseline, [baseline, baseline]},
+            {:baseline, [baseline, central]},
+            {:baseline, [baseline, document("owner_grants", %{"target" => "exos-vz-2"})]},
+            {:enrolled, []},
+            {:enrolled, [standalone]},
+            {:enrolled, [central, standalone]},
+            {:standalone, [central]},
+            {:standalone, [baseline, owner]}
+          ] do
+        assert {:error, :policy_incomplete} = Policy.compose(mode, "installation-1", documents)
+      end
+
+      assert {:ok, _} = Policy.compose(:baseline, "installation-1", [owner, baseline])
+    end
+
+    test "after a mode change neither the old policy nor an old approval authorizes anything" do
+      plan = plan(%{config: @privileged})
+      approval = approval(%{generation: 3})
+      assert {:allow, _} = decide(privileged(:enrolled), plan, approval)
+
+      assert {:error, :policy_incomplete} =
+               Policy.compose(:standalone, "installation-2", privileged(:enrolled).layers)
+
+      {:ok, standalone} =
+        Policy.compose(:standalone, "installation-2", privileged(:standalone).layers)
+
+      assert {:approval_required, _} = decide(standalone, plan, approval)
+
+      # The missing generation alone is not what ended it.
+      assert {:approval_required, _} = decide(standalone, plan, approval())
+
+      # Going back to enrolled does not revive it either.
+      {:ok, enrolled} =
+        Policy.compose(:enrolled, "installation-3", privileged(:enrolled).layers)
+
+      assert {:approval_required, _} = decide(enrolled, plan, approval)
+    end
+
+    test "standalone policy works from a local document alone, with no central one or expiry" do
+      policy = policy(:standalone)
+      assert [%{kind: :standalone, issuer: "operator", expires_at: nil}] = policy.layers
+      assert is_nil(policy.generation)
+      assert {:allow, _} = decide(policy, plan())
+    end
+  end
+end
