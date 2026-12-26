@@ -96,7 +96,7 @@ defmodule ExOS.JournalReplayTest do
 
     tables =
       Repo.query!(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name IN ('executions','journal_entries')"
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name IN ('executions','journal_cuts','journal_entries')"
       ).rows
 
     path = Path.join(dir, "snapshots.db")

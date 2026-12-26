@@ -115,6 +115,7 @@ defmodule ExOS.Executions do
          :ok <- check_clock(now) do
       case Projection.dispatch(a.gateway, step.dispatch_id) do
         nil -> create(a, sequence, step, request, grants, now)
+        :expired -> {:error, :dispatch_conflict}
         execution -> recover(execution, a, now)
       end
     end

@@ -1,7 +1,8 @@
 defmodule ExOS.CheckpointTest do
   use ExOS.DataCase
+  import ExOS.JournalFixtures
   alias ExOS.Journal
-  alias ExOS.Journal.{Checkpoint, Entry, Writer}
+  alias ExOS.Journal.{Checkpoint, Content, Entry, Writer}
   alias Teals.MLDSA65
 
   setup do
@@ -19,11 +20,7 @@ defmodule ExOS.CheckpointTest do
 
     {:ok, second} = Checkpoint.issue(host_id(), key)
 
-    docs =
-      Repo.all(from e in Entry, order_by: e.sequence)
-      |> Enum.map(&Map.put(Journal.document(&1), "entry_hash", &1.entry_hash))
-
-    {:ok, key: key, public: public, first: first, second: second, docs: docs, entry: entry}
+    {:ok, key: key, public: public, first: first, second: second, docs: documents(), entry: entry}
   end
 
   test "only a continuous witnessed prefix can advance", %{
@@ -96,6 +93,82 @@ defmodule ExOS.CheckpointTest do
 
     assert {:error, :divergent_history} =
              Checkpoint.advance(host_id(), pub, second, replacement, [])
+  end
+
+  test "an attribution or link altered in the database is found and never signed", %{
+    public: public,
+    key: key,
+    first: first,
+    second: second,
+    entry: entry
+  } do
+    Repo.query!("DROP TRIGGER journal_entries_no_update")
+
+    for {column, value} <- [
+          target: "other",
+          principal: "other",
+          gateway: "other",
+          metadata: ~s({"execution_id":"other","step_id":"step"}),
+          metadata: ~s({"execution_id":"execution","step_id":"other"})
+        ] do
+      set = &Repo.query!("UPDATE journal_entries SET #{column} = ? WHERE sequence = 2", [&1])
+      set.(value)
+      assert Journal.verify_chain() == {:error, {:broken_at, 2}}
+      assert Checkpoint.issue(host_id(), key) == {:error, {:broken_at, 2}}
+
+      assert {:error, :invalid_proof} =
+               Checkpoint.advance(host_id(), public, first, second, documents(1))
+
+      set.(Map.fetch!(entry, column))
+      assert Journal.verify_chain() == {:ok, 3}
+    end
+  end
+
+  test "rolling back below a saved checkpoint is reported, whatever follows", %{
+    public: public,
+    key: key,
+    first: first,
+    second: second
+  } do
+    # An older copy of the database, written to again by a host that still has its key.
+    Repo.query!("DROP TRIGGER journal_entries_no_delete")
+    Repo.query!("DELETE FROM journal_entries WHERE sequence > 1")
+    advance = &Checkpoint.advance(host_id(), public, &1, &2, documents(&1["sequence"]))
+
+    assert {:error, :rollback} = advance.(second, first)
+    {:ok, shorter} = Checkpoint.issue(host_id(), key)
+    assert shorter["sequence"] < second["sequence"]
+    assert {:error, :rollback} = advance.(second, shorter)
+
+    {:ok, replacement} = Checkpoint.issue(host_id(), key)
+    assert replacement["sequence"] == second["sequence"]
+    assert {:error, :divergent_history} = advance.(second, replacement)
+
+    {:ok, longer} = Checkpoint.issue(host_id(), key)
+    assert {:error, :divergent_history} = advance.(second, longer)
+
+    # The limit: a reader that saved only the first checkpoint cannot know that
+    # anything after it was lost.
+    assert :ok = advance.(first, longer)
+  end
+
+  test "removing sealed content leaves the chain and its proofs intact", %{
+    public: public,
+    key: key,
+    second: second
+  } do
+    provision_reader()
+    {:ok, content} = Content.seal("output")
+    {:ok, entry} = Journal.append(%{kind: "capability_outcome", content: content})
+    {:ok, before} = Checkpoint.issue(host_id(), key)
+    drop_contents()
+    assert Repo.aggregate(Content, :count) == 0
+    assert Repo.get!(Entry, entry.sequence).content_sha256 == Content.digest(content)
+    {:ok, later} = Checkpoint.issue(host_id(), key)
+    assert Journal.verify_chain() == {:ok, later["sequence"]}
+    advance = &Checkpoint.advance(host_id(), public, &1, &2, documents(&1["sequence"]))
+    assert :ok = advance.(second, later)
+    assert :ok = advance.(before, later)
   end
 
   test "a checkpoint covers racing appends with bounded work inside the writer", %{

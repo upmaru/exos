@@ -17,7 +17,7 @@ See [single-step replay evidence and remaining integration work](implementation.
 
 ## 3. Tamper evidence
 
-- [ ] 3.1 Extend the existing hash chain with externally retained signed checkpoints. Independently alter target, principal, gateway, execution and step links. Verify rollback below a saved checkpoint, divergent history, missing proof and reordered entries are reported. Demonstrate the unwitnessed suffix limitation. Verify continuity after content removal and a verified prefix cut.
+- [x] 3.1 Extend the existing hash chain with externally retained signed checkpoints. Independently alter target, principal, gateway, execution and step links. Verify rollback below a saved checkpoint, divergent history, missing proof and reordered entries are reported. Demonstrate the unwitnessed suffix limitation. Verify continuity after content removal and a verified prefix cut. [Evidence](implementation.md#tamper-evidence-31)
 
 ## 4. Ungoverned changes
 

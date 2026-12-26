@@ -1,6 +1,8 @@
 defmodule ExOS.Web.ExecutionControllerTest do
   use ExOS.ConnCase
 
+  import ExOS.JournalFixtures, only: [cut!: 4, drop_contents: 0, expire_claims: 0]
+
   alias ExOS.{Admission, Dispatcher, Executions, GatewayReadFixture, Journal, Repo, UUIDv7}
   alias ExOS.Assertion.Headers
   alias ExOS.Capability.{Approval, Approvals, Audit, Registry, Runtime}
@@ -895,6 +897,41 @@ defmodule ExOS.Web.ExecutionControllerTest do
     assert {:ok, 7} = Journal.verify_chain()
     assert {:ok, 7} = Replay.rebuild()
     assert json_response(submit(key), 202) == closed
+  end
+
+  test "a receipt removed by a verified cut never lets its dispatch run again", %{key: key} do
+    GatewayReadFixture.install()
+    id = json_response(read(key), 202)["execution_id"]
+    assert_received {:read, _, _}
+    drop_contents()
+    expire_claims()
+    cut!(host_id(), keypair(), key, Repo.get!(Execution, id).journal_sequence)
+    assert is_nil(Repo.get(Execution, id))
+
+    assert %{"error" => %{"code" => "dispatch_conflict"}} = json_response(read(key), 409)
+    assert json_response(status(key, "/executions/" <> id), 404)
+    refute_received {:read, _, _}
+    assert Repo.aggregate(Execution, :count) == 0
+    assert {:ok, _} = Replay.verify()
+  end
+
+  test "a conflicting receipt never grants access to another caller's execution", %{key: key} do
+    id = json_response(submit(key), 202)["execution_id"]
+    path = "/executions/" <> id
+    record = Repo.get!(Execution, id)
+
+    for {field, value, caller} <- [
+          {:principal, "other", %{"principal" => "other"}},
+          {:gateway, "other", %{}},
+          {:target, "other", %{}},
+          {:step_id, "other", %{}}
+        ] do
+      Repo.update_all(Execution, set: [{field, value}])
+      refute status(key, path, caller).status == 200
+      refute status(key, "/journal", caller).resp_body =~ id
+      Repo.update_all(Execution, set: [{field, Map.fetch!(record, field)}])
+      assert json_response(status(key, path), 200)
+    end
   end
 
   test "a failed receipt insert rolls back its journal entry", %{key: key} do

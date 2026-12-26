@@ -1,7 +1,8 @@
 defmodule ExOS.Journal.Replay do
   @moduledoc """
   Recover the existing single-step execution and approval projections from
-  genesis. Never dispatch, authorize, consume an assertion or call a provider.
+  genesis, or from the latest cut once its snapshot digest is verified. Never
+  dispatch, authorize, consume an assertion or call a provider.
   The complete pass runs under the SQLite writer lock. A failure restores the
   previous projections. The writer deadline also bounds maintenance.
   """
@@ -9,16 +10,17 @@ defmodule ExOS.Journal.Replay do
   alias ExOS.Capability.Approval
   alias ExOS.Executions.Execution
   alias ExOS.{Journal, Repo}
-  alias ExOS.Journal.{Entry, Projection, Writer}
+  alias ExOS.Journal.{Cut, Entry, Projection, Writer}
 
   @maintenance [start_within: 5_000, timeout: 600_000]
 
   def verify, do: Writer.run(fn -> run(:verify) end, @maintenance)
   def rebuild, do: Writer.run(fn -> run(:rebuild) end, @maintenance)
 
+  # Runs inside the migration that precedes cuts, so there is no table for them yet.
   @doc false
   def upgrade!(append) do
-    {:ok, through} = Journal.verify_chain()
+    {:ok, through} = verify_genesis()
 
     for {schema, kind, key} <- [
           {Execution, "execution_recorded", "dispatch_id"},
@@ -27,8 +29,15 @@ defmodule ExOS.Journal.Replay do
       each_source(kind, through, &bind(&1, schema, key, append))
     end
 
-    {:ok, _} = run(:verify)
+    {:ok, through} = verify_genesis()
+    {:ok, _} = project(through, :verify)
     :ok
+  end
+
+  defp verify_genesis do
+    with {:ok, {through, _}} <-
+           Journal.verified_tip({0, Cut.genesis().entry_hash}, &Cut.genesis/0),
+         do: {:ok, through}
   end
 
   defp bind(entry, schema, key, append) do
@@ -70,12 +79,16 @@ defmodule ExOS.Journal.Replay do
   end
 
   defp run(mode) do
-    with {:ok, through} <- Journal.verify_chain() do
-      reject_orphans!()
-      restore(Execution, "execution_recorded", "execution_id", through, mode)
-      restore(Approval, "approval_requested", "approval_id", through, mode)
-      {:ok, through}
-    end
+    with {:ok, through} <- Journal.verify_chain(),
+         :ok <- Cut.verify(Cut.current()),
+         do: project(through, mode)
+  end
+
+  defp project(through, mode) do
+    reject_orphans!()
+    restore(Execution, "execution_recorded", "execution_id", through, mode)
+    restore(Approval, "approval_requested", "approval_id", through, mode)
+    {:ok, through}
   end
 
   # An index lookup per source would otherwise miss a dangling transition
