@@ -224,6 +224,8 @@ config :exos, ExOS.Capability.Audit, %{
 }
 ```
 
+The active [deployment policy](deployment-policy.md#who-the-owner-can-name) can name an operator reader instead of this grant. The scope is still required.
+
 From trusted operator code, pass the correlation ID from the dispatch response.
 
 ```elixir

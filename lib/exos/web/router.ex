@@ -7,11 +7,19 @@ defmodule ExOS.Web.Router do
 
   use Phoenix.Router, helpers: false
 
+  alias ExOS.Policy.Store
+  alias ExOS.Web.ErrorJSON
+
   # Only matched context routes may consume a delivery or decode a body.
   # Unknown routes, including MCP requests, never enter the parser.
   pipeline :delivery do
     plug(ExOS.Web.Receiver)
     plug(ExOS.Web.Body)
+  end
+
+  # Without a policy mode these routes do not exist, so they consume no delivery.
+  pipeline :policy do
+    plug(:policy_configured)
   end
 
   scope "/", ExOS.Web do
@@ -30,5 +38,23 @@ defmodule ExOS.Web.Router do
     post("/catalog/search", CatalogController, :search)
     post("/executions", ExecutionController, :create)
     get("/executions/:id", ExecutionController, :show)
+  end
+
+  scope "/", ExOS.Web do
+    pipe_through([:policy, :delivery])
+
+    get("/policy", PolicyController, :show)
+    put("/policy/owner-grants", PolicyController, :replace)
+  end
+
+  defp policy_configured(conn, _) do
+    if Store.configured?() do
+      conn
+    else
+      conn
+      |> Plug.Conn.put_status(404)
+      |> Phoenix.Controller.json(ErrorJSON.render("404.json", %{}))
+      |> Plug.Conn.halt()
+    end
   end
 end

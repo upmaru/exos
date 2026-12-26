@@ -102,6 +102,12 @@ defmodule ExOS.Policy do
   def identity(%__MODULE__{layers: [document]}),
     do: Map.take(document, [:issuer, :revision, :digest])
 
+  @doc "The identity as journal metadata."
+  @spec evidence(t()) :: %{String.t() => map()}
+  def evidence(policy) do
+    %{"policy" => Map.new(identity(policy), fn {key, value} -> {Atom.to_string(key), value} end)}
+  end
+
   @doc """
   Decides one request at `now` (Unix ms). `approval` is a verified, unspent approval
   or `nil`. One that does not fit this exact request counts as none.
