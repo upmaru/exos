@@ -1,0 +1,23 @@
+defmodule ExOS.Policy.Installation do
+  @moduledoc """
+  One selection of a policy mode, authority, target and enrollment generation.
+
+  Changing any of them ends the installation, and with it the policy, enrollment
+  and approvals that belonged to it. Ended rows stay, so an ended enrollment
+  generation cannot come back.
+  """
+  use ExOS.Schema
+
+  schema "policy_installations" do
+    field :mode, Ecto.Enum, values: [:baseline, :enrolled, :standalone]
+    field :issuer, :string
+    field :target, :string
+    field :generation, :integer
+    field :clock_high_water, :integer
+    field :clock_suspect, :integer, default: 0
+    field :started_at, :integer
+    field :ended_at, :integer
+  end
+
+  @type t :: %__MODULE__{}
+end

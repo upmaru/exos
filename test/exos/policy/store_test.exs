@@ -1,0 +1,774 @@
+defmodule ExOS.Policy.StoreTest do
+  use ExOS.DataCase
+
+  import ExOS.PolicyFixtures
+
+  alias ExOS.{CanonicalJSON, Policy, PolicyContinuity}
+  alias ExOS.Journal.Writer
+  alias ExOS.Policy.{Authority, Installation, Revision, Settings, Store}
+  alias Teals.MLDSA65
+
+  @now 1_800_000_000_000
+  @minute 60_000
+
+  setup do
+    clock = :atomics.new(1, signed: true)
+    :atomics.put(clock, 1, @now)
+    {public, private} = keypair()
+    Process.put(:clock, clock)
+    Process.put(:authority, private)
+    {:ok, public: public}
+  end
+
+  # Helpers. A restart keeps the database and loses everything in memory.
+
+  defp advance(ms), do: :atomics.add(Process.get(:clock), 1, ms)
+
+  defp start(options) do
+    clock = Process.get(:clock)
+    options = Keyword.put(options, :clock, fn -> :atomics.get(clock, 1) end)
+    start_supervised!({Store, options})
+  end
+
+  defp restart(options) do
+    stop_supervised!(Store)
+    start(options)
+  end
+
+  defp enrolled(public, overrides \\ []) do
+    Keyword.merge(
+      [
+        mode: :enrolled,
+        issuer: "opsmaru",
+        target: target(),
+        generation: 3,
+        keys: %{"k1" => public}
+      ],
+      overrides
+    )
+  end
+
+  defp baseline, do: [mode: :baseline, issuer: "macus", target: target()]
+  defp standalone, do: [mode: :standalone, issuer: "operator", target: target()]
+
+  defp evidence(_) do
+    evidence = start_supervised!(PolicyContinuity)
+    {:ok, evidence: evidence, continuity: {PolicyContinuity, evidence}}
+  end
+
+  defp json(kind, overrides), do: kind |> fields(overrides) |> Jason.encode!()
+
+  defp sign(bytes, private \\ Process.get(:authority), key_id \\ "k1") do
+    {:ok, signature} = MLDSA65.sign(private, Authority.policy_message(bytes))
+    %{key_id: key_id, signature: signature}
+  end
+
+  defp activate_central(overrides \\ %{}) do
+    bytes = json("central", Map.merge(%{"expires_at" => @now + 60 * @minute}, overrides))
+    Store.activate(bytes, sign(bytes))
+  end
+
+  defp revoke(revision), do: activate_central(%{"revision" => revision, "grants" => []})
+
+  # What the authority answers: its current revision, bound to the challenge.
+  defp answer(overrides \\ %{}, private \\ Process.get(:authority)) do
+    {:ok, challenge} = Store.challenge()
+    %{revision: revision, digest: digest} = newest()
+
+    payload =
+      challenge
+      |> Map.merge(%{
+        "revision" => revision,
+        "digest" => digest,
+        "issued_at" => :atomics.get(Process.get(:clock), 1)
+      })
+      |> Map.merge(overrides)
+      |> CanonicalJSON.encode!()
+
+    {:ok, signature} = MLDSA65.sign(private, Authority.confirmation_message(payload))
+    {payload, %{key_id: "k1", signature: signature}}
+  end
+
+  defp confirm(overrides \\ %{}) do
+    {payload, signature} = answer(overrides)
+    Store.confirm(payload, signature)
+  end
+
+  defp newest, do: Repo.one(from r in Revision, order_by: [desc: r.revision], limit: 1)
+  defp installation, do: Repo.one!(from i in Installation, where: is_nil(i.ended_at))
+
+  defp decide(plan \\ plan()) do
+    {:ok, policy} = Store.current()
+    Policy.evaluate(policy, plan, nil, :atomics.get(Process.get(:clock), 1))
+  end
+
+  # A disk snapshot holds both tables, the clock mark included.
+  defp snapshot do
+    for table <- ~w(policy_installations policy_revisions) do
+      %{columns: columns, rows: rows} = Repo.query!("SELECT * FROM #{table}")
+      {table, columns, rows}
+    end
+  end
+
+  defp restore(tables) do
+    for {table, _, _} <- Enum.reverse(tables), do: Repo.query!("DELETE FROM #{table}")
+
+    for {table, columns, rows} <- tables, row <- rows do
+      marks = Enum.map_join(columns, ", ", fn _ -> "?" end)
+      Repo.query!("INSERT INTO #{table} (#{Enum.join(columns, ", ")}) VALUES (#{marks})", row)
+    end
+  end
+
+  defp enroll(public, options \\ []) do
+    options = enrolled(public, options)
+    start(options)
+    assert {:ok, :activated} = activate_central()
+    assert :ok = confirm()
+    options
+  end
+
+  describe "verified activation" do
+    test "a confirmed central policy is in force with its identity", %{public: public} do
+      enroll(public)
+      assert {:ok, policy} = Store.current()
+      assert policy.mode == :enrolled and policy.generation == 3
+      assert policy.installation == installation().id
+
+      assert Policy.identity(policy) ==
+               %{issuer: "opsmaru", revision: 1, digest: newest().digest}
+
+      assert {:allow, _} = decide()
+    end
+
+    test "a refused replacement keeps the active policy", %{public: public} do
+      enroll(public)
+      {:ok, before} = Store.current()
+      {_, stranger} = keypair()
+      good = json("central", %{"revision" => 2})
+      altered = String.replace(good, "container", "virtual-machine")
+      assert altered != good
+
+      for {bytes, signature, reason} <- [
+            {good, nil, :policy_untrusted},
+            {good, sign(good, stranger), :policy_untrusted},
+            {good, sign(good, Process.get(:authority), "k2"), :policy_untrusted},
+            {altered, sign(good), :policy_untrusted},
+            {"{", sign("{"), :policy_malformed},
+            {json("standalone", %{}), nil, :policy_wrong_mode},
+            {json("owner_grants", %{}), nil, :policy_wrong_mode}
+          ] do
+        assert {:error, ^reason} = Store.activate(bytes, signature)
+      end
+
+      # These carry the authority's own valid signature.
+      for {change, reason} <- [
+            {%{"issuer" => "other"}, :policy_wrong_issuer},
+            {%{"target" => "exos-vz-2"}, :policy_wrong_target},
+            {%{"generation" => 2}, :policy_wrong_generation},
+            {%{"generation" => 4}, :policy_wrong_generation},
+            {%{"format" => "exos-policy/2"}, :policy_format_unsupported},
+            {%{"expires_at" => @now}, :policy_not_valid},
+            {%{"not_before" => @now + 1}, :policy_not_valid},
+            {%{"comment" => "no"}, :policy_malformed}
+          ] do
+        assert {:error, ^reason} = activate_central(Map.put(change, "revision", 2))
+      end
+
+      assert {:ok, ^before} = Store.current()
+      assert Repo.aggregate(Revision, :count) == 1
+    end
+
+    test "a confirmation cannot pass as a policy signature", %{public: public} do
+      start(enrolled(public))
+      bytes = json("central", %{})
+
+      {:ok, signature} =
+        MLDSA65.sign(Process.get(:authority), Authority.confirmation_message(bytes))
+
+      assert {:error, :policy_untrusted} =
+               Store.activate(bytes, %{key_id: "k1", signature: signature})
+    end
+
+    test "one revision has one meaning", %{public: public} do
+      enroll(public)
+      assert {:ok, :activated} = activate_central(%{"revision" => 5})
+      {:ok, active} = Store.current()
+
+      # Reinstalling is idempotent, whatever the layout of the same content.
+      assert {:ok, :unchanged} = activate_central(%{"revision" => 5})
+
+      pretty =
+        "central"
+        |> fields(%{"revision" => 5, "expires_at" => @now + 60 * @minute})
+        |> Jason.encode!(pretty: true)
+
+      assert {:ok, :unchanged} = Store.activate(pretty, sign(pretty))
+      assert {:ok, ^active} = Store.current()
+
+      assert {:error, :policy_revision_conflict} =
+               activate_central(%{"revision" => 5, "grants" => []})
+
+      for revision <- [1, 4],
+          do: assert({:error, :policy_older} = activate_central(%{"revision" => revision}))
+
+      assert {:ok, ^active} = Store.current()
+      assert Repo.aggregate(Revision, :count) == 2
+    end
+
+    test "a revocation after discovery denies the next decision", %{public: public} do
+      enroll(public)
+      assert {:allow, _} = decide()
+      assert {:ok, :activated} = revoke(2)
+      assert {:deny, %{reason: :operation_not_granted}} = decide()
+      assert {:error, :policy_older} = activate_central()
+      assert {:deny, _} = decide()
+    end
+
+    test "concurrent documents for one revision activate exactly one", %{public: public} do
+      enroll(public)
+
+      documents =
+        for n <- 1..8 do
+          bytes =
+            json("central", %{
+              "revision" => 2,
+              "grants" => [grant(%{"projects" => ["p#{n}"]})]
+            })
+
+          {bytes, sign(bytes)}
+        end
+
+      results =
+        documents
+        |> Task.async_stream(fn {bytes, signature} -> Store.activate(bytes, signature) end)
+        |> Enum.map(fn {:ok, result} -> result end)
+
+      assert Enum.count(results, &(&1 == {:ok, :activated})) == 1
+      assert Enum.count(results, &(&1 == {:error, :policy_revision_conflict})) == 7
+    end
+
+    test "a failed write leaves the active policy alone", %{public: public} do
+      enroll(public)
+      {:ok, before} = Store.current()
+
+      Repo.query!("""
+      CREATE TRIGGER fail_revision BEFORE INSERT ON policy_revisions
+      BEGIN SELECT RAISE(ABORT, 'disk full'); END
+      """)
+
+      assert {:error, :policy_unavailable} = revoke(2)
+      Repo.query!("DROP TRIGGER fail_revision")
+      assert {:ok, ^before} = Store.current()
+      assert {:ok, :activated} = revoke(2)
+    end
+
+    test "an admission inside the writer sees every committed activation", %{public: public} do
+      enroll(public)
+      assert {:ok, :activated} = revoke(2)
+
+      # The store is blocked, so an answer cannot come from its process.
+      :sys.suspend(Store)
+      assert {:ok, {:ok, policy}} = Writer.run(fn -> {:ok, Store.current()} end)
+      :sys.resume(Store)
+      assert Policy.identity(policy).revision == 2
+    end
+  end
+
+  describe "restart" do
+    test "without continuity evidence an enrolled host has to refresh online",
+         %{public: public} do
+      options = enroll(public)
+      restart(options)
+      assert {:error, :policy_unconfirmed} = Store.current()
+
+      # Delivering a stored or newer document again is not proof that it is current.
+      assert {:ok, :unchanged} = activate_central()
+      assert {:error, :policy_unconfirmed} = Store.current()
+      assert {:ok, :activated} = activate_central(%{"revision" => 2})
+      assert {:error, :policy_unconfirmed} = Store.current()
+
+      assert :ok = confirm()
+      assert {:allow, _} = decide()
+    end
+
+    test "a confirmation proves only the exact current revision, once", %{public: public} do
+      options = enroll(public)
+      {_, stranger} = keypair()
+      captured = answer()
+      assert :ok = Store.confirm(elem(captured, 0), elem(captured, 1))
+      restart(options)
+
+      assert {:error, :confirmation_mismatch} =
+               Store.confirm(elem(captured, 0), elem(captured, 1))
+
+      {payload, signature} = answer(%{}, stranger)
+      assert {:error, :policy_untrusted} = Store.confirm(payload, signature)
+
+      {payload, _} = answer()
+      assert {:error, :policy_untrusted} = Store.confirm(payload, sign(payload))
+
+      for {change, reason} <- [
+            {%{"nonce" => "other"}, :confirmation_mismatch},
+            {%{"issuer" => "other"}, :confirmation_mismatch},
+            {%{"target" => "exos-vz-2"}, :confirmation_mismatch},
+            {%{"generation" => 2}, :confirmation_mismatch},
+            {%{"installation" => "other"}, :confirmation_mismatch},
+            {%{"issued_at" => @now - 300_001}, :clock_unreliable},
+            {%{"issued_at" => @now + 300_001}, :clock_unreliable},
+            {%{"revision" => 2}, :policy_superseded},
+            {%{"digest" => "sha256:other"}, :policy_superseded},
+            {%{"extra" => 1}, :confirmation_malformed},
+            {%{"revision" => "1"}, :confirmation_malformed}
+          ] do
+        assert {:error, ^reason} = confirm(change)
+        assert {:error, :policy_unconfirmed} = Store.current()
+      end
+
+      # An answer is spent once, and only the latest challenge counts.
+      {payload, signature} = answer()
+      {:ok, _} = Store.challenge()
+      assert {:error, :confirmation_mismatch} = Store.confirm(payload, signature)
+      assert {:error, :policy_unconfirmed} = Store.current()
+      {payload, signature} = answer()
+      assert :ok = Store.confirm(payload, signature)
+      assert {:error, :confirmation_mismatch} = Store.confirm(payload, signature)
+      assert {:ok, _} = Store.current()
+    end
+
+    test "an authority that names a newer revision stops the older one", %{public: public} do
+      enroll(public)
+      assert {:error, :policy_superseded} = confirm(%{"revision" => 2})
+      assert {:error, :policy_unconfirmed} = Store.current()
+      assert {:ok, :activated} = revoke(2)
+      assert :ok = confirm()
+      assert {:deny, _} = decide()
+    end
+
+    test "stored policy that was altered is not used", %{public: public} do
+      enroll(public)
+
+      for change <- [
+            "document = replace(document, 'container', 'virtual-machine')",
+            "document = replace(document, '1800003600000', '1900003600000')",
+            "signature = NULL, key_id = NULL",
+            "revision = 7"
+          ] do
+        saved = snapshot()
+        Repo.query!("UPDATE policy_revisions SET #{change}")
+        restart(enrolled(public))
+        assert {:error, :policy_untrusted} = Store.current()
+        restore(saved)
+      end
+
+      # Removing the authority's key ends its policy too.
+      {other, _} = keypair()
+      restart(enrolled(other))
+      assert {:error, :policy_untrusted} = Store.current()
+    end
+  end
+
+  describe "with continuity evidence" do
+    setup :evidence
+
+    test "a disconnected restart keeps the policy until it expires",
+         %{public: public, continuity: continuity, evidence: evidence} do
+      options = enroll(public, continuity: continuity)
+      installation = installation().id
+
+      assert {:ok, %{revision: 1, generation: 3, installation: ^installation}} =
+               PolicyContinuity.held(evidence)
+
+      advance(59 * @minute)
+      restart(options)
+      assert {:allow, _} = decide()
+
+      # It expires while the host is down.
+      stop_supervised!(Store)
+      advance(@minute)
+      start(options)
+      assert {:error, :policy_not_valid} = Store.current()
+
+      # It also expires while the host is up, and a refresh cannot extend it.
+      assert :ok = confirm()
+      assert {:error, :policy_not_valid} = Store.current()
+
+      assert {:ok, :activated} =
+               activate_central(%{"revision" => 2, "expires_at" => @now + 120 * @minute})
+
+      assert {:allow, _} = decide()
+    end
+
+    test "a snapshot from before a revocation cannot bring the grant back",
+         %{public: public, continuity: continuity} do
+      options = enroll(public, continuity: continuity)
+      before = snapshot()
+      advance(@minute)
+      assert {:ok, :activated} = revoke(2)
+
+      # The clock still advances, so the restored mark looks fine.
+      stop_supervised!(Store)
+      restore(before)
+      advance(@minute)
+      start(options)
+      assert newest().revision == 1
+      assert {:error, :policy_unconfirmed} = Store.current()
+
+      # Nor can delivering the old document again, or an authentic one in between.
+      assert {:error, :policy_older} = activate_central()
+      assert {:error, :policy_unconfirmed} = Store.current()
+      assert {:error, :policy_revision_conflict} = activate_central(%{"revision" => 2})
+
+      assert {:ok, :activated} = revoke(2)
+      assert :ok = confirm()
+      assert {:deny, _} = decide()
+    end
+
+    test "evidence is raised before the policy, and a failure stops the old one",
+         %{public: public, continuity: continuity, evidence: evidence} do
+      options = enroll(public, continuity: continuity)
+
+      for failure <- [:write, :read, :raise] do
+        PolicyContinuity.fail(evidence, failure)
+        assert {:error, :continuity_unavailable} = revoke(2)
+        assert {:error, :policy_unconfirmed} = Store.current()
+        assert newest().revision == 1
+        PolicyContinuity.fail(evidence, nil)
+        restart(options)
+        assert {:ok, _} = Store.current()
+      end
+
+      # The evidence moved but the database write failed. The old policy cannot
+      # resume after a restart.
+      Repo.query!("""
+      CREATE TRIGGER fail_revision BEFORE INSERT ON policy_revisions
+      BEGIN SELECT RAISE(ABORT, 'disk full'); END
+      """)
+
+      assert {:error, :policy_unavailable} = revoke(2)
+      Repo.query!("DROP TRIGGER fail_revision")
+      assert {:ok, %{revision: 2}} = PolicyContinuity.held(evidence)
+      restart(options)
+      assert {:error, :policy_unconfirmed} = Store.current()
+    end
+
+    test "unreadable or missing evidence needs a refresh, which restores it",
+         %{public: public, continuity: continuity, evidence: evidence} do
+      options = enroll(public, continuity: continuity)
+
+      PolicyContinuity.fail(evidence, :read)
+      restart(options)
+      assert {:error, :policy_unconfirmed} = Store.current()
+      assert {:error, :continuity_unavailable} = confirm()
+      PolicyContinuity.fail(evidence, nil)
+
+      PolicyContinuity.set(evidence, :none)
+      restart(options)
+      assert {:error, :policy_unconfirmed} = Store.current()
+
+      # An unconfirmed document must not create evidence for itself.
+      assert {:ok, :activated} = activate_central(%{"revision" => 2})
+      assert PolicyContinuity.held(evidence) == :none
+      restart(options)
+      assert {:error, :policy_unconfirmed} = Store.current()
+
+      assert :ok = confirm()
+      assert {:ok, %{revision: 2}} = PolicyContinuity.held(evidence)
+      restart(options)
+      assert {:ok, _} = Store.current()
+    end
+
+    test "lost storage needs a new enrollment generation",
+         %{public: public, continuity: continuity} do
+      options = enroll(public, continuity: continuity)
+      assert {:ok, :activated} = activate_central(%{"revision" => 9})
+      stop_supervised!(Store)
+      Repo.delete_all(Revision)
+      Repo.delete_all(Installation)
+
+      for _ <- 1..2 do
+        start(options)
+        assert {:error, :enrollment_lost} = Store.current()
+        assert {:error, :enrollment_lost} = activate_central(%{"revision" => 10})
+        assert {:error, :enrollment_lost} = Store.challenge()
+        stop_supervised!(Store)
+      end
+
+      # A new generation starts its own revisions and refuses the old ones.
+      start(Keyword.put(options, :generation, 4))
+      assert {:error, :policy_wrong_generation} = activate_central(%{"revision" => 10})
+      assert {:ok, :activated} = activate_central(%{"generation" => 4})
+      assert :ok = confirm()
+      assert {:allow, _} = decide()
+
+      # The previous generation cannot return.
+      restart(options)
+      assert {:error, :enrollment_ended} = Store.current()
+    end
+
+    test "evidence of a newer enrollment stops an older one on lost storage",
+         %{public: public, continuity: continuity, evidence: evidence} do
+      options = enroll(public, continuity: continuity, generation: 3)
+      {:ok, held} = PolicyContinuity.held(evidence)
+      newer = {:ok, %{held | generation: 4}}
+      PolicyContinuity.set(evidence, newer)
+      stop_supervised!(Store)
+      Repo.delete_all(Revision)
+      Repo.delete_all(Installation)
+
+      start(options)
+      assert {:error, :enrollment_lost} = Store.current()
+      assert {:error, :enrollment_lost} = activate_central()
+      assert PolicyContinuity.held(evidence) == newer
+    end
+  end
+
+  describe "clock" do
+    setup :evidence
+
+    test "a clock behind the persisted mark stops the policy until a refresh",
+         %{public: public, continuity: continuity} do
+      options = enroll(public, continuity: continuity)
+      advance(10 * @minute)
+      send(Store, :tick)
+      :sys.get_state(Store)
+      assert installation().clock_high_water == @now + 10 * @minute
+
+      advance(-1)
+      assert {:error, :clock_unreliable} = Store.current()
+      :sys.get_state(Store)
+
+      # Neither the right time, a restart nor another document clears it.
+      advance(@minute)
+      assert {:error, :clock_unreliable} = Store.current()
+      restart(options)
+      assert {:error, :clock_unreliable} = Store.current()
+      assert {:ok, :activated} = activate_central(%{"revision" => 2})
+      assert {:error, :clock_unreliable} = Store.current()
+
+      assert :ok = confirm()
+      assert {:allow, _} = decide()
+    end
+
+    test "a clock moved back while the host was down is noticed",
+         %{public: public, continuity: continuity} do
+      options = enroll(public, continuity: continuity)
+      stop_supervised!(Store)
+      advance(-@minute)
+      start(options)
+      assert {:error, :clock_unreliable} = Store.current()
+
+      # A refresh fails while the clock disagrees with the authority's.
+      assert {:error, :clock_unreliable} = confirm(%{"issued_at" => @now + 10 * @minute})
+      assert :ok = confirm()
+      assert {:allow, _} = decide()
+      assert installation().clock_high_water == @now - @minute
+    end
+
+    test "the tick notices it without a caller", %{public: public} do
+      enroll(public)
+      advance(-1)
+      send(Store, :tick)
+      :sys.get_state(Store)
+      assert installation().clock_suspect == 1
+      advance(1)
+      assert {:error, :clock_unreliable} = Store.current()
+    end
+
+    test "local policy with an expiry is refreshed by provisioning it again" do
+      bytes = json("standalone", %{"expires_at" => @now + 10 * @minute})
+      start(standalone())
+      assert {:ok, :activated} = Store.activate(bytes)
+      assert {:allow, _} = decide()
+      advance(-1)
+      assert {:error, :clock_unreliable} = Store.current()
+      :sys.get_state(Store)
+      assert {:ok, :unchanged} = Store.activate(bytes)
+      assert {:allow, _} = decide()
+      advance(10 * @minute + 1)
+      assert {:error, :policy_not_valid} = Store.current()
+    end
+  end
+
+  describe "modes" do
+    test "without a configured mode there is no policy" do
+      assert :ignore = Store.start_link([])
+      assert {:error, :policy_unconfigured} = Store.current()
+      assert {:error, :policy_unconfigured} = Store.activate(json("standalone", %{}))
+    end
+
+    test "invalid settings give no policy and keep core running", %{public: public} do
+      for options <- [
+            [mode: :other, issuer: "macus", target: "t"],
+            Keyword.delete(standalone(), :issuer),
+            Keyword.put(standalone(), :target, "two words"),
+            Keyword.put(standalone(), :generation, 1),
+            Keyword.put(standalone(), :unknown, 1),
+            Keyword.put(standalone(), :continuity, {PolicyContinuity, nil}),
+            enrolled(public, generation: 0),
+            enrolled(public, keys: %{}),
+            enrolled(public, keys: %{"k1" => "short"}),
+            enrolled(public, continuity: {Enum, nil})
+          ] do
+        assert {:error, :policy_settings_invalid} = Settings.parse(options)
+        start(options)
+        assert {:error, :policy_settings_invalid} = Store.current()
+        assert {:error, :policy_settings_invalid} = Store.activate("{}")
+        stop_supervised!(Store)
+      end
+    end
+
+    test "standalone policy survives a restart with no central connection" do
+      start(standalone())
+      assert {:error, :policy_incomplete} = Store.current()
+      assert {:ok, :activated} = Store.activate(json("standalone", %{}))
+      assert {:error, :policy_wrong_mode} = Store.challenge()
+      restart(standalone())
+      assert {:allow, _} = decide()
+    end
+
+    test "a mode change discards the policy, the enrollment and their approvals",
+         %{public: public} do
+      options = enroll(public)
+      {:ok, old} = Store.current()
+
+      restart(standalone())
+      assert {:error, :policy_incomplete} = Store.current()
+      assert {:error, :policy_wrong_mode} = activate_central(%{"revision" => 2})
+      strict = %{"grants" => [grant(%{"approval" => "always"})]}
+      assert {:ok, :activated} = Store.activate(json("standalone", strict))
+      {:ok, new} = Store.current()
+
+      approval = approval(%{installation: old.installation, generation: nil})
+      assert {:approval_required, _} = Policy.evaluate(new, plan(), approval, @now)
+      approval = %{approval | installation: new.installation}
+      assert {:allow, _} = Policy.evaluate(new, plan(), approval, @now)
+
+      # The old enrollment is over. Only a new generation can follow it.
+      restart(options)
+      assert {:error, :enrollment_ended} = Store.current()
+      assert {:error, :enrollment_ended} = activate_central(%{"revision" => 2})
+      restart(Keyword.put(options, :generation, 4))
+      assert {:error, :policy_incomplete} = Store.current()
+    end
+
+    test "revision numbers stay used across a mode change" do
+      start(standalone())
+      five = json("standalone", %{"revision" => 5})
+      assert {:ok, :activated} = Store.activate(five)
+      restart(baseline())
+      restart(standalone())
+      assert {:error, :policy_incomplete} = Store.current()
+      assert {:error, :policy_older} = Store.activate(json("standalone", %{"revision" => 4}))
+
+      assert {:error, :policy_revision_conflict} =
+               Store.activate(json("standalone", %{"revision" => 5, "grants" => []}))
+
+      assert {:ok, :activated} = Store.activate(five)
+      assert {:allow, _} = decide()
+    end
+  end
+
+  describe "baseline mode" do
+    setup do
+      start(baseline())
+      :ok
+    end
+
+    defp grants(overrides), do: %{"grants" => [grant(overrides)]}
+
+    test "needs both documents and names both in its identity" do
+      owner = json("owner_grants", %{})
+      assert {:error, :policy_incomplete} = Store.activate_owner_grants(owner, "owner")
+      assert {:ok, :activated} = Store.activate(json("baseline", %{}))
+      assert {:error, :policy_incomplete} = Store.current()
+      assert {:ok, :activated} = Store.activate_owner_grants(owner, "owner")
+      assert {:ok, first} = Store.current()
+      assert %{baseline_revision: 1, owner_grants_revision: 1} = Policy.identity(first)
+
+      withdrawn = json("owner_grants", %{"revision" => 2, "grants" => []})
+      assert {:ok, :activated} = Store.activate_owner_grants(withdrawn, "owner")
+      assert {:ok, second} = Store.current()
+      assert %{baseline_revision: 1, owner_grants_revision: 2} = Policy.identity(second)
+      refute Policy.identity(first).digest == Policy.identity(second).digest
+      assert {:deny, %{layer: :owner_grants}} = decide()
+      assert {:error, :policy_older} = Store.activate_owner_grants(owner, "owner")
+    end
+
+    test "only a designated owner declares owner grants, under the owner's own name" do
+      {:ok, :activated} = Store.activate(json("baseline", %{"owners" => ["owner", "second"]}))
+      owner = json("owner_grants", %{})
+      agent = json("owner_grants", %{"issuer" => "agent:claude"})
+
+      assert {:error, :policy_wrong_issuer} = Store.activate_owner_grants(owner, "agent:claude")
+      assert {:error, :policy_wrong_issuer} = Store.activate_owner_grants(owner, "second")
+      assert {:error, :policy_wrong_issuer} = Store.activate_owner_grants(agent, "agent:claude")
+
+      assert {:error, :policy_wrong_mode} =
+               Store.activate_owner_grants(json("baseline", %{"revision" => 2}), "owner")
+
+      assert {:error, :policy_wrong_target} =
+               Store.activate_owner_grants(json("owner_grants", %{"target" => "other"}), "owner")
+
+      # Owners share one revision sequence.
+      assert {:ok, :activated} = Store.activate_owner_grants(owner, "owner")
+      second = json("owner_grants", %{"issuer" => "second"})
+      assert {:error, :policy_revision_conflict} = Store.activate_owner_grants(second, "second")
+    end
+
+    test "the provisioner's path does not accept owner grants, even under its own name" do
+      {:ok, :activated} = Store.activate(json("baseline", %{}))
+      own = json("owner_grants", %{"issuer" => "macus"})
+      assert {:error, :policy_wrong_mode} = Store.activate(own)
+      assert {:error, :policy_incomplete} = Store.current()
+    end
+
+    test "owner grants outside the baseline are refused whole, with their names" do
+      {:ok, :activated} = Store.activate(json("baseline", %{}))
+      {:ok, :activated} = Store.activate_owner_grants(json("owner_grants", %{}), "owner")
+      {:ok, before} = Store.current()
+      [approver] = fields("owner_grants")["approvers"]
+
+      for {change, entry, fields} <- [
+            {grants(%{"operations" => ["incus_instance_delete"]}), "grants/agents-create",
+             [:operations]},
+            {grants(%{"projects" => ["agents", "production"]}), "grants/agents-create",
+             [:projects]},
+            {grants(%{"config_keys" => ["security.privileged"], "host_paths" => ["/etc"]}),
+             "grants/agents-create", [:config_keys, :host_paths]},
+            {grants(%{"limits" => %{"cpu" => 5, "memory_bytes" => 1}}), "grants/agents-create",
+             [:limits]},
+            {grants(%{"limits" => %{"cpu" => 1}}), "grants/agents-create", [:limits]},
+            {%{"approvers" => [%{approver | "principals" => ["friend"]}]}, "approvers/0",
+             [:principals]},
+            {%{
+               "operator_readers" => [%{"principals" => ["friend"], "targets" => [target()]}]
+             }, "operator_readers/0", [:principals]}
+          ] do
+        document = json("owner_grants", Map.put(change, "revision", 2))
+
+        assert {:error, {:outside_baseline, [%{entry: ^entry, fields: ^fields}]}} =
+                 Store.activate_owner_grants(document, "owner")
+      end
+
+      assert {:ok, ^before} = Store.current()
+    end
+
+    test "an owner cannot drop an approval the baseline always asks for" do
+      {:ok, _} = Store.activate(json("baseline", grants(%{"approval" => "always"})))
+
+      assert {:error, {:outside_baseline, [%{fields: [:approval]}]}} =
+               Store.activate_owner_grants(json("owner_grants", %{}), "owner")
+    end
+
+    test "a narrower baseline applies at once and keeps the owner grants" do
+      {:ok, _} = Store.activate(json("baseline", %{}))
+      {:ok, _} = Store.activate_owner_grants(json("owner_grants", %{}), "owner")
+      assert {:allow, _} = decide()
+      narrow = Map.put(grants(%{"projects" => ["builds"]}), "revision", 2)
+      assert {:ok, :activated} = Store.activate(json("baseline", narrow))
+      assert {:deny, %{layer: :baseline}} = decide()
+      {:ok, policy} = Store.current()
+      assert %{baseline_revision: 2, owner_grants_revision: 1} = Policy.identity(policy)
+    end
+  end
+end

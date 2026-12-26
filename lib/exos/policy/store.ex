@@ -1,0 +1,606 @@
+defmodule ExOS.Policy.Store do
+  @moduledoc """
+  Verifies, activates and keeps the deployment policy.
+
+  `activate/2`, `activate_owner_grants/2` and `confirm/2` are the trusted
+  administrative path. No route calls them, and operation input never reaches them.
+  One process runs them in order. Each activation is one insert, so readers see the
+  previous policy or the new one.
+
+  `current/0` answers from the database, not from a copy in memory. Inside the
+  journal writer's transaction it therefore sees every activation that committed
+  before. It refuses while there is no usable policy:
+
+    * `:policy_unconfigured`, `:policy_settings_invalid`: no valid mode is configured.
+    * `:policy_incomplete`: a document of the mode is missing.
+    * `:policy_unconfirmed`: an enrolled host restarted and has not proved that its
+      policy is still the current one.
+    * `:clock_unreliable`: the clock moved behind its persisted high-water mark.
+    * `:policy_not_valid`: the policy expired or is not valid yet.
+    * `:enrollment_ended`, `:enrollment_lost`: the host needs a new enrollment
+      generation.
+    * `:policy_untrusted`, `:policy_unavailable`: stored policy does not verify, or
+      the database cannot be read.
+
+  Without a configured mode the process does not start.
+  """
+
+  use GenServer
+  require Logger
+
+  import Ecto.Query
+
+  alias ExOS.Journal.Writer
+  alias ExOS.{Policy, Repo}
+
+  alias ExOS.Policy.{
+    Authority,
+    Containment,
+    Continuity,
+    Document,
+    Installation,
+    Revision,
+    Settings
+  }
+
+  @tick :timer.seconds(30)
+  @challenge_ms 300_000
+  @confirmation_window_ms 300_000
+  @unavailable {:error, :policy_unavailable}
+
+  @type refusal :: {:error, atom()} | {:error, {:outside_baseline, [Containment.excess()]}}
+
+  @doc false
+  def start_link(options), do: GenServer.start_link(__MODULE__, options, name: __MODULE__)
+
+  @doc "Returns the policy in force now, or the reason there is none."
+  @spec current() :: {:ok, Policy.t()} | {:error, atom()}
+  def current do
+    with {:ok, settings, id} <- status(),
+         %Installation{ended_at: nil} = installation <- Repo.get(Installation, id),
+         {:ok, documents} <- active_documents(settings, id),
+         {:ok, policy} <- Policy.compose(settings.mode, id, documents),
+         now = clock(),
+         :ok <- usable(installation, documents, now) do
+      if Enum.all?(documents, &Document.valid_at?(&1, now)),
+        do: {:ok, policy},
+        else: {:error, :policy_not_valid}
+    else
+      {:error, _} = error -> error
+      _ -> @unavailable
+    end
+  rescue
+    _ -> @unavailable
+  catch
+    :exit, _ -> @unavailable
+  end
+
+  @doc """
+  Activates a baseline, central or standalone document from the trusted provisioner.
+  Central policy needs the authority's signature over the exact bytes. The same
+  revision with the same digest is `{:ok, :unchanged}`.
+  """
+  @spec activate(binary(), Authority.signature() | nil) ::
+          {:ok, :activated | :unchanged} | refusal()
+  def activate(document, signature \\ nil), do: call({:activate, document, signature})
+
+  @doc """
+  Activates owner grants declared by `principal`, whose identity the caller has
+  verified. The active baseline has to name that principal as an owner and allow
+  every entry.
+  """
+  @spec activate_owner_grants(binary(), String.t()) ::
+          {:ok, :activated | :unchanged} | refusal()
+  def activate_owner_grants(document, principal), do: call({:owner_grants, document, principal})
+
+  @doc """
+  Starts an online refresh. The authority signs its current revision together with
+  the returned values. A new challenge replaces the previous one.
+  """
+  @spec challenge() :: {:ok, map()} | {:error, atom()}
+  def challenge, do: call(:challenge)
+
+  @doc "Completes an online refresh with the authority's signed answer to the challenge."
+  @spec confirm(binary(), Authority.signature()) :: :ok | {:error, atom()}
+  def confirm(payload, signature), do: call({:confirm, payload, signature})
+
+  defp call(request) do
+    GenServer.call(__MODULE__, request, 15_000)
+  catch
+    :exit, {:noproc, _} -> {:error, :policy_unconfigured}
+    :exit, _ -> @unavailable
+  end
+
+  # Reads run in the caller, so an admission inside the journal writer never waits
+  # for this process, which may itself be waiting for the writer.
+
+  defp status do
+    case lookup(:status) do
+      {:ready, settings, id} -> {:ok, settings, id}
+      {:error, _} = error -> error
+      nil -> {:error, :policy_unconfigured}
+    end
+  end
+
+  defp usable(installation, documents, now) do
+    bound? = Enum.any?(documents, &clock_bound?/1)
+
+    cond do
+      bound? and now < installation.clock_high_water ->
+        GenServer.cast(__MODULE__, :clock_moved_back)
+        {:error, :clock_unreliable}
+
+      bound? and installation.clock_suspect != 0 ->
+        {:error, :clock_unreliable}
+
+      lookup(:usable) == true ->
+        :ok
+
+      true ->
+        {:error, :policy_unconfirmed}
+    end
+  end
+
+  defp clock_bound?(document),
+    do: not is_nil(document.expires_at) or not is_nil(document.not_before)
+
+  defp active_documents(settings, id) do
+    id
+    |> active_revisions()
+    |> Enum.reduce_while({:ok, []}, fn row, {:ok, documents} ->
+      case load(settings, row) do
+        {:ok, document} -> {:cont, {:ok, [document | documents]}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp active_revisions(id) do
+    newest =
+      from r in Revision,
+        where: r.installation_id == ^id,
+        group_by: r.kind,
+        select: %{kind: r.kind, revision: max(r.revision)}
+
+    Repo.all(
+      from r in Revision,
+        join: n in subquery(newest),
+        on: n.kind == r.kind and n.revision == r.revision,
+        where: r.installation_id == ^id,
+        select: struct(r, [:id, :kind, :revision, :digest])
+    )
+  end
+
+  # Verified documents are cached by row ID. Rows never change.
+  defp load(settings, %Revision{id: id} = row) do
+    with nil <- lookup({:document, id}) do
+      %Revision{} = stored = Repo.get(Revision, id)
+
+      with {:ok, document} <- Document.parse(stored.document),
+           true <-
+             {document.kind, document.revision, document.digest, document.target} ==
+               {row.kind, row.revision, row.digest, settings.target},
+           :ok <- authentic(settings, document, stored.document, signature(stored)) do
+        {:ok, document}
+      else
+        _ -> {:error, :policy_untrusted}
+      end
+    end
+  end
+
+  defp signature(%Revision{key_id: nil}), do: nil
+
+  defp signature(%Revision{key_id: key_id, signature: signature}),
+    do: %{key_id: key_id, signature: Base.url_decode64!(signature, padding: false)}
+
+  # A baseline or local policy is authenticated by the path it arrives on.
+  defp authentic(settings, %Document{kind: :central} = document, bytes, signature) do
+    if document.generation == settings.generation and document.issuer == settings.issuer,
+      do: Authority.verify_policy(settings, bytes, signature),
+      else: {:error, :policy_untrusted}
+  end
+
+  defp authentic(_, _, _, _), do: :ok
+
+  defp lookup(key) do
+    case :ets.lookup(__MODULE__, key) do
+      [{_, value}] -> value
+      [] -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp clock, do: (lookup(:clock) || (&system_time/0)).()
+  defp system_time, do: System.os_time(:millisecond)
+
+  @impl true
+  def init(options) do
+    case Keyword.pop(options, :clock, &system_time/0) do
+      {_, []} ->
+        :ignore
+
+      {clock, options} ->
+        :ets.new(__MODULE__, [:named_table, :protected, read_concurrency: true])
+        put(:clock, clock)
+        Process.send_after(self(), :tick, @tick)
+        {:ok, open(%{options: options, settings: nil, installation: nil, challenge: nil})}
+    end
+  end
+
+  defp put(key, value), do: :ets.insert(__MODULE__, {key, value})
+
+  # Selecting the installation ends one that the configuration no longer describes.
+  defp open(state) do
+    put(:usable, false)
+
+    with {:ok, settings} <- Settings.parse(state.options),
+         {:ok, %Installation{} = installation} <-
+           write(fn -> {:ok, select_installation(settings, clock())} end),
+         evidence when not is_tuple(evidence) or elem(evidence, 1) != :enrollment_lost <-
+           Continuity.check(settings, installation.id) do
+      put(:status, {:ready, settings, installation.id})
+      put(:usable, resumes?(settings, installation, evidence))
+      %{state | settings: settings, installation: installation.id}
+    else
+      {:ok, reason} when is_atom(reason) -> refuse(state, reason)
+      {:error, reason} -> refuse(state, reason)
+    end
+  rescue
+    _ -> refuse(state, :policy_unavailable)
+  end
+
+  defp refuse(state, reason) do
+    Logger.error("No deployment policy can be used (#{reason})")
+    put(:status, {:error, reason})
+    %{state | settings: nil, installation: nil}
+  end
+
+  defp select_installation(settings, now) do
+    identity = Map.take(settings, [:mode, :issuer, :target, :generation])
+    open = Repo.one(from i in Installation, where: is_nil(i.ended_at))
+
+    if open && Map.take(open, Map.keys(identity)) == identity do
+      open
+    else
+      if open, do: open |> Ecto.Changeset.change(ended_at: now) |> Repo.update!()
+
+      if settings.mode == :enrolled and generation_used?(settings) do
+        :enrollment_ended
+      else
+        %Installation{clock_high_water: now, started_at: now}
+        |> Map.merge(identity)
+        |> Repo.insert!()
+      end
+    end
+  end
+
+  defp generation_used?(%{issuer: issuer, target: target, generation: generation}) do
+    Repo.exists?(
+      from i in Installation,
+        where: i.mode == :enrolled and i.issuer == ^issuer and i.target == ^target,
+        where: i.generation >= ^generation
+    )
+  end
+
+  # After a restart an enrolled host needs evidence for exactly the stored revision.
+  defp resumes?(_, %{clock_suspect: suspect}, _) when suspect != 0, do: false
+
+  defp resumes?(%{mode: :enrolled}, installation, {:ok, held}) do
+    case active_revisions(installation.id) do
+      [%{revision: revision, digest: digest}] -> held == {revision, digest}
+      _ -> false
+    end
+  end
+
+  defp resumes?(settings, _, _), do: settings.mode != :enrolled
+
+  @impl true
+  def handle_call(_, _, %{settings: nil} = state), do: {:reply, lookup(:status), state}
+
+  def handle_call({:activate, bytes, signature}, _from, state) do
+    result =
+      guarded(fn ->
+        with {:ok, document} <- Document.parse(bytes),
+             :ok <- provisioned(state.settings, document),
+             :ok <- signed(document, state.settings, bytes, signature),
+             do: install(state, document, bytes, signature)
+      end)
+
+    {:reply, result, state}
+  end
+
+  def handle_call({:owner_grants, bytes, principal}, _from, state) do
+    result =
+      guarded(fn ->
+        with {:ok, document} <- Document.parse(bytes),
+             :ok <- declared(state, document, principal),
+             do: install(state, document, bytes, nil)
+      end)
+
+    {:reply, result, state}
+  end
+
+  def handle_call(:challenge, _from, %{settings: %{mode: :enrolled} = settings} = state) do
+    nonce = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+    challenge = %{
+      "issuer" => settings.issuer,
+      "target" => settings.target,
+      "generation" => settings.generation,
+      "installation" => state.installation,
+      "nonce" => nonce
+    }
+
+    deadline = System.monotonic_time(:millisecond) + @challenge_ms
+    {:reply, {:ok, challenge}, %{state | challenge: {challenge, deadline}}}
+  end
+
+  def handle_call({:confirm, payload, signature}, _, %{settings: %{mode: :enrolled}} = state) do
+    case Authority.verify_confirmation(state.settings, payload, signature) do
+      {:ok, statement} ->
+        {:reply, guarded(fn -> confirmed(state, statement) end), %{state | challenge: nil}}
+
+      error ->
+        {:reply, error, state}
+    end
+  end
+
+  def handle_call(_, _, state), do: {:reply, {:error, :policy_wrong_mode}, state}
+
+  @impl true
+  def handle_cast(:clock_moved_back, state) do
+    if state.settings, do: suspect_clock(state)
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(:tick, state) do
+    Process.send_after(self(), :tick, @tick)
+    {:noreply, tick(state)}
+  end
+
+  def handle_info(_, state), do: {:noreply, state}
+
+  # The database may have been unavailable at start.
+  defp tick(%{settings: nil} = state) do
+    if lookup(:status) == @unavailable, do: open(state), else: state
+  end
+
+  defp tick(state) do
+    with {:ok, documents} <- active_documents(state.settings, state.installation),
+         true <- Enum.any?(documents, &clock_bound?/1),
+         do: advance_clock(state, clock())
+
+    state
+  rescue
+    _ -> state
+  end
+
+  defp advance_clock(%{installation: id} = state, now) do
+    advance = fn ->
+      behind = from i in Installation, where: i.id == ^id and i.clock_high_water <= ^now
+      {:ok, Repo.update_all(behind, set: [clock_high_water: now])}
+    end
+
+    with {:ok, {0, _}} <- write(advance), do: suspect_clock(state)
+  end
+
+  # The mark stays, so a restart finds the clock suspect too. If this write fails,
+  # the policy is unusable at least until then.
+  defp suspect_clock(%{installation: id}) do
+    Logger.error("The clock moved behind the policy's high-water mark")
+    put(:usable, false)
+    query = from i in Installation, where: i.id == ^id
+    write(fn -> {:ok, Repo.update_all(query, set: [clock_suspect: 1])} end)
+  end
+
+  defp trust_clock(id, now) do
+    query = from i in Installation, where: i.id == ^id
+    Repo.update_all(query, set: [clock_suspect: 0, clock_high_water: now])
+  end
+
+  # Owner grants have their own path, because their author is not the provisioner.
+  defp provisioned(settings, document) do
+    generation = document.generation || 0
+
+    cond do
+      document.kind == :owner_grants or document.kind not in Policy.kinds(settings.mode) ->
+        {:error, :policy_wrong_mode}
+
+      document.issuer != settings.issuer ->
+        {:error, :policy_wrong_issuer}
+
+      document.target != settings.target ->
+        {:error, :policy_wrong_target}
+
+      generation != settings.generation ->
+        {:error, :policy_wrong_generation}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp signed(%Document{kind: :central}, settings, bytes, signature),
+    do: Authority.verify_policy(settings, bytes, signature)
+
+  defp signed(_, _, _, _), do: :ok
+
+  defp declared(%{settings: settings} = state, document, principal) do
+    with true <- settings.mode == :baseline and document.kind == :owner_grants,
+         {:target, true} <- {:target, document.target == settings.target},
+         {:ok, documents} <- active_documents(settings, state.installation),
+         {:baseline, %Document{} = baseline} <-
+           {:baseline, Enum.find(documents, &(&1.kind == :baseline))},
+         {:owner, true} <-
+           {:owner, document.issuer == principal and principal in baseline.owners},
+         [] <- Containment.excess(document, baseline) do
+      :ok
+    else
+      false -> {:error, :policy_wrong_mode}
+      {:target, _} -> {:error, :policy_wrong_target}
+      {:baseline, _} -> {:error, :policy_incomplete}
+      {:owner, _} -> {:error, :policy_wrong_issuer}
+      {:error, _} = error -> error
+      excess -> {:error, {:outside_baseline, excess}}
+    end
+  end
+
+  defp install(state, document, bytes, signature) do
+    now = clock()
+
+    with :ok <- valid(document, now),
+         {:ok, change} <- newer(state, document),
+         :ok <- raise_evidence(state, document),
+         {:ok, _} <- write(fn -> store(state, document, bytes, signature, change, now) end) do
+      # Only provisioning vouches for local policy, so repeating it is its refresh.
+      if document.kind in [:baseline, :standalone], do: put(:usable, true)
+      {:ok, change}
+    end
+  end
+
+  defp valid(document, now),
+    do: if(Document.valid_at?(document, now), do: :ok, else: {:error, :policy_not_valid})
+
+  # One revision has one meaning for an issuer, target and generation, also across
+  # installations.
+  defp newer(state, %{revision: revision, digest: digest} = document) do
+    case last_used(document) do
+      nil ->
+        {:ok, :activated}
+
+      %{revision: held} when held < revision ->
+        {:ok, :activated}
+
+      %{revision: ^revision, digest: ^digest, installation_id: id} ->
+        {:ok, if(id == state.installation, do: :unchanged, else: :activated)}
+
+      %{revision: ^revision} ->
+        {:error, :policy_revision_conflict}
+
+      _ ->
+        {:error, :policy_older}
+    end
+  end
+
+  # All owners share one sequence of owner-grant revisions.
+  defp last_used(%{kind: kind, target: target} = document) do
+    generation = document.generation || 0
+
+    used =
+      from r in Revision,
+        where: r.kind == ^kind and r.target == ^target and r.generation == ^generation,
+        order_by: [desc: r.revision, desc: r.id],
+        limit: 1
+
+    if kind == :owner_grants,
+      do: Repo.one(used),
+      else: Repo.one(where(used, [r], r.issuer == ^document.issuer))
+  end
+
+  # The evidence moves first. If it stayed behind, a snapshot taken before this
+  # revision would match it and bring the previous policy back. Without any
+  # evidence nothing is written here: only a confirmation may create it.
+  defp raise_evidence(%{settings: settings, installation: id}, %Document{kind: :central} = new) do
+    result =
+      case Continuity.check(settings, id) do
+        :none -> :ok
+        {:ok, {held, _}} when held > new.revision -> {:error, :policy_older}
+        {:ok, held} when held == {new.revision, new.digest} -> :ok
+        {:ok, {held, _}} when held == new.revision -> {:error, :policy_revision_conflict}
+        {:ok, _} -> Continuity.write(settings, id, new.revision, new.digest)
+        error -> error
+      end
+
+    if result in [{:error, :continuity_unavailable}, {:error, :enrollment_lost}],
+      do: put(:usable, false)
+
+    result
+  end
+
+  defp raise_evidence(_, _), do: :ok
+
+  defp store(%{installation: id}, document, bytes, signature, change, now) do
+    if change == :activated do
+      Repo.insert!(%Revision{
+        installation_id: id,
+        kind: document.kind,
+        issuer: document.issuer,
+        target: document.target,
+        generation: document.generation || 0,
+        revision: document.revision,
+        digest: document.digest,
+        expires_at: document.expires_at,
+        document: bytes,
+        key_id: signature && signature.key_id,
+        signature: signature && Base.url_encode64(signature.signature, padding: false),
+        activated_at: now
+      })
+    end
+
+    if document.kind in [:baseline, :standalone], do: trust_clock(id, now)
+    {:ok, change}
+  end
+
+  defp confirmed(state, statement) do
+    now = clock()
+    %{"revision" => revision, "digest" => digest, "issued_at" => issued_at} = statement
+
+    with :ok <- answers(state.challenge, statement),
+         :ok <- if(abs(now - issued_at) <= @confirmation_window_ms, do: :ok, else: :clock),
+         :ok <- newest(state, revision, digest),
+         :ok <- confirm_evidence(state, revision, digest),
+         {:ok, _} <- write(fn -> {:ok, trust_clock(state.installation, now)} end) do
+      put(:usable, true)
+      :ok
+    else
+      :clock -> {:error, :clock_unreliable}
+      error -> error
+    end
+  end
+
+  defp answers({challenge, deadline}, statement) do
+    if Map.take(statement, Map.keys(challenge)) == challenge and
+         System.monotonic_time(:millisecond) < deadline,
+       do: :ok,
+       else: {:error, :confirmation_mismatch}
+  end
+
+  defp answers(nil, _), do: {:error, :confirmation_mismatch}
+
+  # An authentic answer that names another revision means this host is behind.
+  defp newest(state, revision, digest) do
+    case active_revisions(state.installation) do
+      [%{revision: ^revision, digest: ^digest}] ->
+        :ok
+
+      _ ->
+        put(:usable, false)
+        {:error, :policy_superseded}
+    end
+  end
+
+  defp confirm_evidence(%{settings: settings, installation: id}, revision, digest) do
+    case Continuity.check(settings, id) do
+      {:ok, {held, _}} when held > revision -> {:error, :policy_older}
+      {:ok, {^revision, ^digest}} -> :ok
+      {:ok, {^revision, _}} -> {:error, :policy_revision_conflict}
+      {:error, _} = error -> error
+      _ -> Continuity.write(settings, id, revision, digest)
+    end
+  end
+
+  # A database error refuses the call. Repeated crashes here would take core down.
+  defp guarded(fun) do
+    fun.()
+  rescue
+    exception ->
+      Logger.error("Policy change failed with #{inspect(exception.__struct__)}")
+      @unavailable
+  end
+
+  defp write(fun) do
+    with {:error, :journal_unavailable} <- Writer.run(fun), do: @unavailable
+  end
+end
