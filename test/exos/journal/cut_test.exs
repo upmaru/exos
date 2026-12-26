@@ -4,11 +4,12 @@ defmodule ExOS.Journal.CutTest do
 
   import ExOS.JournalFixtures
 
+  alias ExOS.{Admission, Executions, Journal, UUIDv7}
   alias ExOS.Capability.Approval
-  alias ExOS.Executions.Execution
+  alias ExOS.Executions.{Events, Execution}
   alias ExOS.Gateway.Keys
-  alias ExOS.{Journal, UUIDv7}
-  alias ExOS.Journal.{Checkpoint, Content, Cut, Entry, Marker, Projection, Replay}
+  alias ExOS.Journal.{AssertionUse, Checkpoint, Content, Cut, Entry, Marker}
+  alias ExOS.Journal.{Projection, Reader, Replay}
 
   @actor %{principal: "agent", gateway: "macus"}
   @digest String.duplicate("a", 64)
@@ -159,6 +160,46 @@ defmodule ExOS.Journal.CutTest do
       cut!(host_id(), host, gateway, tip())
       assert {:ok, next} = Checkpoint.issue(host_id(), key, previous)
       assert next["sequence"] == tip()
+    end
+
+    test "does not send readers through the removed sequences", %{host: host, gateway: gateway} do
+      for _ <- 1..200, do: append("policy", %{})
+      id = execution("first", [:expired])
+      through = tip()
+      kept = execution("second", [:expired])
+      a = %{principal: "agent", gateway: "macus", target: host_id(), scopes: ["executions.read"]}
+      a = Map.merge(a, %{api_version: "1", generation: nil})
+      previous = Application.fetch_env(:exos, Executions)
+      grants = %{{"macus", "agent", host_id()} => %{read_own: true}}
+      Application.put_env(:exos, Executions, grants)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:exos, Executions, value)
+          :error -> Application.delete_env(:exos, Executions)
+        end
+      end)
+
+      assert {:ok, %{entries: [], after: 64, more: true} = page} = Reader.page(a, 0)
+      refute Map.has_key?(page, :pruned_through)
+      cut!(host_id(), host, gateway, through)
+
+      assert {:ok, %{pruned_through: ^through, more: false} = page} = Reader.page(a, 0)
+      assert [%{"metadata" => %{"execution_id" => ^kept}} | _] = page.entries
+      assert page.after == tip()
+      assert {:ok, page} = Reader.page(a, through)
+      refute Map.has_key?(page, :pruned_through)
+
+      last = tip()
+
+      for topic <- ["activity:" <> host_id(), "executions:" <> kept] do
+        assert {:ok, events, ^last, false} = Events.page(a, topic, 0)
+
+        assert Enum.map(events, &{&1.execution_id, &1.stage}) ==
+                 [{kept, "recorded"}, {kept, "not_submitted"}]
+      end
+
+      assert Events.page(a, "executions:" <> id, 0) == :error
     end
 
     test "is unverifiable history for a reader without the bridge", %{
@@ -341,6 +382,29 @@ defmodule ExOS.Journal.CutTest do
       usable = System.os_time(:millisecond) + 60_000
       append("approval_requested", %{"approval_id" => UUIDv7.generate(), "expires_at" => usable})
       assert cut_at(host, tip()) == last
+    end
+
+    test "of an admission that can still be delivered or executed", %{
+      host: host,
+      gateway: gateway
+    } do
+      last = tip()
+      request = signed_request(claims(), gateway)
+      {:ok, admitted} = Admission.admit(request)
+      append("policy", %{})
+      assert cut_at(host, tip()) == last
+
+      # Delivery does not end it, because intake still names the admission.
+      sequence = admitted.journal_sequence
+      assert :ok = Journal.take_delivery(admitted.assertion, sequence)
+      assert cut_at(host, tip()) == last
+
+      # The clock may go back by the skew, which would make the claim fresh again.
+      Repo.update_all(AssertionUse, set: [expires_at: System.os_time(:millisecond) - 10_000])
+      assert cut_at(host, tip()) == last
+
+      expire_claims()
+      assert cut_at(host, tip()) == tip()
     end
 
     test "that still have sealed content, or when nothing is left to remove", %{host: host} do

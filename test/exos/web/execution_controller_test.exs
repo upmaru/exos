@@ -1,7 +1,7 @@
 defmodule ExOS.Web.ExecutionControllerTest do
   use ExOS.ConnCase
 
-  import ExOS.JournalFixtures, only: [cut!: 4, drop_contents: 0]
+  import ExOS.JournalFixtures, only: [cut!: 4, drop_contents: 0, expire_claims: 0]
 
   alias ExOS.{Admission, Dispatcher, Executions, GatewayReadFixture, Journal, Repo, UUIDv7}
   alias ExOS.Assertion.Headers
@@ -904,6 +904,7 @@ defmodule ExOS.Web.ExecutionControllerTest do
     id = json_response(read(key), 202)["execution_id"]
     assert_received {:read, _, _}
     drop_contents()
+    expire_claims()
     cut!(host_id(), keypair(), key, Repo.get!(Execution, id).journal_sequence)
     assert is_nil(Repo.get(Execution, id))
 

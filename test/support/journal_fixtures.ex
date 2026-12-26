@@ -4,7 +4,7 @@ defmodule ExOS.JournalFixtures do
   import Ecto.Query
 
   alias ExOS.{CanonicalJSON, Journal, Repo}
-  alias ExOS.Journal.{Checkpoint, Cut, Entry}
+  alias ExOS.Journal.{AssertionUse, Checkpoint, Cut, Entry}
   alias Teals.MLDSA65
 
   @doc "All entry documents after `cursor`, as a complete chain view returns them."
@@ -39,6 +39,9 @@ defmodule ExOS.JournalFixtures do
     {:ok, entry} = Cut.prune(host, public, manifest, acknowledge(manifest, gateway_key))
     %{manifest: manifest, saved: saved, entry: entry}
   end
+
+  @doc "Ends the replay window of every admitted request, as time would."
+  def expire_claims, do: Repo.update_all(AssertionUse, set: [expires_at: 0])
 
   @doc "Deletes sealed bytes as storage loss or retention would."
   def drop_contents do

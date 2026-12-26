@@ -11,8 +11,8 @@ defmodule ExOS.Journal.Cut do
   cut hash.
 
   A cut never separates entries that belong together, and never includes an execution
-  or a local call that is unfinished or indeterminate. What it may include by age is
-  the caller's decision.
+  or a local call that is unfinished or indeterminate, nor an admission whose request
+  could still be delivered. What it may include by age is the caller's decision.
   """
 
   use ExOS.Schema
@@ -23,7 +23,7 @@ defmodule ExOS.Journal.Cut do
   alias ExOS.Capability.Approval
   alias ExOS.Executions.Execution
   alias ExOS.Gateway.{Keys, Seed}
-  alias ExOS.Journal.{Checkpoint, Content, Entry, Marker, Writer}
+  alias ExOS.Journal.{AssertionUse, Checkpoint, Content, Entry, Marker, Writer}
 
   @genesis String.duplicate("0", 64)
   @maintenance [start_within: 5_000, timeout: 600_000]
@@ -280,12 +280,24 @@ defmodule ExOS.Journal.Cut do
         [cut, base, System.os_time(:millisecond)]
       )
 
+    # A delivery and an execution both need the admission. Neither is accepted once the
+    # claim expired, and the skew covers the clock rollback that admission tolerates.
+    skew = Application.fetch_env!(:exos, ExOS.Admission) |> Keyword.fetch!(:skew_ms)
+
+    admitted =
+      Repo.one(
+        from u in AssertionUse,
+          where: u.journal_sequence > ^base and u.journal_sequence <= ^cut,
+          where: u.expires_at >= ^(System.os_time(:millisecond) - skew),
+          select: min(u.journal_sequence)
+      )
+
     sealed =
       Repo.one(
         from c in Content, where: c.journal_sequence <= ^cut, select: min(c.journal_sequence)
       )
 
-    [unfinished, unresolved, pending, sealed | shared]
+    [unfinished, unresolved, pending, admitted, sealed | shared]
   end
 
   defp one(sql, parameters) do

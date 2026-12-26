@@ -4,7 +4,7 @@ defmodule ExOS.Journal.Reader do
   alias ExOS.Capability.Policy
   alias ExOS.{Executions, Journal, Repo}
   alias ExOS.Executions.Execution
-  alias ExOS.Journal.{Entry, Projection, Signer, Writer}
+  alias ExOS.Journal.{Cut, Entry, Projection, Signer, Writer}
 
   @window 64
 
@@ -22,13 +22,15 @@ defmodule ExOS.Journal.Reader do
   end
 
   defp scan(a, operator, cursor) do
+    cut = Cut.current().sequence
     latest = Repo.aggregate(Entry, :max, :sequence) || 0
-    through = min(cursor + @window, latest)
+    from = max(cursor, cut)
+    through = min(from + @window, latest)
 
     rows =
       Repo.all(
         from e in Entry,
-          where: e.sequence > ^cursor and e.sequence <= ^through,
+          where: e.sequence > ^from and e.sequence <= ^through,
           order_by: e.sequence
       )
 
@@ -38,7 +40,9 @@ defmodule ExOS.Journal.Reader do
         Map.put(Journal.document(entry), "entry_hash", entry.entry_hash)
       end
 
-    {:ok, %{entries: entries, after: max(cursor, through), more: through < latest}}
+    page = %{entries: entries, after: max(cursor, through), more: through < latest}
+    # Tell a reader that resumes below the cut that entries it asked for are gone.
+    {:ok, if(cursor < cut, do: Map.put(page, :pruned_through, cut), else: page)}
   end
 
   defp visible?(_, true, _), do: true

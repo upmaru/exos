@@ -38,7 +38,7 @@ The local cache cannot establish external continuity. A gateway keeps its own ch
 | Entries lost after the last saved checkpoint, before anyone saw them | Not detectable. The test shows a replacement passing |
 | Sealed content removed | The chain and proofs still verify |
 
-**Cuts.** `Cut.propose/3` picks the largest cut at or before a sequence and signs a manifest: canonical JSON of `host`, `sequence`, `entry_hash` and `snapshot_sha256` under the domain `exos-journal-retention/1`. A cut never separates linked entries and never covers an execution or local call that is unfinished or indeterminate, a usable approval, or an entry that still has sealed content.
+**Cuts.** `Cut.propose/3` picks the largest cut at or before a sequence and signs a manifest: canonical JSON of `host`, `sequence`, `entry_hash` and `snapshot_sha256` under the domain `exos-journal-retention/1`. A cut never separates linked entries and never covers an execution or local call that is unfinished or indeterminate, a usable approval, an admission whose request could still be delivered or executed, or an entry that still has sealed content.
 
 A gateway passes the manifest, its own saved checkpoint and all entries since the last cut to `Checkpoint.verify_cut/6`. That refuses a cut above the saved checkpoint, another hash, or a digest that replaying those entries does not give. The gateway saves the manifest and then signs the same fields with its `gateway` and `key_id` under `exos-journal-retention-ack/1`.
 
@@ -47,6 +47,8 @@ A gateway passes the manifest, its own saved checkpoint and all entries since th
 **Snapshot.** No execution or approval spans a cut, so the snapshot holds only what must outlive the entries: used dispatch IDs, refusal keys and reader key changes ([Marker](../../../lib/exos/journal/marker.ex)). A repeated dispatch gets `dispatch_conflict`. Startup and rebuild check the markers against the acknowledged digest and the chained record, and stop with `snapshot_mismatch` if they differ.
 
 A reader whose checkpoint is older than a cut, and that did not accept its manifest, gets `incomplete_proof`. It must report unverifiable history.
+
+`GET /journal` with a cursor below the cut starts at the cut and says so in `pruned_through`. An activity stream also continues from the cut, without a signal for the gap.
 
 [Checkpoint tests](../../../test/exos/checkpoint_test.exs), [cut tests](../../../test/exos/journal/cut_test.exs) and [execution tests](../../../test/exos/web/execution_controller_test.exs) cover all of this with fixtures.
 
