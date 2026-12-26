@@ -171,21 +171,41 @@ defmodule ExOS.Policy.Store do
     )
   end
 
-  # Verified documents are cached by row ID. Rows never change.
+  # Rows never change, so a verified document stays valid under its row ID. A reader
+  # that finds no entry verifies the row itself.
   defp load(settings, %Revision{id: id} = row) do
-    with nil <- lookup({:document, id}) do
-      %Revision{} = stored = Repo.get(Revision, id)
-
-      with {:ok, document} <- Document.parse(stored.document),
-           true <-
-             {document.kind, document.revision, document.digest, document.target} ==
-               {row.kind, row.revision, row.digest, settings.target},
-           :ok <- authentic(settings, document, stored.document, signature(stored)) do
-        {:ok, document}
-      else
-        _ -> {:error, :policy_untrusted}
-      end
+    case lookup({:document, id}) do
+      nil -> verified(settings, row, Repo.get(Revision, id))
+      document -> {:ok, document}
     end
+  end
+
+  defp verified(settings, row, stored) do
+    with {:ok, document} <- Document.parse(stored.document),
+         true <-
+           {document.kind, document.revision, document.digest, document.target} ==
+             {row.kind, row.revision, row.digest, settings.target},
+         :ok <- authentic(settings, document, stored.document, signature(stored)) do
+      {:ok, document}
+    else
+      _ -> {:error, :policy_untrusted}
+    end
+  end
+
+  defp cache_active(%{settings: settings, installation: id}) do
+    rows = active_revisions(id)
+
+    for row <- rows,
+        {:ok, document} <- [load(settings, row)],
+        do: put({:document, row.id}, document)
+
+    for [cached] <- :ets.match(__MODULE__, {{:document, :"$1"}, :_}),
+        cached not in Enum.map(rows, & &1.id),
+        do: :ets.delete(__MODULE__, {:document, cached})
+
+    :ok
+  rescue
+    _ -> :ok
   end
 
   defp signature(%Revision{key_id: nil}), do: nil
@@ -241,7 +261,9 @@ defmodule ExOS.Policy.Store do
            Continuity.check(settings, installation.id) do
       put(:status, {:ready, settings, installation.id})
       put(:usable, resumes?(settings, installation, evidence))
-      %{state | settings: settings, installation: installation.id}
+      state = %{state | settings: settings, installation: installation.id}
+      cache_active(state)
+      state
     else
       {:ok, reason} when is_atom(reason) -> refuse(state, reason)
       {:error, reason} -> refuse(state, reason)
@@ -284,7 +306,9 @@ defmodule ExOS.Policy.Store do
   end
 
   # After a restart an enrolled host needs evidence for exactly the stored revision.
-  defp resumes?(_, %{clock_suspect: suspect}, _) when suspect != 0, do: false
+  defp resumes?(_, %{clock_suspect: suspect, refresh_required: required}, _)
+       when suspect != 0 or required != 0,
+       do: false
 
   defp resumes?(%{mode: :enrolled}, installation, {:ok, held}) do
     case active_revisions(installation.id) do
@@ -395,9 +419,17 @@ defmodule ExOS.Policy.Store do
     write(fn -> {:ok, Repo.update_all(query, set: [clock_suspect: 1])} end)
   end
 
-  defp trust_clock(id, now) do
+  # The host knows that its policy may be outdated, so a restart must not clear that.
+  defp require_refresh(%{installation: id}) do
+    put(:usable, false)
     query = from i in Installation, where: i.id == ^id
-    Repo.update_all(query, set: [clock_suspect: 0, clock_high_water: now])
+    write(fn -> {:ok, Repo.update_all(query, set: [refresh_required: 1])} end)
+  end
+
+  defp refreshed(id, now) do
+    query = from i in Installation, where: i.id == ^id
+    set = [clock_suspect: 0, refresh_required: 0, clock_high_water: now]
+    Repo.update_all(query, set: set)
   end
 
   # Owner grants have their own path, because their author is not the provisioner.
@@ -456,6 +488,7 @@ defmodule ExOS.Policy.Store do
          {:ok, _} <- write(fn -> store(state, document, bytes, signature, change, now) end) do
       # Only provisioning vouches for local policy, so repeating it is its refresh.
       if document.kind in [:baseline, :standalone], do: put(:usable, true)
+      cache_active(state)
       {:ok, change}
     end
   end
@@ -502,7 +535,9 @@ defmodule ExOS.Policy.Store do
   # The evidence moves first. If it stayed behind, a snapshot taken before this
   # revision would match it and bring the previous policy back. Without any
   # evidence nothing is written here: only a confirmation may create it.
-  defp raise_evidence(%{settings: settings, installation: id}, %Document{kind: :central} = new) do
+  defp raise_evidence(state, %Document{kind: :central} = new) do
+    %{settings: settings, installation: id} = state
+
     result =
       case Continuity.check(settings, id) do
         :none -> :ok
@@ -514,7 +549,7 @@ defmodule ExOS.Policy.Store do
       end
 
     if result in [{:error, :continuity_unavailable}, {:error, :enrollment_lost}],
-      do: put(:usable, false)
+      do: require_refresh(state)
 
     result
   end
@@ -539,7 +574,7 @@ defmodule ExOS.Policy.Store do
       })
     end
 
-    if document.kind in [:baseline, :standalone], do: trust_clock(id, now)
+    if document.kind in [:baseline, :standalone], do: refreshed(id, now)
     {:ok, change}
   end
 
@@ -551,7 +586,7 @@ defmodule ExOS.Policy.Store do
          :ok <- if(abs(now - issued_at) <= @confirmation_window_ms, do: :ok, else: :clock),
          :ok <- newest(state, revision, digest),
          :ok <- confirm_evidence(state, revision, digest),
-         {:ok, _} <- write(fn -> {:ok, trust_clock(state.installation, now)} end) do
+         {:ok, _} <- write(fn -> {:ok, refreshed(state.installation, now)} end) do
       put(:usable, true)
       :ok
     else
@@ -569,15 +604,24 @@ defmodule ExOS.Policy.Store do
 
   defp answers(nil, _), do: {:error, :confirmation_mismatch}
 
-  # An authentic answer that names another revision means this host is behind.
+  # An authentic answer that names another revision means this host is behind. The
+  # evidence moves to a newer one at once, so that a restored disk cannot resume.
   defp newest(state, revision, digest) do
     case active_revisions(state.installation) do
       [%{revision: ^revision, digest: ^digest}] ->
         :ok
 
       _ ->
-        put(:usable, false)
-        {:error, :policy_superseded}
+        require_refresh(state)
+        with :ok <- supersede_evidence(state, revision, digest), do: {:error, :policy_superseded}
+    end
+  end
+
+  defp supersede_evidence(%{settings: settings, installation: id}, revision, digest) do
+    case Continuity.check(settings, id) do
+      {:ok, {held, _}} when held >= revision -> :ok
+      {:error, _} = error -> error
+      _ -> Continuity.write(settings, id, revision, digest)
     end
   end
 

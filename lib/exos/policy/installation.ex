@@ -4,7 +4,8 @@ defmodule ExOS.Policy.Installation do
 
   Changing any of them ends the installation, and with it the policy, enrollment
   and approvals that belonged to it. Ended rows stay, so an ended enrollment
-  generation cannot come back.
+  generation cannot come back. `refresh_required` holds an enrolled host's policy,
+  across restarts, until the authority confirms the current revision.
   """
   use ExOS.Schema
 
@@ -15,6 +16,7 @@ defmodule ExOS.Policy.Installation do
     field :generation, :integer
     field :clock_high_water, :integer
     field :clock_suspect, :integer, default: 0
+    field :refresh_required, :integer, default: 0
     field :started_at, :integer
     field :ended_at, :integer
   end

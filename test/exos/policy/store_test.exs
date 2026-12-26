@@ -262,6 +262,22 @@ defmodule ExOS.Policy.StoreTest do
       assert {:ok, :activated} = revoke(2)
     end
 
+    test "a verified document is parsed and verified once per start", %{public: public} do
+      options = enroll(public)
+      cached = fn -> :ets.match(Store, {{:document, :"$1"}, :_}) end
+      assert cached.() == [[newest().id]]
+      assert {:ok, :activated} = revoke(2)
+      assert cached.() == [[newest().id]]
+
+      # A read uses the verified copy, and a restart verifies the stored bytes again.
+      Repo.query!("UPDATE policy_revisions SET document = '{}'")
+      assert {:ok, policy} = Store.current()
+      assert Policy.identity(policy).revision == 2
+      restart(options)
+      assert cached.() == []
+      assert {:error, :policy_untrusted} = Store.current()
+    end
+
     test "an admission inside the writer sees every committed activation", %{public: public} do
       enroll(public)
       assert {:ok, :activated} = revoke(2)
@@ -423,6 +439,47 @@ defmodule ExOS.Policy.StoreTest do
       assert {:deny, _} = decide()
     end
 
+    test "a newer revision named by the authority stops the older one across restarts",
+         %{public: public, continuity: continuity, evidence: evidence} do
+      options = enroll(public, continuity: continuity)
+      before = snapshot()
+      revoked = json("central", %{"revision" => 2, "grants" => []})
+      {:ok, %{digest: digest}} = Policy.Document.parse(revoked)
+      assert {:error, :policy_superseded} = confirm(%{"revision" => 2, "digest" => digest})
+      assert {:ok, %{revision: 2, digest: ^digest}} = PolicyContinuity.held(evidence)
+      restart(options)
+      assert {:error, :policy_unconfirmed} = Store.current()
+
+      # Restoring the disk does not help, because the evidence moved.
+      stop_supervised!(Store)
+      restore(before)
+      start(options)
+      assert {:error, :policy_unconfirmed} = Store.current()
+
+      assert {:ok, :activated} = Store.activate(revoked, sign(revoked))
+      assert :ok = confirm()
+      assert {:deny, _} = decide()
+    end
+
+    test "a superseded policy stays stopped when the evidence cannot move",
+         %{public: public, continuity: continuity, evidence: evidence} do
+      options = enroll(public, continuity: continuity)
+      PolicyContinuity.fail(evidence, :write)
+      assert {:error, :continuity_unavailable} = confirm(%{"revision" => 2})
+      PolicyContinuity.fail(evidence, nil)
+      assert {:ok, %{revision: 1}} = PolicyContinuity.held(evidence)
+      restart(options)
+      assert {:error, :policy_unconfirmed} = Store.current()
+    end
+
+    test "an answer that names an older revision never lowers the evidence",
+         %{public: public, continuity: continuity, evidence: evidence} do
+      enroll(public, continuity: continuity)
+      assert {:ok, :activated} = activate_central(%{"revision" => 3})
+      assert {:error, :policy_superseded} = confirm(%{"revision" => 2})
+      assert {:ok, %{revision: 3}} = PolicyContinuity.held(evidence)
+    end
+
     test "evidence is raised before the policy, and a failure stops the old one",
          %{public: public, continuity: continuity, evidence: evidence} do
       options = enroll(public, continuity: continuity)
@@ -433,6 +490,11 @@ defmodule ExOS.Policy.StoreTest do
         assert {:error, :policy_unconfirmed} = Store.current()
         assert newest().revision == 1
         PolicyContinuity.fail(evidence, nil)
+
+        # The host has seen a newer policy, so only a refresh ends this.
+        restart(options)
+        assert {:error, :policy_unconfirmed} = Store.current()
+        assert :ok = confirm()
         restart(options)
         assert {:ok, _} = Store.current()
       end

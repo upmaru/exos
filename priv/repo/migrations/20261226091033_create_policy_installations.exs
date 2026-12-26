@@ -11,6 +11,7 @@ defmodule ExOS.Repo.Migrations.CreatePolicyInstallations do
       add :generation, :integer, null: false
       add :clock_high_water, :integer, null: false
       add :clock_suspect, :integer, null: false, default: 0
+      add :refresh_required, :integer, null: false, default: 0
       add :started_at, :integer, null: false
       add :ended_at, :integer
     end
