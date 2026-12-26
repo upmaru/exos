@@ -402,6 +402,7 @@ defmodule ExOS.Journal.Collector do
         # A running receipt points at its intent.
         "intent_sequence" => execution.journal_sequence
       })
+      |> Map.merge(governed_by(execution.journal_sequence))
       |> Map.merge(recovery)
 
     execution
@@ -409,6 +410,10 @@ defmodule ExOS.Journal.Collector do
     |> Map.merge(%{kind: "capability_outcome", metadata: metadata})
     |> Audit.append_and_project(now())
   end
+
+  # The outcome names the policy its intent was admitted under, if any.
+  defp governed_by(intent),
+    do: Repo.get!(Entry, intent) |> Journal.metadata() |> Map.take(["policy"])
 
   # At most one entry per gap, however often recovery repeats.
   defp record_gap(attempt, n, reason) do

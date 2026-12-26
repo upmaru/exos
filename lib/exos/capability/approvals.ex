@@ -12,7 +12,7 @@ defmodule ExOS.Capability.Approvals do
   import Ecto.Query
 
   alias ExOS.{CanonicalJSON, Journal, Repo, UUIDv7}
-  alias ExOS.Capability.{Approval, Audit, Budget, Policy, Registry, Schema}
+  alias ExOS.Capability.{Approval, Audit, Budget, Governance, Policy, Registry, Schema}
   alias ExOS.Journal.{Content, Projection}
 
   @max_ttl_ms 300_000
@@ -36,22 +36,23 @@ defmodule ExOS.Capability.Approvals do
   end
 
   @doc false
-  def request(context, descriptor, module, input, limits) do
+  def request(context, descriptor, module, input, limits, governed \\ nil) do
     now = System.os_time(:millisecond)
     ttl = Application.get_env(:exos, :approval_ttl_ms, @max_ttl_ms)
 
     if is_integer(ttl) and ttl in 1..@max_ttl_ms do
-      plan = preview(context, descriptor, input, context.correlation_id, now + ttl)
+      resolved = governed && Governance.plan(governed)
+      plan = preview(context, descriptor, input, context.correlation_id, now + ttl, resolved)
 
       if Budget.fits?(plan, limits),
-        do: save_preview(context, plan, descriptor, module, now),
+        do: save_preview(context, plan, descriptor, module, now, governed),
         else: {:rejected, :limit_exceeded}
     else
       @required
     end
   end
 
-  defp save_preview(context, plan, descriptor, module, now) do
+  defp save_preview(context, plan, descriptor, module, now, governed) do
     hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
     resources = Map.take(plan.input, descriptor.resource_fields)
 
@@ -61,11 +62,14 @@ defmodule ExOS.Capability.Approvals do
         "resources_sha256" => resources_digest(plan.approval_id, resources)
       })
 
+    # The policy check, the request and its evidence share one transaction.
+    propose = &Governance.propose(descriptor, governed, &1)
+
     saved =
       plan
       |> CanonicalJSON.encode!()
       |> Content.with_sealed(fn content ->
-        Journal.Writer.run(fn -> store_request(context, metadata, content, now) end)
+        Journal.Writer.run(fn -> store_request(context, metadata, content, now, propose) end)
       end)
 
     case saved do
@@ -75,11 +79,13 @@ defmodule ExOS.Capability.Approvals do
     end
   end
 
-  defp store_request(context, metadata, content, issued_at) do
+  defp store_request(context, metadata, content, issued_at, propose) do
     expiry = metadata["expires_at"]
 
     with {:ok, now} <- reliable_time(),
          true <- issued_at <= now and now < expiry,
+         {:ok, evidence} <- propose.(now),
+         metadata = Map.merge(metadata, evidence),
          {:ok, entry} <- append(context, "approval_requested", metadata, content, now) do
       approval =
         Repo.insert!(%Approval{
@@ -107,11 +113,16 @@ defmodule ExOS.Capability.Approvals do
       hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
       resources = Map.take(input, descriptor.resource_fields)
 
-      record = &record_decision(approver, {descriptor, module}, resources, id, hash, decision, &1)
+      binding = {descriptor, module, Governance.reviewed(descriptor, plan)}
+      record = &record_decision(approver, binding, resources, id, hash, decision, &1)
 
       plan
       |> CanonicalJSON.encode!()
       |> Content.with_sealed(&transaction(fn -> record.(&1) end))
+      |> case do
+        {:error, {:policy, _, _}} -> @required
+        result -> result
+      end
     else
       _ -> @required
     end
@@ -127,7 +138,7 @@ defmodule ExOS.Capability.Approvals do
          true <- Schema.accepts?(descriptor.input_schema, plan.input),
          true <- Policy.can_decide?(approver, descriptor, plan.input) do
       requester.target == approver.target and requester.principal != approver.principal and
-        plan == preview(requester, descriptor, plan.input, plan.approval_id, expiry)
+        plan == preview(requester, descriptor, plan.input, plan.approval_id, expiry, plan[:plan])
     else
       _ -> false
     end
@@ -135,22 +146,26 @@ defmodule ExOS.Capability.Approvals do
 
   defp reviewable?(_, _, _), do: false
 
-  defp record_decision(approver, {descriptor, module}, input, id, hash, decision, content) do
+  defp record_decision(approver, binding, input, id, hash, decision, content) do
+    {descriptor, module, governed} = binding
+
     with %Approval{decision: nil, plan_sha256: ^hash} = approval <-
            Projection.checked(Approval, id),
          {:ok, {^descriptor, ^module}} <-
            Registry.resolve(descriptor.operation_id, approver.target, input),
          true <- Policy.can_decide?(approver, descriptor, input),
-         {:active, now} <- check_expiry(approval, approver, descriptor) do
-      metadata = %{
-        "correlation_id" => id,
-        "approval_id" => id,
-        "operation_id" => descriptor.operation_id,
-        "contract_version" => descriptor.contract_version,
-        "decision" => Atom.to_string(decision),
-        "request_sequence" => approval.request_sequence,
-        "plan_sha256" => hash
-      }
+         {:active, now} <- check_expiry(approval, approver, descriptor),
+         {:ok, evidence} <- Governance.decide(descriptor, governed, approver, approval) do
+      metadata =
+        Map.merge(evidence, %{
+          "correlation_id" => id,
+          "approval_id" => id,
+          "operation_id" => descriptor.operation_id,
+          "contract_version" => descriptor.contract_version,
+          "decision" => Atom.to_string(decision),
+          "request_sequence" => approval.request_sequence,
+          "plan_sha256" => hash
+        })
 
       with {:ok, entry} <- append(approver, "approval_decided", metadata, content, now) do
         approval
@@ -172,29 +187,35 @@ defmodule ExOS.Capability.Approvals do
   end
 
   @doc false
-  def consume(context, descriptor, module, input, id, content) when byte_size(id) == 36 do
+  def consume(context, descriptor, module, input, id, content, governed \\ nil)
+
+  def consume(context, descriptor, module, input, id, content, governed)
+      when byte_size(id) == 36 do
     case UUIDv7.cast(id) do
       {:ok, ^id} ->
-        hash = preview(context, descriptor, input, id, nil) |> digest(descriptor, module)
+        # The plan resolved now has to be the one that was approved.
+        plan = governed && Governance.plan(governed)
+        hash = preview(context, descriptor, input, id, nil, plan) |> digest(descriptor, module)
         resources = Map.take(input, descriptor.resource_fields)
-        transaction(fn -> admit(context, descriptor, resources, id, hash, content) end)
+        transaction(fn -> admit(context, descriptor, resources, id, hash, content, governed) end)
 
       _ ->
         @required
     end
   end
 
-  def consume(_, _, _, _, _, _), do: @required
+  def consume(_, _, _, _, _, _, _), do: @required
 
-  defp admit(context, descriptor, resources, id, hash, content) do
+  defp admit(context, descriptor, resources, id, hash, content, governed) do
     with %Approval{intent_sequence: nil} = approval <- Projection.checked(Approval, id),
          true <- bind_expiry(hash, approval.expires_at) == approval.plan_sha256,
          true <- Policy.requester_granted?(context, descriptor, resources),
          {:active, now} <- check_expiry(approval, context, descriptor),
          true <-
            approval.decision == "approve" and
-             approver_current?(approval, context, descriptor, resources) do
-      claim(approval, context, descriptor, content, now)
+             approver_current?(approval, context, descriptor, resources),
+         {:ok, evidence} <- Governance.admit(descriptor, governed, approval, now) do
+      claim(approval, context, descriptor, content, now, evidence)
     else
       {:ok, :expired} = result -> result
       {:error, _} = error -> error
@@ -277,9 +298,12 @@ defmodule ExOS.Capability.Approvals do
   end
 
   # The journal writer rolls back both the intent and projection on any error.
-  defp claim(approval, context, descriptor, content, now) do
+  defp claim(approval, context, descriptor, content, now, evidence) do
     metadata =
-      Map.merge(Audit.intent_metadata(context, descriptor), %{
+      context
+      |> Audit.intent_metadata(descriptor)
+      |> Map.merge(evidence)
+      |> Map.merge(%{
         "approval_id" => approval.id,
         "plan_sha256" => approval.plan_sha256,
         "decision_sequence" => approval.decision_sequence
@@ -307,8 +331,8 @@ defmodule ExOS.Capability.Approvals do
     end
   end
 
-  defp preview(context, descriptor, input, id, expiry) do
-    %{
+  defp preview(context, descriptor, input, id, expiry, plan) do
+    preview = %{
       gateway: context.gateway,
       principal: context.principal,
       target: context.target,
@@ -320,6 +344,8 @@ defmodule ExOS.Capability.Approvals do
       approval_id: id,
       expires_at: expiry
     }
+
+    if Governance.governed?(descriptor), do: Map.put(preview, :plan, plan), else: preview
   end
 
   defp digest(plan, descriptor, module) do

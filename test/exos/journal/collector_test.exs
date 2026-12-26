@@ -96,8 +96,8 @@ defmodule ExOS.Journal.CollectorTest do
     do: Application.put_env(:exos, Collector, producers: producers, retry_ms: 5)
 
   # A running execution whose operation started once.
-  defp started(bytes \\ 200_000) do
-    id = execution("job", System.os_time(:millisecond), [:intent])
+  defp started(bytes \\ 200_000, intent \\ :intent) do
+    id = execution("job", System.os_time(:millisecond), [intent])
     {:ok, attempt} = Collector.reserve(Repo.get!(Execution, id), "fixture", "operation-1", bytes)
     Source.run()
     attempt
@@ -155,10 +155,20 @@ defmodule ExOS.Journal.CollectorTest do
   defp complete!(attempt) do
     assert output() == Enum.with_index(@chunks, fn text, n -> {n + 1, text} end)
     assert gaps() == []
-    assert [%{"code" => "ok", "ordinal" => 4, "intent_sequence" => _}] = outcomes()
+    assert [%{"code" => "ok", "ordinal" => 4, "intent_sequence" => _} = outcome] = outcomes()
+    refute is_map_key(outcome, "policy")
     assert stage(attempt) == "succeeded"
     assert Source.state().runs == 1
     assert Replay.verify() == {:ok, tip()}
+  end
+
+  test "the outcome names the policy that its intent was admitted under" do
+    policy = %{"issuer" => "operator", "revision" => 1, "digest" => "sha256:one"}
+    attempt = started(200_000, {:intent, %{"policy" => policy}})
+    :ok = Collector.start(attempt)
+    Source.finish("ok")
+    until(fn -> ended?(attempt) end)
+    assert [%{"code" => "ok", "policy" => ^policy}] = outcomes()
   end
 
   test "output is imported in order, once, and only then leaves the spool", %{spool: spool} do

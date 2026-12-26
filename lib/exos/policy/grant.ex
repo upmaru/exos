@@ -49,9 +49,12 @@ defmodule ExOS.Policy.Grant do
 
   @doc "Whether the grant is about this caller, target and operation at all."
   @spec applies?(t(), Request.t()) :: boolean()
-  def applies?(%__MODULE__{} = grant, %Request{} = request) do
-    request.principal in grant.principals and request.target in grant.targets and
-      request.operation in grant.operations
+  def applies?(%__MODULE__{} = grant, %Request{} = request),
+    do: names?(grant, request.principal, request.target, request.operation)
+
+  @doc false
+  def names?(%__MODULE__{} = grant, principal, target, operation) do
+    principal in grant.principals and target in grant.targets and operation in grant.operations
   end
 
   @doc "What the request uses and the grant does not list. An empty list means it is covered."

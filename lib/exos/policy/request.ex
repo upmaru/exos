@@ -17,12 +17,8 @@ defmodule ExOS.Policy.Request do
       no grant covers.
   """
 
-  @fields [
-    :principal,
-    :scopes,
-    :required_scopes,
-    :target,
-    :operation,
+  @caller_fields [:principal, :scopes, :required_scopes, :target, :operation]
+  @plan_fields [
     :plan_digest,
     :project,
     :image,
@@ -33,6 +29,7 @@ defmodule ExOS.Policy.Request do
     :devices,
     :limits
   ]
+  @fields @caller_fields ++ @plan_fields
   @enforce_keys @fields
   defstruct @fields
 
@@ -52,6 +49,10 @@ defmodule ExOS.Policy.Request do
           devices: [%{type: String.t(), host_path: String.t() | nil, restricted: boolean()}],
           limits: %{String.t() => pos_integer() | nil}
         }
+
+  @doc "The fields that come from the provider's plan. The others describe the caller."
+  @spec plan_fields() :: [atom()]
+  def plan_fields, do: @plan_fields
 
   @doc "The settings that need an approval on top of a grant."
   @spec restricted(t()) :: [{:config_key | :device_type, String.t()}]

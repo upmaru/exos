@@ -13,7 +13,7 @@ defmodule ExOS.Journal.Visibility do
   configuration, which no route can change, so an agent cannot grant it.
   """
 
-  alias ExOS.Capability.{Approval, Approvals, Audit, Policy, Registry}
+  alias ExOS.Capability.{Approval, Approvals, Audit, Governance, Policy, Registry}
   alias ExOS.{Executions, Journal}
   alias ExOS.Executions.Execution
   alias ExOS.Gateway.Keys
@@ -115,7 +115,9 @@ defmodule ExOS.Journal.Visibility do
   defp decidable?(a, %{"operation_id" => id, "contract_version" => version}, resources) do
     case Registry.resolve(id, a.target, resources) do
       {:ok, {%{contract_version: ^version} = descriptor, _}} ->
-        Policy.can_decide?(a, descriptor, resources)
+        # A policy names approvers per project, which the metadata does not hold. Until
+        # the request can be matched to it, only an operator sees a governed one.
+        not Governance.governed?(descriptor) and Policy.can_decide?(a, descriptor, resources)
 
       _ ->
         false

@@ -61,7 +61,8 @@ defmodule ExOS.JournalFixtures do
 
   @doc """
   One execution with sealed content on its request and on a result. `stages` are
-  `:intent` and an outcome code, as far as it got. Returns its ID.
+  `:intent`, or `{:intent, more_metadata}`, and an outcome code, as far as it got.
+  Returns its ID.
   """
   def execution(dispatch, now, stages, deadline \\ 300) do
     body = %{"sha256" => @digest}
@@ -83,6 +84,9 @@ defmodule ExOS.JournalFixtures do
     Enum.each(stages, fn
       :intent ->
         append("capability_intent", Map.merge(ids, operation), now)
+
+      {:intent, more} ->
+        append("capability_intent", ids |> Map.merge(operation) |> Map.merge(more), now)
 
       code ->
         outcome = Map.merge(ids, %{"intent_sequence" => tip(), "code" => code})

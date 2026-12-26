@@ -9,7 +9,7 @@ defmodule ExOS.Dispatcher do
   """
 
   alias ExOS.{CanonicalJSON, UUIDv7}
-  alias ExOS.Capability.{Approvals, Audit, Budget, Policy, Registry, Schema}
+  alias ExOS.Capability.{Approvals, Audit, Budget, Governance, Policy, Registry, Schema}
   alias ExOS.Journal.{Content, Retention}
   alias ExOS.Package.Adapter
 
@@ -39,6 +39,7 @@ defmodule ExOS.Dispatcher do
   def discover(caller, resources) do
     Registry.descriptors()
     |> Enum.filter(&(resources in Policy.bindings(caller, &1)))
+    |> Governance.discoverable(caller)
     |> Enum.sort_by(& &1.operation_id)
   catch
     :exit, _ -> []
@@ -49,7 +50,11 @@ defmodule ExOS.Dispatcher do
           {:ok, ExOS.Capability.descriptor()} | {:error, :unavailable}
   def describe(caller, operation_id) do
     with {:ok, descriptor, _module, _bindings} <- resolve(caller, operation_id),
-         do: {:ok, descriptor}
+         [_] <- Governance.discoverable([descriptor], caller) do
+      {:ok, descriptor}
+    else
+      _ -> {:error, :unavailable}
+    end
   end
 
   @doc "Request a reviewable destructive plan without invoking the capability."
@@ -112,24 +117,34 @@ defmodule ExOS.Dispatcher do
 
           perform(action, caller, context, descriptor, module, input, {receipt, request})
 
-        {:error, _} when action not in [:preview, {:execute, nil}] ->
-          {:rejected, :approval_required}
-
         {:error, code} ->
-          {:rejected, code}
+          {:rejected, refusal(action, code)}
       end
 
     case result do
-      {:rejected, reason} ->
-        {:error, code} = Audit.reject(caller, operation_id, id, reason, receipt[:id], request)
-        {:error, %{correlation_id: id, code: code}}
-
       {:ok, result} ->
         {:ok, %{correlation_id: id, result: result}}
+
+      {:rejected, code} ->
+        reject(caller, operation_id, id, {code, %{}}, receipt[:id], request)
+
+      {:error, {:policy, code, evidence}} ->
+        reject(caller, operation_id, id, {code, evidence}, receipt[:id], request)
 
       {:error, code} ->
         {:error, %{correlation_id: id, code: code}}
     end
+  end
+
+  # An approval that comes with an unauthorized call does not reveal why it failed.
+  defp refusal(action, code) when action in [:preview, {:execute, nil}], do: code
+  defp refusal(_, _), do: :approval_required
+
+  defp reject(caller, operation_id, id, {code, evidence}, execution_id, request) do
+    {:error, code} =
+      Audit.reject(caller, operation_id, id, code, execution_id, request, evidence)
+
+    {:error, %{correlation_id: id, code: code}}
   end
 
   # The sealed submission already holds a gateway's input. A local caller has no
@@ -143,9 +158,11 @@ defmodule ExOS.Dispatcher do
     end
   end
 
-  defp perform(:preview, _, context, %{effects: :destructive} = descriptor, module, input, _) do
-    with :ok <- Retention.ready(), {:ok, limits} <- Budget.limits() do
-      Approvals.request(context, descriptor, module, input, limits)
+  defp perform(:preview, caller, context, %{effects: :destructive} = descriptor, module, input, _) do
+    with :ok <- Retention.ready(),
+         {:ok, limits} <- Budget.limits(),
+         {:ok, plan} <- propose(caller, context, descriptor, module, input) do
+      Approvals.request(context, descriptor, module, input, limits, plan)
     end
   end
 
@@ -167,6 +184,25 @@ defmodule ExOS.Dispatcher do
     end
   end
 
+  # Resolving a governed plan reaches the provider, so it takes a slot like a dispatch.
+  defp propose(caller, context, descriptor, module, input) do
+    if Governance.governed?(descriptor) do
+      Budget.reserve(context, fn _lease, limits ->
+        Governance.prepare(caller, context, descriptor, module, input, limits)
+      end)
+    else
+      {:ok, nil}
+    end
+  end
+
+  # A write without an approval is refused before it reaches the provider.
+  defp prepare(nil, _, _, %{effects: :destructive} = descriptor, _, _, _) do
+    with :ok <- Governance.available(descriptor), do: {:ok, nil}
+  end
+
+  defp prepare(_, caller, context, descriptor, module, input, limits),
+    do: Governance.prepare(caller, context, descriptor, module, input, limits)
+
   defp execute(approval_id, caller, context, descriptor, module, input, source, stream) do
     {receipt, request} = source
 
@@ -181,16 +217,21 @@ defmodule ExOS.Dispatcher do
 
     # Intake already checked for a receipt.
     with :ok <- if(receipt, do: :ok, else: Retention.ready()),
-         do: reserve(context, {approval_id, admission, descriptor, module, input, request}, job)
+         do: reserve(caller, {approval_id, admission, descriptor, module, input, request}, job)
   end
 
-  defp reserve(context, {approval_id, admission, descriptor, module, input, request}, job) do
-    Budget.reserve(context, fn lease, limits ->
+  defp reserve(caller, {approval_id, admission, descriptor, module, input, request}, job) do
+    Budget.reserve(admission, fn lease, limits ->
+      context = Map.drop(admission, [:execution_id, :live?])
+
       admitted =
-        Content.with_sealed(
-          request,
-          &admit(approval_id, admission, descriptor, module, input, &1)
-        )
+        with {:ok, plan} <-
+               prepare(approval_id, caller, context, descriptor, module, input, limits) do
+          Content.with_sealed(
+            request,
+            &admit(approval_id, admission, descriptor, module, input, &1, plan)
+          )
+        end
 
       case admitted do
         {:ok, {intent, permit}} ->
@@ -222,15 +263,16 @@ defmodule ExOS.Dispatcher do
     end
   end
 
-  defp admit(nil, context, %{effects: :read_only} = descriptor, _, _, content) do
-    with {:ok, intent} <- Audit.intent(context, descriptor, content), do: {:ok, {intent, nil}}
+  defp admit(nil, context, %{effects: :read_only} = descriptor, _, _, content, plan) do
+    with {:ok, intent} <- Audit.intent(context, descriptor, content, plan),
+         do: {:ok, {intent, nil}}
   end
 
-  defp admit(id, context, %{effects: :destructive} = descriptor, module, input, content) do
-    Approvals.consume(context, descriptor, module, input, id, content)
+  defp admit(id, context, %{effects: :destructive} = descriptor, module, input, content, plan) do
+    Approvals.consume(context, descriptor, module, input, id, content, plan)
   end
 
-  defp admit(_, _, _, _, _, _), do: {:error, :approval_required}
+  defp admit(_, _, _, _, _, _, _), do: {:error, :approval_required}
 
   defp run(lease, limits, job, permit) do
     task =

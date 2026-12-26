@@ -14,7 +14,7 @@ defmodule ExOS.Policy do
   to cover the whole request. See `docs/deployment-policy.md` for the format.
 
   This is separate from `ExOS.Capability.Policy`, which holds the host grants of
-  core capabilities. Nothing consults it for admission yet.
+  core capabilities. `ExOS.Capability.Governance` applies this one to governed ones.
   """
 
   alias ExOS.CanonicalJSON
@@ -143,6 +143,17 @@ defmodule ExOS.Policy do
       end)
   end
 
+  @doc """
+  Whether every document has a grant for this caller, target and operation. That is
+  enough to show the operation, not to run it.
+  """
+  @spec listed?(t(), String.t(), String.t(), String.t()) :: boolean()
+  def listed?(%__MODULE__{layers: layers}, principal, target, operation) do
+    Enum.all?(layers, fn layer ->
+      Enum.any?(layer.grants, &Grant.names?(&1, principal, target, operation))
+    end)
+  end
+
   @doc "Whether every document lets `principal` read all callers' activity on `target`."
   @spec operator_reader?(t(), String.t(), String.t()) :: boolean()
   def operator_reader?(%__MODULE__{layers: layers}, principal, target) do
@@ -195,7 +206,9 @@ defmodule ExOS.Policy do
     end
   end
 
-  defp approved?(policy, request, %Approval{} = approval, now) do
+  @doc "Whether `approval` counts for this exact request at `now`, needed or not."
+  @spec approved?(t(), Request.t(), Approval.t() | nil, integer()) :: boolean()
+  def approved?(policy, request, %Approval{} = approval, now) do
     approval.installation == policy.installation and
       approval.generation == policy.generation and
       approval.principal == request.principal and
@@ -206,5 +219,5 @@ defmodule ExOS.Policy do
       approver?(policy, approval.approver, request)
   end
 
-  defp approved?(_, _, nil, _), do: false
+  def approved?(_, _, nil, _), do: false
 end

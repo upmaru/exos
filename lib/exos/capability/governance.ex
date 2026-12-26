@@ -1,0 +1,249 @@
+defmodule ExOS.Capability.Governance do
+  @moduledoc """
+  Applies the deployment policy (`ExOS.Policy`) to governed capabilities.
+
+  A capability is governed if its descriptor says `governed: true`. It then resolves
+  every call with `c:ExOS.Capability.plan/2`, and the policy decides on that plan. Host
+  grants, scopes and approvals still apply. All other capabilities pass through
+  unchanged and never read the policy.
+
+  `propose/3`, `decide/4` and `admit/4` run inside the journal writer's transaction, so
+  they see every activation that committed before. Each returns the evidence for the
+  journal entry that the same transaction writes. A refusal is
+  `{:error, {:policy, code, evidence}}`, where the evidence names the policy that
+  refused, or only the reason if there was none.
+  """
+
+  alias ExOS.{CanonicalJSON, Capability, Journal, Policy, Repo}
+  alias ExOS.Capability.Approval
+  alias ExOS.Journal.Entry
+  alias ExOS.Policy.{Request, Store}
+
+  @plan_fields Enum.sort(Request.plan_fields())
+  @digest ~r/\Asha256:[0-9a-f]{64}\z/
+
+  @type evidence :: %{optional(String.t()) => term()}
+  @type refusal :: {:error, {:policy, :unavailable | :approval_required, evidence()}}
+
+  @spec governed?(Capability.descriptor()) :: boolean()
+  def governed?(descriptor), do: Map.get(descriptor, :governed) == true
+
+  @doc """
+  Leaves out the governed operations that the active policy does not list for this
+  caller. Without a usable policy that is all of them.
+  """
+  @spec discoverable([Capability.descriptor()], map()) :: [Capability.descriptor()]
+  def discoverable(descriptors, caller) do
+    if Enum.any?(descriptors, &governed?/1) do
+      policy = Store.current()
+      Enum.filter(descriptors, &(not governed?(&1) or listed?(policy, caller, &1)))
+    else
+      descriptors
+    end
+  end
+
+  defp listed?({:ok, policy}, caller, descriptor),
+    do: Policy.listed?(policy, caller.principal, caller.target, descriptor.operation_id)
+
+  defp listed?(_, _, _), do: false
+
+  @doc "Refuses early, before any provider contact, when no policy can be used."
+  @spec available(Capability.descriptor()) :: :ok | refusal()
+  def available(descriptor) do
+    if governed?(descriptor) do
+      with {:ok, _} <- current(), do: :ok
+    else
+      :ok
+    end
+  end
+
+  @doc """
+  Resolves the plan of a governed call, outside the writer because the provider may be
+  slow. The caller holds a dispatch reservation. A core capability has no plan.
+  """
+  @spec prepare(map(), map(), Capability.descriptor(), module(), map(), map()) ::
+          {:ok, Request.t() | nil} | refusal()
+  def prepare(caller, context, descriptor, module, input, limits) do
+    with true <- governed?(descriptor),
+         :ok <- available(descriptor),
+         {:ok, plan} <- resolve(module, context, input, limits.timeout_ms) do
+      {:ok, request(caller, descriptor, plan)}
+    else
+      false -> {:ok, nil}
+      :error -> refuse(:unavailable, %{"policy_reason" => "plan_unavailable"})
+      refusal -> refusal
+    end
+  end
+
+  @doc "The resolved plan as the approver reviews it."
+  @spec plan(Request.t()) :: map()
+  def plan(%Request{} = request), do: Map.take(request, @plan_fields)
+
+  defp plan?(plan) do
+    is_map(plan) and not is_struct(plan) and Enum.sort(Map.keys(plan)) == @plan_fields and
+      is_binary(plan.plan_digest) and Regex.match?(@digest, plan.plan_digest) and
+      match?({:ok, _}, CanonicalJSON.encode(plan))
+  end
+
+  @doc "Whether the policy would let this plan be proposed for approval."
+  @spec propose(Capability.descriptor(), Request.t() | nil, integer()) ::
+          {:ok, evidence()} | refusal()
+  def propose(descriptor, request, now) do
+    governing(descriptor, request, fn policy ->
+      case Policy.evaluate(policy, request, nil, now) do
+        {:deny, denial} -> deny(policy, denial)
+        _ -> {:ok, Map.merge(identity(policy), installation(policy))}
+      end
+    end)
+  end
+
+  @doc "The request behind a preview that comes back for a decision, or `nil`."
+  @spec reviewed(Capability.descriptor(), map()) :: Request.t() | nil
+  def reviewed(descriptor, preview),
+    do: if(plan?(preview[:plan]), do: request(preview, descriptor, preview.plan))
+
+  @doc """
+  Whether the active policy names `approver` for the plan under review. The request
+  must have been made under the same policy installation.
+  """
+  @spec decide(Capability.descriptor(), Request.t() | nil, map(), Approval.t()) ::
+          {:ok, evidence()} | refusal()
+  def decide(descriptor, request, approver, approval) do
+    governing(descriptor, request, fn policy ->
+      if given_under(approval.request_sequence) == installation(policy) and
+           Policy.approver?(policy, approver.principal, request),
+         do: {:ok, Map.merge(identity(policy), installation(policy))},
+         else: refuse(:approval_required, policy, "approver_not_named")
+    end)
+  end
+
+  @doc """
+  The final check. `approval` is the recorded decision, already matched to this exact
+  plan, or `nil` for a read. A policy that activates later does not change the result.
+  """
+  @spec admit(Capability.descriptor(), Request.t() | nil, Approval.t() | nil, integer()) ::
+          {:ok, evidence()} | refusal()
+  def admit(descriptor, request, approval, now) do
+    governing(descriptor, request, fn policy ->
+      verified = verified(approval, request)
+
+      # An approval has to count even where the policy would not ask for one.
+      stale? = verified != nil and not Policy.approved?(policy, request, verified, now)
+
+      case Policy.evaluate(policy, request, verified, now) do
+        {:deny, denial} -> deny(policy, denial)
+        _ when stale? -> refuse(:approval_required, policy, "approval_not_valid")
+        {:approval_required, _} -> refuse(:approval_required, policy, "approval_required")
+        {:allow, _} -> {:ok, identity(policy)}
+      end
+    end)
+  end
+
+  # A governed operation without its plan is refused, never treated as a core one.
+  defp governing(descriptor, request, decide) do
+    cond do
+      not governed?(descriptor) -> {:ok, %{}}
+      is_nil(request) -> refuse(:unavailable, %{"policy_reason" => "plan_unavailable"})
+      true -> with {:ok, policy} <- current(), do: decide.(policy)
+    end
+  end
+
+  defp current do
+    with {:error, reason} <- Store.current(),
+         do: refuse(:unavailable, %{"policy_reason" => Atom.to_string(reason)})
+  end
+
+  defp request(caller, descriptor, plan) do
+    struct!(
+      Request,
+      Map.merge(plan, %{
+        principal: caller.principal,
+        scopes: Map.get(caller, :scopes, []),
+        required_scopes: descriptor.permissions,
+        target: caller.target,
+        operation: descriptor.operation_id
+      })
+    )
+  end
+
+  defp verified(nil, _), do: nil
+
+  defp verified(%Approval{} = approval, request) do
+    under = given_under(approval.decision_sequence)
+
+    %Policy.Approval{
+      approver: approval.approver_principal,
+      principal: request.principal,
+      target: request.target,
+      generation: under["policy_generation"],
+      operation: request.operation,
+      plan_digest: request.plan_digest,
+      installation: under["policy_installation"],
+      expires_at: approval.expires_at
+    }
+  end
+
+  defp given_under(sequence) do
+    Repo.get!(Entry, sequence)
+    |> Journal.metadata()
+    |> Map.take(["policy_installation", "policy_generation"])
+  end
+
+  defp installation(%Policy{installation: id, generation: nil}),
+    do: %{"policy_installation" => id}
+
+  defp installation(%Policy{installation: id, generation: generation}),
+    do: %{"policy_installation" => id, "policy_generation" => generation}
+
+  defp identity(policy) do
+    identity =
+      Map.new(Policy.identity(policy), fn {key, value} -> {Atom.to_string(key), value} end)
+
+    %{"policy" => identity}
+  end
+
+  # What was missing may name resources, so the journal gets only the rule and document.
+  defp deny(policy, denial) do
+    evidence = Map.put(identity(policy), "policy_reason", Atom.to_string(denial.reason))
+
+    refuse(
+      :unavailable,
+      case denial do
+        %{layer: layer} -> Map.put(evidence, "policy_layer", Atom.to_string(layer))
+        _ -> evidence
+      end
+    )
+  end
+
+  defp refuse(code, policy, reason),
+    do: refuse(code, Map.put(identity(policy), "policy_reason", reason))
+
+  defp refuse(code, evidence), do: {:error, {:policy, code, evidence}}
+
+  # The timer also stops a stalled plan whose caller disappeared.
+  defp resolve(module, context, input, timeout) do
+    task =
+      Task.Supervisor.async_nolink(ExOS.DispatchWorkers, fn ->
+        {:ok, _} = :timer.kill_after(timeout)
+
+        # Keep provider exceptions and private values out of task reports.
+        try do
+          module.plan(context, input)
+        catch
+          _, _ -> :error
+        end
+      end)
+
+    with {:ok, {:ok, plan}} <- Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill),
+         true <- plan?(plan) do
+      {:ok, plan}
+    else
+      _ -> :error
+    end
+  rescue
+    # Task.Supervisor rejects new children when the pool is full.
+    RuntimeError -> :error
+  catch
+    :exit, _ -> :error
+  end
+end

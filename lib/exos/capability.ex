@@ -25,6 +25,7 @@ defmodule ExOS.Capability do
           :not_found | :unavailable | :limit_exceeded | :failed | :incomplete | :transfer_limit
   @type descriptor :: %{
           optional(:usage) => String.t(),
+          optional(:governed) => true,
           operation_id: String.t(),
           contract_version: String.t(),
           description: String.t(),
@@ -44,13 +45,27 @@ defmodule ExOS.Capability do
   @doc "Consume a trusted local stream and confirm admission again before publication."
   @callback execute_stream(context(), map(), Enumerable.t(), (-> boolean())) ::
               {:ok, map()} | {:error, failure()}
-  @optional_callbacks execute_stream: 4
+
+  @doc """
+  Resolves what a call would do, for the deployment policy to decide on. Only a
+  descriptor with `governed: true` has it, and it needs one.
+
+  Return every field of `ExOS.Policy.Request` except the caller's `principal`, `scopes`,
+  `required_scopes`, `target` and `operation`, which ExOS fills in. `plan_digest` is
+  `"sha256:"` and 64 hex digits, and must change whenever the effect would. Change
+  nothing and finish within the dispatch time limit.
+  """
+  @callback plan(context(), map()) :: {:ok, map()} | {:error, failure()}
+  @optional_callbacks execute_stream: 4, plan: 2
 
   @doc false
   def valid?(%{usage: text} = descriptor) do
     is_binary(text) and byte_size(text) in 1..2048 and String.valid?(text) and
       String.trim(text) != "" and valid?(Map.delete(descriptor, :usage))
   end
+
+  def valid?(%{governed: governed} = descriptor),
+    do: governed == true and valid?(Map.delete(descriptor, :governed))
 
   def valid?(
         %{
