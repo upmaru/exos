@@ -10,7 +10,7 @@ defmodule ExOS.Dispatcher do
 
   alias ExOS.{CanonicalJSON, UUIDv7}
   alias ExOS.Capability.{Approvals, Audit, Budget, Policy, Registry, Schema}
-  alias ExOS.Journal.Content
+  alias ExOS.Journal.{Content, Retention}
   alias ExOS.Package.Adapter
 
   @type caller :: %{
@@ -30,6 +30,7 @@ defmodule ExOS.Dispatcher do
                  | :journal_unavailable
                  | :approval_required
                  | :reader_key_unavailable
+                 | :storage_low
                  | :indeterminate
              }}
 
@@ -143,7 +144,7 @@ defmodule ExOS.Dispatcher do
   end
 
   defp perform(:preview, _, context, %{effects: :destructive} = descriptor, module, input, _) do
-    with {:ok, limits} <- Budget.limits() do
+    with :ok <- Retention.ready(), {:ok, limits} <- Budget.limits() do
       Approvals.request(context, descriptor, module, input, limits)
     end
   end
@@ -178,6 +179,12 @@ defmodule ExOS.Dispatcher do
         do: Map.merge(context, %{execution_id: receipt.id, live?: receipt.check}),
         else: context
 
+    # Intake already checked for a receipt.
+    with :ok <- if(receipt, do: :ok, else: Retention.ready()),
+         do: reserve(context, {approval_id, admission, descriptor, module, input, request}, job)
+  end
+
+  defp reserve(context, {approval_id, admission, descriptor, module, input, request}, job) do
     Budget.reserve(context, fn lease, limits ->
       admitted =
         Content.with_sealed(

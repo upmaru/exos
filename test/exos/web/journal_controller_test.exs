@@ -177,6 +177,25 @@ defmodule ExOS.Web.JournalControllerTest do
       assert Enum.any?(documents(), &(&1["metadata"]["path"] == path))
     end
 
+    test "reads output that their execution streamed, and nobody else does", %{key: key} do
+      {receipt, _} = submit(key)
+      {:ok, sealed} = Content.seal("streamed output")
+
+      {:ok, entry} =
+        Journal.append(%{
+          kind: "execution_output",
+          gateway: "macus",
+          principal: "owner",
+          target: host_id(),
+          metadata: %{"execution_id" => receipt["execution_id"], "ordinal" => 1},
+          content: sealed
+        })
+
+      response = content(key, "owner", ["executions.read"], entry.sequence)
+      assert open(json_response(response, 200)) == {:ok, "streamed output"}
+      assert json_response(content(key, "other", @submitter, entry.sequence), 404)
+    end
+
     test "reads the result of an approved mutation", %{key: key} do
       reviewer = approver(Read.input())
       {plan, _} = preview()

@@ -4,10 +4,12 @@ defmodule ExOS.Executions do
   through the shared dispatcher. Retries can recover only receipt metadata.
   """
 
+  import Ecto.Query
+
   alias ExOS.Admission.Admitted
   alias ExOS.{Capability, Dispatcher, Journal, Repo, UUIDv7}
   alias ExOS.Executions.{Execution, Submission}
-  alias ExOS.Journal.{Content, Projection}
+  alias ExOS.Journal.{Content, Projection, Retention}
 
   def submit(%Admitted{assertion: assertion} = admission, body) do
     with {:ok, step} <- Submission.parse(body),
@@ -17,13 +19,19 @@ defmodule ExOS.Executions do
     end
   end
 
-  # Only a new receipt needs the sealed request. Without a reader key an existing
-  # one can still be recovered.
+  # Only a new receipt needs room and the sealed request. Without them an existing one
+  # can still be recovered.
   defp intake(admission, step) do
     record = fn request -> Journal.Writer.run(fn -> record(admission, step, request) end) end
 
-    with {:error, :reader_key_unavailable} <- Content.with_sealed(admission.body, record),
-         do: record.(nil)
+    with :ok <- Retention.ready(),
+         {:error, :reader_key_unavailable} = refusal <-
+           Content.with_sealed(admission.body, record) do
+      record.(refusal)
+    else
+      {:error, :storage_low} = refusal -> record.(refusal)
+      result -> result
+    end
   end
 
   # The writer has committed the unique dispatch ID and released its
@@ -140,6 +148,35 @@ defmodule ExOS.Executions do
     end
   end
 
+  @doc """
+  Closes receipts whose deadline passed before any work started. Without a caller who
+  asks for them they would stay open, and retention keeps what is open.
+  """
+  def close_expired do
+    now = System.os_time(:millisecond)
+
+    case Journal.Writer.run(fn -> close_batch(now) end) do
+      {:ok, 64} -> close_expired()
+      {:ok, _} -> :ok
+      error -> error
+    end
+  end
+
+  defp close_batch(now) do
+    expired =
+      from x in Execution,
+        where: x.stage == "recorded" and x.deadline <= ^now,
+        order_by: x.deadline,
+        limit: 64,
+        select: x.id
+
+    with :ok <- check_clock(now) do
+      ids = Repo.all(expired)
+      close = &current(Projection.checked(Execution, &1), now)
+      Enum.find_value(ids, {:ok, length(ids)}, &with({:ok, _} <- close.(&1), do: nil))
+    end
+  end
+
   # Expiry is terminal. Persist the observation with its event so a clock
   # correction cannot resurrect a receipt that a caller saw close.
   defp current(%Execution{stage: "recorded", deadline: deadline} = e, now) when deadline <= now do
@@ -195,8 +232,8 @@ defmodule ExOS.Executions do
       is_nil(step.nonce) ->
         {:error, :invalid_submission}
 
-      is_nil(request) ->
-        {:error, :reader_key_unavailable}
+      match?({:error, _}, request) ->
+        request
 
       true ->
         persist(a, sequence, step, request, now, binding(a, step, grants))

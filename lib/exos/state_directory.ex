@@ -29,6 +29,12 @@ defmodule ExOS.StateDirectory do
     end
   end
 
+  @doc "Creates a directory that only the ExOS account can read, or checks an existing one."
+  @spec prepare_private(Path.t()) :: :ok | {:error, term()}
+  def prepare_private(directory) do
+    with :ok <- mkdir_private(directory), do: private_directory(directory)
+  end
+
   defp create_private_file(path) do
     case File.open(path, [:write, :exclusive]) do
       {:ok, file} ->

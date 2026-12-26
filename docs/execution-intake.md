@@ -47,7 +47,14 @@ Read the returned `Location` using `GET /executions/{id}` with an empty signed b
 
 The receipt transition commits with its corresponding journal event. A failed intent write prevents invocation. A failed outcome write withholds the result. Restart reconciliation updates unfinished intents without replay. A terminal receipt cannot reopen.
 
-For a dispatched request, POST returns a structured `error.code` with the correlation ID on failure. Invalid arguments give 400, approval requirements 403, hidden or absent operations 404, limits 429, a reader key withdrawn after the receipt 503 and failed or indeterminate operations 500. Authorized status lookups return HTTP 200 with the recorded stage. Unsupported API versions fail before receipt creation.
+For a dispatched request, POST returns a structured `error.code` with the correlation ID on failure. Invalid arguments give 400, approval requirements 403, hidden or absent operations 404, limits 429, a reader key withdrawn after the receipt 503, storage that ran low 503 and failed or indeterminate operations 500. Authorized status lookups return HTTP 200 with the recorded stage. Unsupported API versions fail before receipt creation.
+
+Two answers mean that the host cannot record new work. Both are HTTP 503 with `"retryable": true`, and nothing was started.
+
+| Code | Meaning |
+| --- | --- |
+| `journal_unavailable` | The journal database cannot be written |
+| `storage_low` | Free space is below the [floor](linux-bootstrap.md#journal-storage), and removing old content did not help. A receipt that already exists can still be read and recovered |
 
 ## Read the journal
 
@@ -63,7 +70,7 @@ What a caller sees depends on current host grants as well as the signed scopes.
 
 | Caller | Needs | Entries | Content |
 | --- | --- | --- | --- |
-| Submitter | `executions.read` and `read_own` | Their own executions. Entries that name an approval are left out | Their own requests and results, including those of approved operations |
+| Submitter | `executions.read` and `read_own` | Their own executions. Entries that name an approval are left out | Their own requests, output and results, including those of approved operations |
 | Approver | `approvals.decide` and an approval grant for the same resources | A request by someone else, while they could still decide it | With the content grant |
 | Operator | `journal.read` and the [audit grant](capability-dispatch.md#operator-lookup) | Every entry on the target | With the content grant |
 

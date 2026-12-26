@@ -77,15 +77,7 @@ defmodule ExOS.Journal do
   @spec sync_reader_key() :: :ok | {:error, :journal_unavailable}
   def sync_reader_key do
     # Read the seed inside the writer. A stale read could journal an old key last.
-    result =
-      Writer.run(fn ->
-        case Keys.current() do
-          {:ok, seed} -> record_reader_key(seed, now())
-          _ -> {:ok, :unknown}
-        end
-      end)
-
-    with {:ok, _} <- result, do: :ok
+    with {:ok, _} <- Writer.run(fn -> record_current_key(now()) end), do: :ok
   end
 
   @doc """
@@ -207,6 +199,54 @@ defmodule ExOS.Journal do
     _ -> {:error, :journal_unavailable}
   end
 
+  @doc false
+  # An entry that ExOS writes about the journal itself.
+  def maintenance(metadata) do
+    host =
+      case Keys.current() do
+        {:ok, seed} -> seed.host_id
+        _ -> nil
+      end
+
+    %{kind: "journal", target: host, principal: "system:exos", metadata: metadata}
+  end
+
+  @doc """
+  Appends content from the spool as part of a larger write owned by the journal writer.
+  The reader key can have changed since it was sealed. Its bytes are already durable and
+  cannot be sealed again, so an earlier key is accepted and journaled first if it never was.
+  """
+  def append_spooled(%{content: %Content{key_id: key_id}} = attrs, now) do
+    if self() == Process.whereis(Writer) and Repo.in_transaction?() do
+      with {:ok, _} <- record_spooled_key(key_id, attrs.target, now),
+           do: insert_content(attrs, now)
+    else
+      {:error, :journal_unavailable}
+    end
+  end
+
+  defp record_spooled_key(key_id, host, now) do
+    journaled =
+      Repo.exists?(
+        where(reader_keys(), [e], fragment("json_extract(?, '$.key_id')", e.metadata) == ^key_id)
+      )
+
+    if journaled or Cut.reader_key() == key_id do
+      {:ok, :known}
+    else
+      # The current key stays the last one journaled.
+      with {:ok, _} <- insert_reader_key(host, key_id, last_reader_key(), now),
+           do: record_current_key(now)
+    end
+  end
+
+  defp record_current_key(now) do
+    case Keys.current() do
+      {:ok, seed} -> record_reader_key(seed, now)
+      _ -> {:ok, :unknown}
+    end
+  end
+
   @doc "The time of the latest entry, used as a persisted clock high-water mark."
   @spec latest_recorded_at() :: {:ok, integer() | nil} | {:error, :journal_unavailable}
   def latest_recorded_at do
@@ -315,20 +355,24 @@ defmodule ExOS.Journal do
   end
 
   defp insert_entry(%{content: %Content{} = content} = attrs, now) do
+    with {:ok, seed} <- sealed_to_current(content),
+         {:ok, _} <- record_reader_key(seed, now),
+         do: insert_content(attrs, now)
+  end
+
+  defp insert_entry(attrs, now), do: insert_row(attrs, now)
+
+  defp insert_content(%{content: content} = attrs, now) do
     metadata = Map.put(attrs[:metadata] || %{}, "content", Content.reference(content))
     attrs = Map.merge(attrs, %{metadata: metadata, content_sha256: Content.digest(content)})
 
-    with {:ok, seed} <- sealed_to_current(content),
-         {:ok, _} <- record_reader_key(seed, now),
-         {:ok, entry} <- insert_row(attrs, now),
+    with {:ok, entry} <- insert_row(attrs, now),
          {:ok, _} <- Repo.insert(%{content | journal_sequence: entry.sequence}) do
       # As for the entry itself, never report content that was not stored.
       true = Repo.get!(Content, content.id).sealed == content.sealed
       {:ok, entry}
     end
   end
-
-  defp insert_entry(attrs, now), do: insert_row(attrs, now)
 
   # Checked inside the writer, so content sealed just before a rotation cannot be
   # journaled after it.
@@ -347,27 +391,28 @@ defmodule ExOS.Journal do
         {:ok, :unchanged}
 
       previous ->
-        metadata =
-          %{"event" => "reader_key", "key_id" => key_id, "previous_key_id" => previous}
-          |> Map.reject(fn {_, value} -> is_nil(value) end)
-
-        insert_row(
-          %{kind: "policy", target: host, principal: "system:exos", metadata: metadata},
-          now
-        )
+        insert_reader_key(host, key_id, previous, now)
     end
   end
 
-  defp last_reader_key do
-    query =
-      from(e in Entry,
-        where: e.kind == "policy",
-        where: fragment("json_extract(?, '$.event')", e.metadata) == "reader_key",
-        order_by: [desc: e.sequence],
-        limit: 1
-      )
+  defp insert_reader_key(host, key_id, previous, now) do
+    metadata =
+      %{"event" => "reader_key", "key_id" => key_id, "previous_key_id" => previous}
+      |> Map.reject(fn {_, value} -> is_nil(value) end)
 
-    case Repo.one(query) do
+    attrs = %{kind: "policy", target: host, principal: "system:exos", metadata: metadata}
+    insert_row(attrs, now)
+  end
+
+  defp reader_keys do
+    from(e in Entry,
+      where: e.kind == "policy",
+      where: fragment("json_extract(?, '$.event')", e.metadata) == "reader_key"
+    )
+  end
+
+  defp last_reader_key do
+    case Repo.one(from(e in reader_keys(), order_by: [desc: e.sequence], limit: 1)) do
       nil -> Cut.reader_key()
       entry -> metadata(entry)["key_id"]
     end

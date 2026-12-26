@@ -26,8 +26,8 @@ See [single-step replay evidence and remaining integration work](implementation.
 ## 5. Reads, retention and failure
 
 - [x] 5.1 Add `GET /journal`, `GET /journal/{sequence}/content` and `GET /journal/checkpoint` with the visibility rules and `journal.content.read`. Verify an agent cannot read another agent's content and that content never reaches feed events, logs or telemetry. [Evidence](implementation.md#journal-reads-51)
-- [ ] 5.2 Add retention with content budget, content age and metadata age. Verify content is pruned first, indeterminate executions are kept and each pruning is journaled.
-- [ ] 5.3 Verify that an unwritable journal refuses new submissions without admitting work, and that a nearly full disk prunes eligible content and then refuses. Implement reserved sealed spooling and producer backpressure. Restart during the outage and again after import before cleanup. Verify complete ordered output, no plaintext, no duplicate imports or execution, and explicit gaps for missing or conflicting records.
+- [x] 5.2 Add retention with content budget, content age and metadata age. Verify content is pruned first, indeterminate executions are kept and each pruning is journaled. [Evidence](implementation.md#retention-52)
+- [x] 5.3 Verify that an unwritable journal refuses new submissions without admitting work, and that a nearly full disk prunes eligible content and then refuses. Implement reserved sealed spooling and producer backpressure. Restart during the outage and again after import before cleanup. Verify complete ordered output, no plaintext, no duplicate imports or execution, and explicit gaps for missing or conflicting records. [Evidence](implementation.md#fail-closed-53)
 
 ## 6. Macus integration
 

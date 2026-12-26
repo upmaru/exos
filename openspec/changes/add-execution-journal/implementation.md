@@ -52,13 +52,13 @@ A reader whose checkpoint is older than a cut, and that did not accept its manif
 
 [Checkpoint tests](../../../test/exos/checkpoint_test.exs), [cut tests](../../../test/exos/journal/cut_test.exs) and [execution tests](../../../test/exos/web/execution_controller_test.exs) cover all of this with fixtures.
 
-**Open.** The design names no route for the manifest and its acknowledgement, so no gateway can take part yet and nothing is pruned. One provisioned gateway is enough to acknowledge. Another gateway whose checkpoint is older then loses continuity. An execution that stays indeterminate blocks every cut after it, because no operation resolves one yet.
+**Open.** The design names no route for the manifest and its acknowledgement, so no gateway can take part yet and no entry is removed in production. One provisioned gateway is enough to acknowledge. Another gateway whose checkpoint is older then loses continuity. An execution that stays indeterminate blocks every cut after it, because no operation resolves one yet.
 
 ## Journal reads (5.1)
 
 [Visibility](../../../lib/exos/journal/visibility.ex) decides who reads which entry and whose content. [Journal reads](../../../docs/execution-intake.md#read-the-journal) documents the routes, grants and errors.
 
-- **Submitter.** Content of their own `request` and `capability_outcome` entries needs no grant. An approved mutation's outcome names the approval, so the submitter's page leaves it out while its content stays readable.
+- **Submitter.** Content of their own `request`, `execution_output` and `capability_outcome` entries needs no grant. An approved mutation's outcome names the approval, so the submitter's page leaves it out while its content stays readable.
 - **Approver.** `approval_requested` now carries `resources_sha256`, an HMAC under the in-memory plan key, so that ExOS can match a request to an approver's binding without storing the resources. After a restart the key is new. Requests from before it can no longer be decided and are no longer shown.
 - **Operator.** An operator on the host also gets entries without a target, such as a local call denied for an invalid identity. Without them the complete chain view would have a hole that no proof could bridge. A host with several targets still needs a grant on each to assemble that view.
 
@@ -66,11 +66,46 @@ A reader whose checkpoint is older than a cut, and that did not accept its manif
 
 One test runs a submission and both reads at debug level and searches the log, all database telemetry and ExOS's own events for the input and result. It also checks that feed events hold only `sequence`, `execution_id` and `stage`. Phoenix passes the connection, and so the request body, to handlers of its own telemetry events. The test requires that no handler but Phoenix's logger is attached.
 
+## Retention (5.2)
+
+[Retention](../../../lib/exos/journal/retention.ex) applies the limits every five minutes. [Journal storage](../../../docs/linux-bootstrap.md#journal-storage) describes them for operators.
+
+- **Content** goes oldest first, in batches of at most 500 items with one reason each: `age`, `budget` or `space`. The entry that records a batch commits with it. A trigger refuses to delete content unless the latest entry covers it.
+- **Open work** keeps its content and all content after it: a recorded or running execution, a local call without an outcome, or an approval that can still be used. A receipt that expired is closed first, so it does not hold content back.
+- **Entries** go only through `Cut`, past the metadata age. That age is at least the reconciliation window, and content age is at most the metadata age. A cut never covers an entry that still has content. An unfinished or indeterminate execution keeps its entries at any age.
+
+[Retention tests](../../../test/exos/journal/retention_test.exs) cover each reason and limit, the order, every kind of open work, the trigger, and a complete cut with a fixture gateway.
+
+**Choices the design leaves open.** The reconciliation window is 30 days, the free space floor is 512 MiB, and the Raspberry Pi 4 budget is 256 MiB. ExOS has no owner-grant document yet, so only deployment configuration sets the limits.
+
+## Fail closed (5.3)
+
+**Unwritable journal.** Admission and submission answer `journal_unavailable`, create no receipt and start no handler. **Low storage.** [Storage](../../../lib/exos/journal/storage.ex) compares free space, including free pages inside the database, with the floor. Submissions, local calls and dry runs prune eligible content and then get `storage_low`. The [execution tests](../../../test/exos/web/execution_controller_test.exs) cover both. They make SQLite refuse every write instead of filling a real disk.
+
+**Streamed output.** [Collector](../../../lib/exos/journal/collector.ex) moves output from a [producer](../../../lib/exos/journal/producer.ex) through the sealed [spool](../../../lib/exos/journal/spool.ex) into the journal.
+
+| Step | Guarantee |
+| --- | --- |
+| Reserve | One full-size file per chunk and one for the end, written and flushed before the intent |
+| Store | Sealed, flushed, renamed and the directory flushed before the producer may discard the chunk |
+| Wait | If sealing or storing fails, nothing more is read from the producer |
+| Import | Entry, content, projection and the unique key of execution, step, attempt and ordinal in one transaction |
+| Clean up | A record goes after its import commits. The attempt goes after the producer was told |
+| Start | The spool is imported before new work. Executions it still holds are not marked `indeterminate` |
+
+The design says a gap blocks completion. The execution ends as `indeterminate`, never as a success, with an `output_gap` entry for each missing, damaged or conflicting ordinal.
+
+Output sealed just before a key rotation is imported under its own key, because it cannot be sealed again. If that key was never journaled, its `reader_key` entry comes first.
+
+[Collector tests](../../../test/exos/journal/collector_test.exs) restart the capability runtime during an outage and after import but before cleanup. The fixture producer forgets a chunk as soon as it is released. They check complete ordered output, one start of the operation, no plaintext in the spool files or entries, and gaps for missing, damaged and conflicting records. They also cover refused reservations, waiting producers, key rotation and producers that crash or disappear.
+
+**Open.** No current operation streams output, so only fixtures use the collector. [Provider steps](../add-governed-incus-providers/design.md) have to call it. A handler's single result has no reservation. If its outcome cannot be written, the caller gets no result and the execution ends as `indeterminate`. The tests do not cut power. A filesystem that copies on write or compresses can still run out of space after a reservation.
+
 ## Sealed content (2.2)
 
 A caller seals with [Content.seal/1](../../../lib/exos/journal/content.ex) before it enters the journal writer, then passes the result as `:content` to an append. The writer rechecks the reader key, journals a rotation if there is one, and stores the entry and its envelope in one transaction. `journal_contents` holds envelopes only. Triggers refuse updates, deletes, replacements and content that its entry does not name.
 
-[Task 2.1](#recorded-actions-21) connects requests, responses and searches. [Task 5.1](#journal-reads-51) adds the content route and its grant. Task 5.2 replaces the delete trigger with a journaled pruning path.
+[Task 2.1](#recorded-actions-21) connects requests, responses and searches. [Task 5.1](#journal-reads-51) adds the content route and its grant. [Task 5.2](#retention-52) replaces the delete trigger with a journaled pruning path.
 
 [Seal](../../../lib/exos/crypto/seal.ex) implements the sender's half of `exos-seal/1` and has no function that opens an envelope. [XWing](../../../lib/exos/crypto/xwing.ex) composes the encapsulation from OTP's `:crypto`, as [decided](../adopt-post-quantum-crypto/design.md) for X-Wing.
 
@@ -101,4 +136,3 @@ The command in these tests is a fixture with a command's shape. ExOS has no gove
 
 - Digests in history from before this change stay as they were. The journal is append-only.
 - A routed provider request, such as an Incus or Docker API call, uses its native body, which has no place for a nonce. Its `routed_request` digest can still confirm a guess. Settle this with [routed workload providers](../add-routed-workload-providers/design.md) before those requests are recorded in full.
-- Retention (5.2) does not exist yet, so sealed content only grows.

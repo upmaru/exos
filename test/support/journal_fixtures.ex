@@ -3,9 +3,11 @@ defmodule ExOS.JournalFixtures do
 
   import Ecto.Query
 
-  alias ExOS.{CanonicalJSON, Journal, Repo}
-  alias ExOS.Journal.{AssertionUse, Checkpoint, Cut, Entry}
+  alias ExOS.{CanonicalJSON, GatewayFixtures, Journal, Repo, UUIDv7}
+  alias ExOS.Journal.{AssertionUse, Checkpoint, Content, Cut, Entry, Replay}
   alias Teals.MLDSA65
+
+  @digest String.duplicate("a", 64)
 
   @doc "All entry documents after `cursor`, as a complete chain view returns them."
   def documents(cursor \\ 0) do
@@ -40,8 +42,69 @@ defmodule ExOS.JournalFixtures do
     %{manifest: manifest, saved: saved, entry: entry}
   end
 
+  @doc "Appends an entry of gateway `macus` and its principal `agent`, with sealed `text`."
+  def append(kind, metadata, now, text \\ nil) do
+    attrs = %{kind: kind, metadata: metadata, target: GatewayFixtures.host_id()}
+    attrs = Map.merge(attrs, %{principal: "agent", gateway: "macus"})
+
+    attrs =
+      if text do
+        {:ok, content} = Content.seal(text)
+        Map.put(attrs, :content, content)
+      else
+        attrs
+      end
+
+    {:ok, entry} = Journal.append(attrs, now: now)
+    entry
+  end
+
+  @doc """
+  One execution with sealed content on its request and on a result. `stages` are
+  `:intent` and an outcome code, as far as it got. Returns its ID.
+  """
+  def execution(dispatch, now, stages, deadline \\ 300) do
+    body = %{"sha256" => @digest}
+    route = %{"method" => "POST", "route" => "context:executions", "body" => body}
+    admission = append("routed_request", route, now)
+    ids = %{"execution_id" => UUIDv7.generate(), "step_id" => "step"}
+    operation = %{"operation_id" => "read", "contract_version" => "1"}
+    append("request", Map.merge(ids, operation), now, "request " <> dispatch)
+
+    receipt = %{
+      "admission_sequence" => admission.sequence,
+      "dispatch_id" => dispatch,
+      "request_sha256" => @digest,
+      "deadline" => deadline
+    }
+
+    append("execution_recorded", ids |> Map.merge(operation) |> Map.merge(receipt), now)
+
+    Enum.each(stages, fn
+      :intent ->
+        append("capability_intent", Map.merge(ids, operation), now)
+
+      code ->
+        outcome = Map.merge(ids, %{"intent_sequence" => tip(), "code" => code})
+        append("capability_outcome", outcome, now, if(code == "ok", do: "result " <> dispatch))
+    end)
+
+    {:ok, _} = Replay.rebuild()
+    ids["execution_id"]
+  end
+
+  def tip, do: Repo.aggregate(Entry, :max, :sequence)
+
   @doc "Ends the replay window of every admitted request, as time would."
   def expire_claims, do: Repo.update_all(AssertionUse, set: [expires_at: 0])
+
+  @doc "Runs `fun` while SQLite refuses every write and still answers reads."
+  def unwritable(fun) do
+    Repo.query!("PRAGMA query_only = 1")
+    fun.()
+  after
+    Repo.query!("PRAGMA query_only = 0")
+  end
 
   @doc "Deletes sealed bytes as storage loss or retention would."
   def drop_contents do

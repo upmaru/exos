@@ -1,14 +1,15 @@
 defmodule ExOS.Web.ExecutionControllerTest do
   use ExOS.ConnCase
 
-  import ExOS.JournalFixtures, only: [cut!: 4, drop_contents: 0, expire_claims: 0]
+  import Ecto.Query, only: [where: 2]
+  import ExOS.JournalFixtures, only: [cut!: 4, drop_contents: 0, expire_claims: 0, unwritable: 1]
 
   alias ExOS.{Admission, Dispatcher, Executions, GatewayReadFixture, Journal, Repo, UUIDv7}
   alias ExOS.Assertion.Headers
   alias ExOS.Capability.{Approval, Approvals, Audit, Registry, Runtime}
   alias ExOS.Executions.Execution
   alias ExOS.Gateway.Keys
-  alias ExOS.Journal.{Checkpoint, Entry, Replay, Signer}
+  alias ExOS.Journal.{Checkpoint, Entry, Replay, Retention, Signer, Storage}
   alias Teals.MLDSA65
 
   defmodule WaitingRead do
@@ -616,6 +617,87 @@ defmodule ExOS.Web.ExecutionControllerTest do
       assert_received {:read, _, _}
       assert json_response(read(key), 429) == receipt
       refute_received {:read, _, _}
+    end
+
+    test "too little free storage refuses new work and still recovers receipts", %{key: key} do
+      previous = Application.fetch_env!(:exos, Retention)
+
+      on_exit(fn ->
+        Application.put_env(:exos, Retention, previous)
+        Application.delete_env(:exos, Storage)
+        :sys.replace_state(Retention, &%{&1 | low: false})
+      end)
+
+      first = json_response(read(key), 202)
+      assert_received {:read, _, _}
+      Application.put_env(:exos, Retention, free_bytes: 1_000_000_000)
+      Application.put_env(:exos, Storage, fn -> {:ok, 1_000} end)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert %{"error" => %{"code" => "storage_low", "retryable" => true}} =
+                 json_response(read(key, %{}, %{}, "second"), 503)
+      end)
+
+      assert json_response(read(key), 202) == Map.delete(first, "result")
+      assert Repo.aggregate(Execution, :count) == 1
+
+      caller = %{gateway: "macus", principal: "owner", target: host_id()}
+      caller = Map.put(caller, :scopes, GatewayReadFixture.scopes())
+      input = GatewayReadFixture.input()
+      intents = Repo.aggregate(where(Entry, kind: "capability_intent"), :count)
+
+      assert {:error, %{code: :storage_low}} =
+               Dispatcher.dispatch(caller, "fixture.read", "1", input)
+
+      assert Repo.aggregate(where(Entry, kind: "capability_intent"), :count) == intents
+      :ok = Registry.withdraw("fixture.read")
+      :ok = Registry.register(Destructive)
+      requests = Repo.aggregate(where(Entry, kind: "approval_requested"), :count)
+
+      assert {:error, %{code: :storage_low}} =
+               Dispatcher.dry_run(caller, "fixture.read", "1", input)
+
+      assert Repo.aggregate(where(Entry, kind: "approval_requested"), :count) == requests
+      refute_received {:read, _, _}
+
+      Registry.withdraw("fixture.read")
+      :ok = Registry.register(GatewayReadFixture)
+      Application.put_env(:exos, Storage, fn -> {:ok, 2_000_000_000} end)
+      assert json_response(read(key, %{}, %{}, "second"), 202)["stage"] == "succeeded"
+      assert_received {:read, _, _}
+    end
+
+    test "an unwritable journal refuses submissions and admission and starts no work", %{key: key} do
+      body = Jason.encode!(%{@submission | "steps" => [step()]})
+
+      conn =
+        delivery(key, "POST", "/executions", body, %{"scopes" => GatewayReadFixture.scopes()})
+
+      before = Repo.aggregate(Entry, :count)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        unwritable(fn ->
+          assert %{"error" => %{"code" => "journal_unavailable", "retryable" => true}} =
+                   json_response(post(conn, "/executions", body), 503)
+
+          request = signed_request(claims(%{"principal" => "owner"}), key)
+          assert {:error, %{code: :journal_unavailable}} = Admission.admit(request)
+        end)
+      end)
+
+      assert Repo.aggregate(Execution, :count) == 0
+      assert Repo.aggregate(Entry, :count) == before
+      refute_received {:read, _, _}
+      assert json_response(read(key), 202)["stage"] == "succeeded"
+    end
+
+    defp step do
+      %{
+        "step_id" => "read",
+        "operation_id" => "fixture.read",
+        "contract_version" => "1",
+        "input" => GatewayReadFixture.input()
+      }
     end
 
     test "a failed intent projection rolls back before starting work", %{key: key} do
