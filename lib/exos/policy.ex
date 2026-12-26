@@ -1,0 +1,190 @@
+defmodule ExOS.Policy do
+  @moduledoc """
+  Deployment policy: which governed operations a caller may run on this host.
+
+  The deployment selects one mode, and the mode decides which documents apply.
+
+  | Mode | Documents | Effective authority |
+  | --- | --- | --- |
+  | `:baseline` | `baseline` and `owner_grants` | caller scopes ∩ baseline ∩ owner grants |
+  | `:enrolled` | `central` | caller scopes ∩ central policy |
+  | `:standalone` | `standalone` | caller scopes ∩ local policy |
+
+  Evaluation is pure and denies by default. In every document one single grant has
+  to cover the whole request. See `docs/deployment-policy.md` for the format.
+
+  This is separate from `ExOS.Capability.Policy`, which holds the host grants of
+  core capabilities. Nothing consults it for admission yet.
+  """
+
+  alias ExOS.Policy.{Approval, Document, Grant, Request}
+
+  @kinds %{
+    baseline: [:baseline, :owner_grants],
+    enrolled: [:central],
+    standalone: [:standalone]
+  }
+
+  @enforce_keys [:mode, :installation, :target, :layers]
+  defstruct [:mode, :installation, :target, :generation, :layers]
+
+  @type mode :: :baseline | :enrolled | :standalone
+
+  @typedoc """
+  The documents in force. `installation` identifies this selection of a mode and
+  changes with every mode change, which ends the approvals given before it.
+  """
+  @type t :: %__MODULE__{
+          mode: mode(),
+          installation: String.t(),
+          target: String.t(),
+          generation: pos_integer() | nil,
+          layers: [Document.t()]
+        }
+
+  @type denial :: %{
+          required(:reason) =>
+            :policy_not_valid | :scope_missing | :operation_not_granted | :not_granted,
+          optional(:layer) => Document.kind(),
+          optional(:violations) => [Grant.violation()]
+        }
+
+  @type decision ::
+          {:allow, %{grants: [String.t()], approver: String.t() | nil}}
+          | {:approval_required,
+             %{grants: [String.t()], settings: [{:config_key | :device_type, String.t()}]}}
+          | {:deny, denial()}
+
+  @doc "The document kinds that `mode` uses, all of which it needs."
+  @spec kinds(mode()) :: [Document.kind()]
+  def kinds(mode), do: Map.fetch!(@kinds, mode)
+
+  @doc """
+  Combines the documents of one mode. A document of another mode, a missing or
+  repeated one, or documents for different targets make no policy.
+  """
+  @spec compose(mode(), String.t(), [Document.t()]) :: {:ok, t()} | {:error, :policy_incomplete}
+  def compose(mode, installation, documents) when is_map_key(@kinds, mode) do
+    documents = Enum.sort_by(documents, & &1.kind)
+
+    with true <- Enum.map(documents, & &1.kind) == kinds(mode),
+         [target] <- documents |> Enum.map(& &1.target) |> Enum.uniq() do
+      {:ok,
+       %__MODULE__{
+         mode: mode,
+         installation: installation,
+         target: target,
+         generation: hd(documents).generation,
+         layers: documents
+       }}
+    else
+      _ -> {:error, :policy_incomplete}
+    end
+  end
+
+  @doc """
+  Decides one request at `now` (Unix ms). `approval` is a verified, unspent approval
+  or `nil`. One that does not fit this exact request counts as none.
+  """
+  @spec evaluate(t(), Request.t(), Approval.t() | nil, integer()) :: decision()
+  def evaluate(%__MODULE__{} = policy, %Request{} = request, approval, now) do
+    with :ok <- valid(policy, now),
+         :ok <- scopes(request),
+         {:ok, grants} <- permits(policy.layers, request) do
+      ids = grants |> Enum.map(& &1.id) |> Enum.uniq()
+      settings = Request.restricted(request)
+
+      cond do
+        settings == [] and Enum.all?(grants, &(&1.approval == :restricted)) ->
+          {:allow, %{grants: ids, approver: nil}}
+
+        approved?(policy, request, approval, now) ->
+          {:allow, %{grants: ids, approver: approval.approver}}
+
+        true ->
+          {:approval_required, %{grants: ids, settings: settings}}
+      end
+    end
+  end
+
+  @doc """
+  Whether every document names `principal` as an approver for this request. Nobody
+  approves their own request.
+  """
+  @spec approver?(t(), String.t(), Request.t()) :: boolean()
+  def approver?(%__MODULE__{layers: layers}, principal, %Request{} = request) do
+    principal != request.principal and
+      Enum.all?(layers, fn layer ->
+        Enum.any?(layer.approvers, fn entry ->
+          principal in entry.principals and request.target in entry.targets and
+            request.operation in entry.operations and
+            (is_nil(request.project) or request.project in entry.projects)
+        end)
+      end)
+  end
+
+  @doc "Whether every document lets `principal` read all callers' activity on `target`."
+  @spec operator_reader?(t(), String.t(), String.t()) :: boolean()
+  def operator_reader?(%__MODULE__{layers: layers}, principal, target) do
+    Enum.all?(layers, fn layer ->
+      Enum.any?(layer.operator_readers, &(principal in &1.principals and target in &1.targets))
+    end)
+  end
+
+  defp valid(policy, now) do
+    case Enum.find(policy.layers, &(not Document.valid_at?(&1, now))) do
+      nil -> :ok
+      layer -> {:deny, %{reason: :policy_not_valid, layer: layer.kind}}
+    end
+  end
+
+  # An operation that declares no scope is a registration error, not an open one.
+  defp scopes(%Request{required_scopes: [_ | _] = required, scopes: scopes}) do
+    if required -- scopes == [], do: :ok, else: {:deny, %{reason: :scope_missing}}
+  end
+
+  defp scopes(_), do: {:deny, %{reason: :scope_missing}}
+
+  defp permits(layers, request) do
+    Enum.reduce_while(layers, {:ok, []}, fn layer, {:ok, permitted} ->
+      case permit(layer, request) do
+        {:ok, grants} -> {:cont, {:ok, permitted ++ grants}}
+        denial -> {:halt, denial}
+      end
+    end)
+  end
+
+  # Returns every covering grant, so one that asks for approval is not bypassed by
+  # another that does not. A denial reports the grant that came closest.
+  defp permit(layer, request) do
+    checked =
+      for grant <- layer.grants,
+          Grant.applies?(grant, request),
+          do: {grant, Grant.violations(grant, request)}
+
+    case Enum.split_with(checked, fn {_, violations} -> violations == [] end) do
+      {[], []} ->
+        {:deny, %{reason: :operation_not_granted, layer: layer.kind}}
+
+      {[], refused} ->
+        {_, violations} = Enum.min_by(refused, fn {_, violations} -> length(violations) end)
+        {:deny, %{reason: :not_granted, layer: layer.kind, violations: violations}}
+
+      {covering, _} ->
+        {:ok, Enum.map(covering, &elem(&1, 0))}
+    end
+  end
+
+  defp approved?(policy, request, %Approval{} = approval, now) do
+    approval.installation == policy.installation and
+      approval.generation == policy.generation and
+      approval.principal == request.principal and
+      approval.target == request.target and
+      approval.operation == request.operation and
+      approval.plan_digest == request.plan_digest and
+      now < approval.expires_at and
+      approver?(policy, approval.approver, request)
+  end
+
+  defp approved?(_, _, nil, _), do: false
+end
