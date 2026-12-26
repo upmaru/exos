@@ -23,6 +23,18 @@ defmodule ExOS.Capability.Approvals do
     :persistent_term.put({__MODULE__, :plan_key}, :crypto.strong_rand_bytes(32))
   end
 
+  @doc """
+  Binds a pending request to the resources it is about, without naming them. Like
+  the plan digest it is keyed, so it confirms nothing to a reader of the database.
+  """
+  def resources_digest(approval_id, resources) do
+    key = :persistent_term.get({__MODULE__, :plan_key})
+    body = CanonicalJSON.encode!(%{"approval_id" => approval_id, "resources" => resources})
+
+    :crypto.mac(:hmac, :sha256, key, ["exos-approval-resources/1", 0, body])
+    |> Base.encode16(case: :lower)
+  end
+
   @doc false
   def request(context, descriptor, module, input, limits) do
     now = System.os_time(:millisecond)
@@ -41,7 +53,13 @@ defmodule ExOS.Capability.Approvals do
 
   defp save_preview(context, plan, descriptor, module, now) do
     hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
-    metadata = Map.put(metadata(plan, hash), "issued_at", now)
+    resources = Map.take(plan.input, descriptor.resource_fields)
+
+    metadata =
+      Map.merge(metadata(plan, hash), %{
+        "issued_at" => now,
+        "resources_sha256" => resources_digest(plan.approval_id, resources)
+      })
 
     saved =
       plan

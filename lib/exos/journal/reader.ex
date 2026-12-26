@@ -1,19 +1,31 @@
 defmodule ExOS.Journal.Reader do
-  @moduledoc "Target-local metadata pages. Passing a cursor does not confer visibility."
+  @moduledoc """
+  Target-local metadata pages and the sealed content of single entries.
+  Passing a cursor or a sequence does not confer visibility.
+  """
   import Ecto.Query
   alias ExOS.Capability.Policy
-  alias ExOS.{Executions, Journal, Repo}
-  alias ExOS.Executions.Execution
-  alias ExOS.Journal.{Entry, Projection, Signer, Writer}
+  alias ExOS.{Journal, Repo}
+  alias ExOS.Journal.{Content, Cut, Entry, Signer, Visibility, Writer}
 
   @window 64
 
   def page(a, cursor) do
     Writer.run(fn ->
-      operator = Policy.audit_reader?(a)
-      own = Executions.readable?(a)
+      with {:ok, access} <- Visibility.new(a), do: scan(access, cursor)
+    end)
+  end
 
-      if operator or own, do: scan(a, operator, cursor), else: {:error, :forbidden}
+  @doc """
+  The sealed content of one entry. ExOS cannot open it. An entry that the caller may
+  not read is indistinguishable from one that does not exist or has no content.
+  """
+  def content(a, sequence) do
+    Writer.run(fn ->
+      with {:ok, access} <- Visibility.new(a),
+           %Entry{} = entry <- Repo.get(Entry, sequence) || {:error, :not_found},
+           :ok <- Visibility.content(access, entry),
+           do: sealed(entry)
     end)
   end
 
@@ -21,37 +33,50 @@ defmodule ExOS.Journal.Reader do
     if Policy.audit_reader?(a), do: Signer.issue(a.target), else: {:error, :forbidden}
   end
 
-  defp scan(a, operator, cursor) do
+  defp sealed(%Entry{content_sha256: nil}), do: {:error, :not_found}
+
+  defp sealed(entry) do
+    true = Journal.valid?(entry)
+    %{"content" => %{"id" => id} = reference} = Journal.metadata(entry)
+
+    case Repo.get_by(Content, journal_sequence: entry.sequence) do
+      nil ->
+        {:error, :content_removed}
+
+      %Content{id: ^id} = content ->
+        true = Content.digest(content) == entry.content_sha256
+
+        {:ok,
+         %{
+           sequence: entry.sequence,
+           content: reference,
+           content_sha256: entry.content_sha256,
+           sealed: content.sealed
+         }}
+    end
+  end
+
+  defp scan(access, cursor) do
+    cut = Cut.current().sequence
     latest = Repo.aggregate(Entry, :max, :sequence) || 0
-    through = min(cursor + @window, latest)
+    from = max(cursor, cut)
+    through = min(from + @window, latest)
 
     rows =
       Repo.all(
         from e in Entry,
-          where: e.sequence > ^cursor and e.sequence <= ^through,
+          where: e.sequence > ^from and e.sequence <= ^through,
           order_by: e.sequence
       )
 
     entries =
-      for entry <- rows, entry.target == a.target, visible?(a, operator, entry) do
+      for entry <- rows, Visibility.entry?(access, entry) do
         true = Journal.valid?(entry)
         Map.put(Journal.document(entry), "entry_hash", entry.entry_hash)
       end
 
-    {:ok, %{entries: entries, after: max(cursor, through), more: through < latest}}
-  end
-
-  defp visible?(_, true, _), do: true
-
-  defp visible?(a, false, entry) do
-    with true <- entry.gateway == a.gateway and entry.principal == a.principal,
-         %{"execution_id" => id} = metadata <- Journal.metadata(entry),
-         false <- Map.has_key?(metadata, "approval_id"),
-         %Execution{} = record <- Projection.checked(Execution, id) do
-      record.principal == a.principal and record.gateway == a.gateway and
-        record.target == a.target
-    else
-      _ -> false
-    end
+    page = %{entries: entries, after: max(cursor, through), more: through < latest}
+    # Tell a reader that resumes below the cut that entries it asked for are gone.
+    {:ok, if(cursor < cut, do: Map.put(page, :pruned_through, cut), else: page)}
   end
 end

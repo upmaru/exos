@@ -119,25 +119,26 @@ defmodule ExOS.Capability.Audit do
   end
 
   # Startup only. No registered handler exists yet and a journal intent alone
-  # cannot prove whether its effect happened. Never replay the operation.
+  # cannot prove whether its effect happened. Never replay the operation. An execution
+  # in `collecting` still gets its outcome from the output that is being collected.
   @doc false
-  def reconcile do
+  def reconcile(collecting \\ []) do
     if Process.whereis(ExOS.DispatchWorkers) do
       {:error, :dispatch_active}
     else
-      reconcile_after(0)
+      reconcile_after(0, collecting)
     end
   end
 
-  defp reconcile_after(cursor) do
-    case Journal.Writer.run(fn -> recover_batch(cursor) end) do
+  defp reconcile_after(cursor, collecting) do
+    case Journal.Writer.run(fn -> recover_batch(cursor, collecting) end) do
       {:ok, :done} -> :ok
-      {:ok, next} -> reconcile_after(next)
+      {:ok, next} -> reconcile_after(next, collecting)
       {:error, _} -> {:error, :journal_unavailable}
     end
   end
 
-  defp recover_batch(cursor) do
+  defp recover_batch(cursor, collecting) do
     # Unary + removes the column's INTEGER affinity so SQLite can use the
     # JSON expression index for one point lookup per intent.
     missing =
@@ -153,6 +154,8 @@ defmodule ExOS.Capability.Audit do
         where:
           intent.kind == "capability_intent" and intent.sequence > ^cursor and
             is_nil(outcome.sequence),
+        where:
+          coalesce(fragment("json_extract(?, '$.execution_id')", intent.metadata), "") not in ^collecting,
         order_by: intent.sequence,
         limit: 64
 

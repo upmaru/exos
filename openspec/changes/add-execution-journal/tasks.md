@@ -17,7 +17,7 @@ See [single-step replay evidence and remaining integration work](implementation.
 
 ## 3. Tamper evidence
 
-- [ ] 3.1 Extend the existing hash chain with externally retained signed checkpoints. Independently alter target, principal, gateway, execution and step links. Verify rollback below a saved checkpoint, divergent history, missing proof and reordered entries are reported. Demonstrate the unwitnessed suffix limitation. Verify continuity after content removal and a verified prefix cut.
+- [x] 3.1 Extend the existing hash chain with externally retained signed checkpoints. Independently alter target, principal, gateway, execution and step links. Verify rollback below a saved checkpoint, divergent history, missing proof and reordered entries are reported. Demonstrate the unwitnessed suffix limitation. Verify continuity after content removal and a verified prefix cut. [Evidence](implementation.md#tamper-evidence-31)
 
 ## 4. Ungoverned changes
 
@@ -25,9 +25,9 @@ See [single-step replay evidence and remaining integration work](implementation.
 
 ## 5. Reads, retention and failure
 
-- [ ] 5.1 Add `GET /journal`, `GET /journal/{sequence}/content` and `GET /journal/checkpoint` with the visibility rules and `journal.content.read`. Verify an agent cannot read another agent's content and that content never reaches feed events, logs or telemetry.
-- [ ] 5.2 Add retention with content budget, content age and metadata age. Verify content is pruned first, indeterminate executions are kept and each pruning is journaled.
-- [ ] 5.3 Verify that an unwritable journal refuses new submissions without admitting work, and that a nearly full disk prunes eligible content and then refuses. Implement reserved sealed spooling and producer backpressure. Restart during the outage and again after import before cleanup. Verify complete ordered output, no plaintext, no duplicate imports or execution, and explicit gaps for missing or conflicting records.
+- [x] 5.1 Add `GET /journal`, `GET /journal/{sequence}/content` and `GET /journal/checkpoint` with the visibility rules and `journal.content.read`. Verify an agent cannot read another agent's content and that content never reaches feed events, logs or telemetry. [Evidence](implementation.md#journal-reads-51)
+- [x] 5.2 Add retention with content budget, content age and metadata age. Verify content is pruned first, indeterminate executions are kept and each pruning is journaled. [Evidence](implementation.md#retention-52)
+- [x] 5.3 Verify that an unwritable journal refuses new submissions without admitting work, and that a nearly full disk prunes eligible content and then refuses. Implement reserved sealed spooling and producer backpressure. Restart during the outage and again after import before cleanup. Verify complete ordered output, no plaintext, no duplicate imports or execution, and explicit gaps for missing or conflicting records. [Evidence](implementation.md#fail-closed-53)
 
 ## 6. Macus integration
 

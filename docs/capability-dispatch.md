@@ -162,7 +162,7 @@ Each dispatch has one correlation ID. Entries include sequence, time and known g
 
 ### Sealed content
 
-Arguments and results are stored as content sealed to the gateway's [reader key](gateway-access.md#provision-a-journal-reader-key). ExOS cannot open it, and no route serves it yet.
+Arguments and results are stored as content sealed to the gateway's [reader key](gateway-access.md#provision-a-journal-reader-key). ExOS cannot open it. [Journal reads](execution-intake.md#read-the-journal) return the sealed bytes to an authorized caller.
 
 - A local call keeps its operation, version and input with the intent or denial. A gateway's signed submission has its own `request` entry.
 - `approval_requested` and `approval_decided` keep the preview.
@@ -172,7 +172,7 @@ Without a reader key a call or dry run returns `:reader_key_unavailable` before 
 
 | Event | When it is written |
 | --- | --- |
-| `approval_requested` | The dry run records its plan digest and expiry. |
+| `approval_requested` | The dry run records its plan digest, its expiry and a keyed digest of its resources. |
 | `approval_decided` | An authorized approver approves or denies the matching preview. |
 | `approval_expired` | An attempt observes expiry and commits the terminal marker with the journal event. |
 | `capability_denied` | Authorization, validation or admission fails. No handler runs. |
@@ -181,13 +181,29 @@ Without a reader key a call or dry run returns `:reader_key_unavailable` before 
 
 Failure to commit an intent blocks the handler and returns `:journal_unavailable`. Failure to commit an outcome withholds the result and returns `:journal_unavailable` for a read or `:indeterminate` for a destructive operation. A caller exit or service interruption can also leave an intent without an outcome.
 
+With too little [free storage](linux-bootstrap.md#journal-storage) a call or dry run returns `:storage_low` before its intent. An existing receipt can still be recovered.
+
 ### Recover after interruption
 
 Before starting workers or accepting registrations, ExOS checks the journal for intents without outcomes. The current handlers provide no independent way to verify completion. For each incomplete intent, ExOS appends one `capability_outcome` with code `indeterminate`, recovery marker `restart`, the original correlation ID, intent sequence and any approval ID. A unique index prevents a second outcome. Recovery never invokes a handler or restores a spent approval.
 
+An execution whose [streamed output](#stream-output) is still being collected is left out. It keeps running and ends with the outcome its producer reports.
+
 If recovery cannot read or commit the journal, the runtime fails to start. Check the service logs, database access and free space, then restart with the intact journal. Missing dispatch policy logs a warning and denies operations until the host installs grants. Restore the trusted configuration and registrations before resuming work.
 
 Use operator lookup to inspect the interrupted request. Compare the target's actual state with the intended change before deciding whether to request a fresh approval. An incomplete intent alone cannot prove whether the effect occurred.
+
+### Stream output
+
+A handler returns one bounded result. An operation that streams output instead needs a producer that can repeat what ExOS has not stored yet, even after ExOS restarts. No current operation streams, so this is the contract for the first one that does.
+
+1. Implement [`ExOS.Journal.Producer`](../lib/exos/journal/producer.ex) and register it by name in host configuration: `config :exos, ExOS.Journal.Collector, producers: %{"provider" => MyProducer}`.
+2. Call `ExOS.Journal.Collector.reserve/4` with the recorded execution before its intent. It reserves disk space for the whole output and refuses an unregistered producer.
+3. Commit the intent, start the operation and call `start/1`. If the operation does not start, call `cancel/1`.
+
+ExOS seals each chunk, writes it to disk and only then tells the producer to discard it. If it cannot, it stops reading, so the producer has to wait. Chunks enter the journal in order as `execution_output` entries, and the end of the output commits the `capability_outcome`.
+
+If a chunk is lost, damaged or different from the one already recorded, ExOS writes a `journal` entry with event `output_gap`, the ordinal and the reason. It keeps all other chunks and ends the execution as `indeterminate`. Damaged records move to `spool/conflicts` in the state directory. ExOS never runs the operation again.
 
 ### Operator lookup
 
@@ -206,7 +222,7 @@ operator = %{gateway: "local", principal: "owner", target: "pi", scopes: ["journ
 {:ok, events} = ExOS.Capability.Audit.lookup(operator, correlation_id)
 ```
 
-Lookup by approval ID returns the request, any decision and any recorded expiry. Lookup by dispatch correlation ID returns the denial or the intent and any recorded outcome in sequence order. The intent links back to the approval ID. Invalid IDs, missing records and unauthorized lookups return `{:error, :unavailable}`. This local API exposes only metadata. Agent access and content retrieval remain outside this interface.
+Lookup by approval ID returns the request, any decision and any recorded expiry. Lookup by dispatch correlation ID returns the denial or the intent and any recorded outcome in sequence order. The intent links back to the approval ID. Invalid IDs, missing records and unauthorized lookups return `{:error, :unavailable}`. This local API exposes only metadata. Gateways use the [journal routes](execution-intake.md#read-the-journal) instead, which can also return sealed content.
 
 ## Handle the outcome
 

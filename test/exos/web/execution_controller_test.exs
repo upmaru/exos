@@ -1,12 +1,15 @@
 defmodule ExOS.Web.ExecutionControllerTest do
   use ExOS.ConnCase
 
+  import Ecto.Query, only: [where: 2]
+  import ExOS.JournalFixtures, only: [cut!: 4, drop_contents: 0, expire_claims: 0, unwritable: 1]
+
   alias ExOS.{Admission, Dispatcher, Executions, GatewayReadFixture, Journal, Repo, UUIDv7}
   alias ExOS.Assertion.Headers
   alias ExOS.Capability.{Approval, Approvals, Audit, Registry, Runtime}
   alias ExOS.Executions.Execution
   alias ExOS.Gateway.Keys
-  alias ExOS.Journal.{Checkpoint, Entry, Replay, Signer}
+  alias ExOS.Journal.{Checkpoint, Entry, Replay, Retention, Signer, Storage}
   alias Teals.MLDSA65
 
   defmodule WaitingRead do
@@ -616,6 +619,87 @@ defmodule ExOS.Web.ExecutionControllerTest do
       refute_received {:read, _, _}
     end
 
+    test "too little free storage refuses new work and still recovers receipts", %{key: key} do
+      previous = Application.fetch_env!(:exos, Retention)
+
+      on_exit(fn ->
+        Application.put_env(:exos, Retention, previous)
+        Application.delete_env(:exos, Storage)
+        :sys.replace_state(Retention, &%{&1 | low: false})
+      end)
+
+      first = json_response(read(key), 202)
+      assert_received {:read, _, _}
+      Application.put_env(:exos, Retention, free_bytes: 1_000_000_000)
+      Application.put_env(:exos, Storage, fn -> {:ok, 1_000} end)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert %{"error" => %{"code" => "storage_low", "retryable" => true}} =
+                 json_response(read(key, %{}, %{}, "second"), 503)
+      end)
+
+      assert json_response(read(key), 202) == Map.delete(first, "result")
+      assert Repo.aggregate(Execution, :count) == 1
+
+      caller = %{gateway: "macus", principal: "owner", target: host_id()}
+      caller = Map.put(caller, :scopes, GatewayReadFixture.scopes())
+      input = GatewayReadFixture.input()
+      intents = Repo.aggregate(where(Entry, kind: "capability_intent"), :count)
+
+      assert {:error, %{code: :storage_low}} =
+               Dispatcher.dispatch(caller, "fixture.read", "1", input)
+
+      assert Repo.aggregate(where(Entry, kind: "capability_intent"), :count) == intents
+      :ok = Registry.withdraw("fixture.read")
+      :ok = Registry.register(Destructive)
+      requests = Repo.aggregate(where(Entry, kind: "approval_requested"), :count)
+
+      assert {:error, %{code: :storage_low}} =
+               Dispatcher.dry_run(caller, "fixture.read", "1", input)
+
+      assert Repo.aggregate(where(Entry, kind: "approval_requested"), :count) == requests
+      refute_received {:read, _, _}
+
+      Registry.withdraw("fixture.read")
+      :ok = Registry.register(GatewayReadFixture)
+      Application.put_env(:exos, Storage, fn -> {:ok, 2_000_000_000} end)
+      assert json_response(read(key, %{}, %{}, "second"), 202)["stage"] == "succeeded"
+      assert_received {:read, _, _}
+    end
+
+    test "an unwritable journal refuses submissions and admission and starts no work", %{key: key} do
+      body = Jason.encode!(%{@submission | "steps" => [step()]})
+
+      conn =
+        delivery(key, "POST", "/executions", body, %{"scopes" => GatewayReadFixture.scopes()})
+
+      before = Repo.aggregate(Entry, :count)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        unwritable(fn ->
+          assert %{"error" => %{"code" => "journal_unavailable", "retryable" => true}} =
+                   json_response(post(conn, "/executions", body), 503)
+
+          request = signed_request(claims(%{"principal" => "owner"}), key)
+          assert {:error, %{code: :journal_unavailable}} = Admission.admit(request)
+        end)
+      end)
+
+      assert Repo.aggregate(Execution, :count) == 0
+      assert Repo.aggregate(Entry, :count) == before
+      refute_received {:read, _, _}
+      assert json_response(read(key), 202)["stage"] == "succeeded"
+    end
+
+    defp step do
+      %{
+        "step_id" => "read",
+        "operation_id" => "fixture.read",
+        "contract_version" => "1",
+        "input" => GatewayReadFixture.input()
+      }
+    end
+
     test "a failed intent projection rolls back before starting work", %{key: key} do
       block_stage("running")
       assert %{"error" => %{"code" => "journal_unavailable"}} = json_response(read(key), 503)
@@ -895,6 +979,41 @@ defmodule ExOS.Web.ExecutionControllerTest do
     assert {:ok, 7} = Journal.verify_chain()
     assert {:ok, 7} = Replay.rebuild()
     assert json_response(submit(key), 202) == closed
+  end
+
+  test "a receipt removed by a verified cut never lets its dispatch run again", %{key: key} do
+    GatewayReadFixture.install()
+    id = json_response(read(key), 202)["execution_id"]
+    assert_received {:read, _, _}
+    drop_contents()
+    expire_claims()
+    cut!(host_id(), keypair(), key, Repo.get!(Execution, id).journal_sequence)
+    assert is_nil(Repo.get(Execution, id))
+
+    assert %{"error" => %{"code" => "dispatch_conflict"}} = json_response(read(key), 409)
+    assert json_response(status(key, "/executions/" <> id), 404)
+    refute_received {:read, _, _}
+    assert Repo.aggregate(Execution, :count) == 0
+    assert {:ok, _} = Replay.verify()
+  end
+
+  test "a conflicting receipt never grants access to another caller's execution", %{key: key} do
+    id = json_response(submit(key), 202)["execution_id"]
+    path = "/executions/" <> id
+    record = Repo.get!(Execution, id)
+
+    for {field, value, caller} <- [
+          {:principal, "other", %{"principal" => "other"}},
+          {:gateway, "other", %{}},
+          {:target, "other", %{}},
+          {:step_id, "other", %{}}
+        ] do
+      Repo.update_all(Execution, set: [{field, value}])
+      refute status(key, path, caller).status == 200
+      refute status(key, "/journal", caller).resp_body =~ id
+      Repo.update_all(Execution, set: [{field, Map.fetch!(record, field)}])
+      assert json_response(status(key, path), 200)
+    end
   end
 
   test "a failed receipt insert rolls back its journal entry", %{key: key} do

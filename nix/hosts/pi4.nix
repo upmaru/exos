@@ -8,6 +8,8 @@
 
   networking.hostName = "exos-pi4";
   services.exos.enable = true;
+  # An SD card is small and wears out.
+  services.exos.journal.contentMiB = 256;
   system.stateVersion = "26.05";
 
   # Provision this hash on the writable root partition before first boot.

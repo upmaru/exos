@@ -2,6 +2,12 @@
 
 let
   cfg = config.services.exos;
+
+  limit = type: description: lib.mkOption {
+    type = lib.types.nullOr type;
+    default = null;
+    inherit description;
+  };
 in
 {
   options.services.exos = {
@@ -27,6 +33,14 @@ in
         admission answers keys_unavailable.
       '';
     };
+
+    # Without a value ExOS uses its own default.
+    journal = with lib.types.ints; {
+      contentMiB = limit positive "Budget for sealed journal content, in MiB. The default is 1024.";
+      contentDays = limit positive "Age limit for sealed journal content, in days. The default is 30.";
+      metadataDays = limit positive "Age limit for journal entries, in days. The default is 365.";
+      freeMiB = limit unsigned "Free space below which ExOS refuses new work, in MiB. The default is 512. 0 turns the check off.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -47,7 +61,12 @@ in
         EXOS_STATE_DIRECTORY = "/var/lib/exos";
         # The router and, on the Macus VZ appliance, the guest bridge reach ExOS here.
         EXOS_HTTP_SOCKET = "/run/exos/http.sock";
-      };
+      } // lib.mapAttrs (_: toString) (lib.filterAttrs (_: value: value != null) {
+        EXOS_JOURNAL_CONTENT_MIB = cfg.journal.contentMiB;
+        EXOS_JOURNAL_CONTENT_DAYS = cfg.journal.contentDays;
+        EXOS_JOURNAL_METADATA_DAYS = cfg.journal.metadataDays;
+        EXOS_JOURNAL_FREE_MIB = cfg.journal.freeMiB;
+      });
       serviceConfig = {
         ExecStart = "${pkgs.callPackage ../package.nix {}}/bin/exos start";
         User = "exos";

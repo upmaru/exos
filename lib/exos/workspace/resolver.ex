@@ -124,6 +124,12 @@ defmodule ExOS.Workspace.Resolver do
 
   defp validate(_), do: {:error, :invalid_path}
 
+  @doc "Free bytes on the filesystem of a directory that the host configured. Linux only."
+  @spec free(Path.t()) :: {:ok, non_neg_integer()} | {:error, atom()}
+  def free(directory) do
+    with {:ok, <<bytes::64>>} <- request(:os.type(), [?V, directory, 0, 0]), do: {:ok, bytes}
+  end
+
   @doc false
   def upload(workspace, path, size, send_chunks) when is_binary(path) and size in 0..8_388_608 do
     with {:ok, root} <- root(workspace),

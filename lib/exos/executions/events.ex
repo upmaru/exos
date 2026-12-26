@@ -2,13 +2,14 @@ defmodule ExOS.Executions.Events do
   @moduledoc """
   Own-history streams use the same exclusive journal cursor for replay and live
   delivery. Scan a bounded sequence range even when all its rows are invisible.
+  A cursor below the latest cut continues from the cut, where the entries start.
   Only committed receipt transitions can produce events.
   """
   import Ecto.Query
 
   alias ExOS.Executions
   alias ExOS.Executions.Execution
-  alias ExOS.Journal.{Entry, Projection}
+  alias ExOS.Journal.{Cut, Entry, Projection}
   alias ExOS.Repo
 
   @window 64
@@ -34,10 +35,11 @@ defmodule ExOS.Executions.Events do
   defp snapshot(a, topic, cursor) do
     if allowed?(a, topic) do
       latest = Repo.aggregate(Entry, :max, :sequence) || 0
-      last = min(cursor + @window, latest)
+      from = max(cursor, Cut.current().sequence)
+      last = min(from + @window, latest)
 
       if last > cursor do
-        {:ok, transitions(a, topic, cursor, last), last, last < latest}
+        {:ok, transitions(a, topic, from, last), last, last < latest}
       else
         {:ok, [], cursor, false}
       end

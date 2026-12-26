@@ -7,11 +7,27 @@ Runtime configuration comes from the environment:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `EXOS_HTTP_SOCKET` | `/run/exos/http.sock` | Unix socket of the gateway API, reached by the router and the VZ guest bridge |
-| `EXOS_STATE_DIRECTORY` | `/var/lib/exos` | Private state directory (mode 0700) holding the journal database `exos.db` |
+| `EXOS_STATE_DIRECTORY` | `/var/lib/exos` | Private state directory (mode 0700) holding the journal database `exos.db` and the output spool |
 | `EXOS_DATABASE_PATH` | `$EXOS_STATE_DIRECTORY/exos.db` | Overrides the database path |
 | `EXOS_SEED_FILE` | `$CREDENTIALS_DIRECTORY/seed.json`, else `/etc/exos/seed.json` | Appliance seed with the host identity and gateway public keys |
+| `EXOS_JOURNAL_CONTENT_MIB` | `1024` | Budget for sealed journal content |
+| `EXOS_JOURNAL_CONTENT_DAYS` | `30` | Age limit for sealed journal content |
+| `EXOS_JOURNAL_METADATA_DAYS` | `365` | Age limit for journal entries |
+| `EXOS_JOURNAL_FREE_MIB` | `512` | Free space below which ExOS refuses new work. `0` turns the check off |
 
 Without a seed, ExOS still starts and `GET /admission` answers `503 keys_unavailable`. See [Gateway access](gateway-access.md) to provision and rotate signing keys, protect the socket and test the private endpoint.
+
+## Journal storage
+
+On NixOS set the limits with `services.exos.journal.contentMiB`, `contentDays`, `metadataDays` and `freeMiB`. The Raspberry Pi 4 image uses a content budget of 256 MiB.
+
+Every five minutes ExOS removes sealed content that is past its age or over the budget, oldest first. Content of unfinished work stays, and so does everything after it. Entries stay too, with the digest of their content, and each removal is recorded as a `journal` entry with event `content_pruned`.
+
+Entries are removed only past their own age limit, and only after a gateway has acknowledged the removal. They stay for at least 30 days after their execution ended, and entries of an execution with an unknown outcome always stay. No gateway can acknowledge yet, so entries stay for now.
+
+When free space falls below the floor, ExOS removes old content whatever its age. If that is not enough, it refuses new work with `storage_low` until space returns. Reads and existing receipts keep working. The journal records `storage_low` and `storage_recovered`, and the service log reports them.
+
+If ExOS cannot measure the free space, it treats storage as low.
 
 ## Forwarding to core
 

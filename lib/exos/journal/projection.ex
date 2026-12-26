@@ -9,7 +9,7 @@ defmodule ExOS.Journal.Projection do
   alias ExOS.Capability.Approval
   alias ExOS.Executions.Execution
   alias ExOS.{Journal, Repo}
-  alias ExOS.Journal.Entry
+  alias ExOS.Journal.{Cut, Entry}
 
   @execution ~w(execution_recorded receipt_bound capability_intent capability_denied capability_outcome execution_not_submitted)
   @approval ~w(approval_requested approval_bound approval_decided approval_expired capability_intent)
@@ -52,6 +52,7 @@ defmodule ExOS.Journal.Projection do
     record
   end
 
+  @doc "The receipt that holds a dispatch ID, nil, or `:expired` if a cut removed it."
   def dispatch(gateway, dispatch_id) do
     bound =
       from(e in Entry,
@@ -64,7 +65,7 @@ defmodule ExOS.Journal.Projection do
 
     case {Repo.one(bound), record} do
       {nil, nil} ->
-        nil
+        if Cut.dispatched?(gateway, dispatch_id), do: :expired
 
       {%Entry{} = entry, %Execution{id: id}} ->
         %{"execution_id" => ^id} = Journal.metadata(entry)

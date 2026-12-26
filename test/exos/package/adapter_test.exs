@@ -4,6 +4,7 @@ defmodule ExOS.Package.AdapterTest do
   alias ExOS.{CanonicalJSON, Catalog, Dispatcher, Package}
   alias ExOS.Capability.{Approvals, Registry, Runtime}
   alias ExOS.Git.Version
+  alias ExOS.Journal.Reader
 
   alias ExOS.Package.{
     Adapter,
@@ -271,6 +272,24 @@ defmodule ExOS.Package.AdapterTest do
     assert {:error, :approval_required} = Task.await(task)
     enable([ctx.pin])
     assert {:ok, :deny} = Approvals.decide(@owner, plan, :deny)
+  end
+
+  test "an approver stops seeing a request once Git is disabled for its profile", ctx do
+    enable([ctx.pin])
+    install(@dev, "git")
+    {:ok, %{result: plan}} = Dispatcher.dry_run(@caller, "git.fixture", "1", @resources)
+    approver = Map.merge(@owner, %{api_version: "1", generation: nil})
+
+    shown = fn ->
+      {:ok, %{entries: entries}} = Reader.page(approver, 0)
+      for %{"metadata" => %{"approval_id" => id}} <- entries, do: id
+    end
+
+    assert shown.() == [plan.approval_id]
+    Application.delete_env(:exos, Adapter)
+    assert shown.() == []
+    enable([ctx.pin])
+    assert shown.() == [plan.approval_id]
   end
 
   test "a queued call rechecks opt-in and an unresolved activation hides the adapter", ctx do

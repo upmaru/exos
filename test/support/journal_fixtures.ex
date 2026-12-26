@@ -1,0 +1,118 @@
+defmodule ExOS.JournalFixtures do
+  @moduledoc "The gateway's side of checkpoints and cuts, and journal rows without a caller."
+
+  import Ecto.Query
+
+  alias ExOS.{CanonicalJSON, GatewayFixtures, Journal, Repo, UUIDv7}
+  alias ExOS.Journal.{AssertionUse, Checkpoint, Content, Cut, Entry, Replay}
+  alias Teals.MLDSA65
+
+  @digest String.duplicate("a", 64)
+
+  @doc "All entry documents after `cursor`, as a complete chain view returns them."
+  def documents(cursor \\ 0) do
+    from(e in Entry, where: e.sequence > ^cursor, order_by: e.sequence)
+    |> Repo.all()
+    |> Enum.map(&Map.put(Journal.document(&1), "entry_hash", &1.entry_hash))
+  end
+
+  @doc "Signs `fields` as the holder of `key` would, whatever they say."
+  def sign(fields, key, domain) do
+    {:ok, sig} = MLDSA65.sign(key, domain <> <<0>> <> CanonicalJSON.encode!(fields))
+    Map.put(fields, "signature", Base.url_encode64(sig, padding: false))
+  end
+
+  @doc "The acknowledgement gateway `macus` signs with its key `k1`."
+  def acknowledge(manifest, key, overrides \\ %{}) do
+    manifest
+    |> Map.delete("signature")
+    |> Map.merge(%{"gateway" => "macus", "key_id" => "k1"})
+    |> Map.merge(overrides)
+    |> sign(key, "exos-journal-retention-ack/1")
+  end
+
+  @doc "Runs a whole cut: propose, verify as the gateway, acknowledge and prune."
+  def cut!(host, {public, key}, gateway_key, through, previous \\ nil) do
+    {:ok, saved} = Checkpoint.issue(host, key)
+    {:ok, manifest} = Cut.propose(host, key, through)
+    from = if previous, do: previous["sequence"], else: 0
+    entries = Enum.take_while(documents(from), &(&1["sequence"] <= saved["sequence"]))
+    :ok = Checkpoint.verify_cut(host, public, saved, previous, manifest, entries)
+    {:ok, entry} = Cut.prune(host, public, manifest, acknowledge(manifest, gateway_key))
+    %{manifest: manifest, saved: saved, entry: entry}
+  end
+
+  @doc "Appends an entry of gateway `macus` and its principal `agent`, with sealed `text`."
+  def append(kind, metadata, now, text \\ nil) do
+    attrs = %{kind: kind, metadata: metadata, target: GatewayFixtures.host_id()}
+    attrs = Map.merge(attrs, %{principal: "agent", gateway: "macus"})
+
+    attrs =
+      if text do
+        {:ok, content} = Content.seal(text)
+        Map.put(attrs, :content, content)
+      else
+        attrs
+      end
+
+    {:ok, entry} = Journal.append(attrs, now: now)
+    entry
+  end
+
+  @doc """
+  One execution with sealed content on its request and on a result. `stages` are
+  `:intent` and an outcome code, as far as it got. Returns its ID.
+  """
+  def execution(dispatch, now, stages, deadline \\ 300) do
+    body = %{"sha256" => @digest}
+    route = %{"method" => "POST", "route" => "context:executions", "body" => body}
+    admission = append("routed_request", route, now)
+    ids = %{"execution_id" => UUIDv7.generate(), "step_id" => "step"}
+    operation = %{"operation_id" => "read", "contract_version" => "1"}
+    append("request", Map.merge(ids, operation), now, "request " <> dispatch)
+
+    receipt = %{
+      "admission_sequence" => admission.sequence,
+      "dispatch_id" => dispatch,
+      "request_sha256" => @digest,
+      "deadline" => deadline
+    }
+
+    append("execution_recorded", ids |> Map.merge(operation) |> Map.merge(receipt), now)
+
+    Enum.each(stages, fn
+      :intent ->
+        append("capability_intent", Map.merge(ids, operation), now)
+
+      code ->
+        outcome = Map.merge(ids, %{"intent_sequence" => tip(), "code" => code})
+        append("capability_outcome", outcome, now, if(code == "ok", do: "result " <> dispatch))
+    end)
+
+    {:ok, _} = Replay.rebuild()
+    ids["execution_id"]
+  end
+
+  def tip, do: Repo.aggregate(Entry, :max, :sequence)
+
+  @doc "Ends the replay window of every admitted request, as time would."
+  def expire_claims, do: Repo.update_all(AssertionUse, set: [expires_at: 0])
+
+  @doc "Runs `fun` while SQLite refuses every write and still answers reads."
+  def unwritable(fun) do
+    Repo.query!("PRAGMA query_only = 1")
+    fun.()
+  after
+    Repo.query!("PRAGMA query_only = 0")
+  end
+
+  @doc "Deletes sealed bytes as storage loss or retention would."
+  def drop_contents do
+    %{rows: [[ddl]]} =
+      Repo.query!("SELECT sql FROM sqlite_master WHERE name = 'journal_contents_no_delete'")
+
+    Repo.query!("DROP TRIGGER journal_contents_no_delete")
+    Repo.query!("DELETE FROM journal_contents")
+    Repo.query!(ddl)
+  end
+end
