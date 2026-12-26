@@ -73,13 +73,13 @@ defmodule ExOS.Web.GatewayChannel do
     with false <- expired?(socket),
          {:ok, events, next, backlog?} <- Events.page(a, socket.topic, position),
          true <- active?(socket),
-         true <- Enum.all?(events, &deliver(socket, &1)) do
+         true <- Enum.all?(events, &deliver(socket, "execution", &1)) do
       Process.send_after(self(), :poll, if(backlog?, do: 10, else: @poll_ms))
       {:noreply, assign(socket, :position, next)}
     else
       # The signed join binds its cursor, so only a new join can start elsewhere.
       {:gap, through} ->
-        if active?(socket), do: push(socket, "gap", Error.to_map(gap(through)))
+        deliver(socket, "gap", Error.to_map(gap(through)))
         {:stop, :normal, socket}
 
       _ ->
@@ -96,13 +96,15 @@ defmodule ExOS.Web.GatewayChannel do
       Admission.refused(admitted, :activity_gap)
       {:error, gap(through)}
     end
+  rescue
+    _ -> {:error, Error.new(:journal_unavailable)}
   end
 
   defp gap(through), do: Error.new(:activity_gap, pruned_through: through)
 
-  defp deliver(socket, event) do
+  defp deliver(socket, name, payload) do
     if active?(socket) and Executions.readable?(socket.assigns.assertion) do
-      push(socket, "execution", event)
+      push(socket, name, payload)
       true
     else
       false

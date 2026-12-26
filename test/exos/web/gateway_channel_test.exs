@@ -407,6 +407,37 @@ defmodule ExOS.Web.GatewayChannelTest do
     refute_push "gap", _, 50
   end
 
+  test "a gap is not sent once read access is withdrawn", %{socket: socket, private: key} do
+    assert {:ok, _, joined} = join(socket, @topic, payload(key))
+    monitor = Process.monitor(joined.channel_pid)
+    :ok = :sys.suspend(joined.channel_pid)
+    cut(key, submit(key).journal_sequence)
+
+    # Withdraw it between the check of the page and the push: when the cut is read.
+    withdraw = fn _, _, %{source: source}, _ ->
+      if source == "journal_cuts" and self() == joined.channel_pid,
+        do: Application.delete_env(:exos, Executions)
+    end
+
+    :ok = :telemetry.attach("withdraw", [:ex_os, :repo, :query], withdraw, nil)
+    on_exit(fn -> :telemetry.detach("withdraw") end)
+    :ok = :sys.resume(joined.channel_pid)
+
+    assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_500
+    assert Application.fetch_env(:exos, Executions) == :error
+    refute_push "gap", _, 50
+  end
+
+  test "a join that cannot read the cut is refused with a retryable error", %{
+    socket: socket,
+    private: key
+  } do
+    Repo.query!("ALTER TABLE journal_cuts RENAME TO unreadable_cuts")
+
+    assert {:error, %{"error" => %{"code" => "journal_unavailable", "retryable" => true}}} =
+             join(socket, @topic, resume(key, @topic, 0))
+  end
+
   test "a cut between two pages is a gap for the next page", %{private: key, sequence: seq} do
     submit(key)
     for _ <- 1..70, do: assert({:ok, _} = Journal.append(%{kind: "unrelated"}))
