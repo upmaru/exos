@@ -27,6 +27,7 @@ defmodule ExOS.Admission.Error do
           | :clock_unreliable
           | :journal_unavailable
           | :reader_key_unavailable
+          | :storage_low
 
   @type t :: %__MODULE__{code: code(), field: String.t() | nil, scope: String.t() | nil}
 
@@ -52,7 +53,8 @@ defmodule ExOS.Admission.Error do
     keys_unavailable: {503, "gateway signature verification is unavailable"},
     clock_unreliable: {503, "the host clock is behind the journal"},
     journal_unavailable: {503, "the journal cannot record the request"},
-    reader_key_unavailable: {503, "no reader key is provisioned to seal the request"}
+    reader_key_unavailable: {503, "no reader key is provisioned to seal the request"},
+    storage_low: {503, "the host has too little free storage for new work"}
   }
 
   @doc "Builds a refusal."

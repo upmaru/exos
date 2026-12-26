@@ -28,6 +28,7 @@ defmodule ExOS.Application do
       ExOS.Journal.Writer,
       ExOS.Capability.Runtime,
       {ExOS.Journal.Signer, file: Application.get_env(:exos, :checkpoint_key_file)},
+      ExOS.Journal.Retention,
       ExOS.Catalog,
       Endpoint
     ]

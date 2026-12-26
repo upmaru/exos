@@ -70,8 +70,6 @@ defmodule ExOS.Journal.CutTest do
     ids["execution_id"]
   end
 
-  defp tip, do: Repo.aggregate(Entry, :max, :sequence)
-
   defp propose({_, key}, through), do: Cut.propose(host_id(), key, through)
 
   describe "a verified cut" do

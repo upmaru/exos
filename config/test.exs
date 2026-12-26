@@ -18,5 +18,8 @@ config :exos, ExOS.Web.Endpoint,
 # Tests provision keys through ExOS.Gateway.Keys.put/1 instead of a seed file.
 config :exos, :seed_file, nil
 
+# Do not depend on the free space of the machine that runs the tests.
+config :exos, ExOS.Journal.Retention, free_bytes: 0
+
 config :logger, level: :warning
 config :phoenix, :plug_init_mode, :runtime

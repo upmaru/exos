@@ -7,6 +7,21 @@ if config_env() == :prod do
     database: System.get_env("EXOS_DATABASE_PATH", Path.join(state_directory, "exos.db")),
     pool_size: String.to_integer(System.get_env("EXOS_POOL_SIZE", "5"))
 
+  config :exos, ExOS.Journal.Spool, directory: Path.join(state_directory, "spool")
+
+  # Journal limits for this host. ExOS.Journal.Retention has the defaults.
+  limits =
+    for {variable, limit, unit} <- [
+          {"EXOS_JOURNAL_CONTENT_MIB", :content_bytes, 1_048_576},
+          {"EXOS_JOURNAL_CONTENT_DAYS", :content_age_ms, 86_400_000},
+          {"EXOS_JOURNAL_METADATA_DAYS", :metadata_age_ms, 86_400_000},
+          {"EXOS_JOURNAL_FREE_MIB", :free_bytes, 1_048_576}
+        ],
+        value = System.get_env(variable),
+        do: {limit, String.to_integer(value) * unit}
+
+  config :exos, ExOS.Journal.Retention, limits
+
   # The router and the VZ guest bridge reach ExOS core on this Unix socket only.
   config :exos, ExOS.Web.Endpoint,
     http: [ip: {:local, System.get_env("EXOS_HTTP_SOCKET", "/run/exos/http.sock")}, port: 0],
