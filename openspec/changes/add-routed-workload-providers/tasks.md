@@ -4,7 +4,7 @@ Start after `establish-nixos-vm-mvp` (as rewritten by upmaru/exos#10) qualifies 
 
 ## 1. Qualification
 
-- [ ] 1.1 In a NixOS VM test, qualify Caddy as the router: Incus exec, console and operation WebSockets; Docker attach and exec hijacks; chunked request bodies with trailers reaching the upstream; immediate flushing of streamed responses; and `forward_auth` copying response headers. Record any gap and its workaround before task 2.3. The [signed upload check](evidence/task-1.1-signed-uploads.md) covers the request bodies.
+- [ ] 1.1 In a NixOS VM test, qualify Caddy as the router: Incus exec, console and operation WebSockets; Docker attach and exec hijacks; chunked request bodies with their end record reaching the upstream; immediate flushing of streamed responses; and `forward_auth` copying response headers. Record any gap and its workaround before task 2.3. The [signed upload check](evidence/task-1.1-signed-uploads.md) covers the request bodies.
 - [ ] 1.2 Measure the added latency of `forward_auth` admission for short Docker and Incus calls on Macus appliance hardware. Verification: a recorded median and p99 against direct provider access. Use isolated test listeners for this benchmark. It does not establish either client cutover.
 - [ ] 1.3 Qualify the provider listener before task 2.1: one Cowboy listener on a temporary Unix socket serving `/provider/...` Plug routes and the libraries' Cowboy dispatch. Verification: a fixture test that relays an Incus SFTP upgrade and a Docker attach hijack as raw bytes in both directions, including bytes coalesced with the handshake and a half-close, while a `/provider/health` request on the same listener succeeds.
 
@@ -25,7 +25,7 @@ Start after `establish-nixos-vm-mvp` (as rewritten by upmaru/exos#10) qualifies 
 ## 4. Stage 2: Docker
 
 - [ ] 4.1 Create `providers/exos-containers-gateway` with `:opsmaru_containers`, the restricted Docker-project credential, the path table and port activity events. Verification: engine fixture tests, refused bind sources and unsupported endpoints.
-- [ ] 4.2 Stage uploads and commit them only after the trailer digest matches. Verification: tests for a match, a mismatch, a truncated body and a missing trailer.
+- [ ] 4.2 Stage uploads and commit them only after the end record matches. Verification: tests for a match, a mismatch, a truncated body and a missing end record.
 - [ ] 4.3 Run `docker build`, `docker compose up`, `docker run -it`, `docker attach` and an image pull and load through Macus on isolated appliance state. Verification: hardware acceptance record, including journal entries with digests for the binary transfers. Pair with Macus 3.6 and outage check 7.4.
 
 ## 5. Stage 3: native Incus

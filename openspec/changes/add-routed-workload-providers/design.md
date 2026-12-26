@@ -86,11 +86,11 @@ Before forwarding a request, the router sends its method, host, URI and headers 
 - **On failure** the router returns the core's typed error and the provider never sees the request.
 - **Native Incus identity.** For `incus.<domain>` the assertion also carries the TLS client-certificate fingerprint the gateway saw. `exos-incus-gateway` decides trust and enrollment from that fingerprint (decision 6).
 
-### 5. Streamed bodies and the integrity trailer
+### 5. Streamed bodies and the end record
 
-- The gateway streams request bodies without buffering, hashes them in flight and sends the signed trailers defined by `gateway-assertions`.
-- The router forwards chunked bodies and trailers unchanged and flushes immediately (`flush_interval -1`).
-- Providers stage uploads (build contexts, image tarballs, `file push`, image imports) in their state directory, hash them as they arrive and commit only after the trailer matches the received bytes. A mismatch, a truncated body or a missing trailer discards the staged bytes and the request fails with no effect.
+- The gateway streams request bodies without buffering, hashes them in flight and ends them with the signed end record defined by `gateway-assertions`.
+- The router forwards chunked bodies unchanged and flushes immediately (`flush_interval -1`).
+- Providers stage uploads (build contexts, image tarballs, `file push`, image imports) in their state directory, hash them as they arrive and commit only after the end record matches the received bytes. A mismatch, a truncated body or a missing record discards the staged bytes and the request fails with no effect.
 - Responses stream back without buffering. Docker progress streams and Incus operation output pass through as they are produced.
 
 ### 6. `exos-incus-gateway`: native `/1.0`
@@ -142,7 +142,7 @@ Before forwarding a request, the router sends its method, host, URI and headers 
 
 ## Risks
 
-- **Caddy behaviour** with Docker hijack, trailers and long-lived Incus WebSockets must be qualified on the appliance before relying on it (task 1.1).
+- **Caddy behaviour** with Docker hijack, streamed bodies and long-lived Incus WebSockets must be qualified on the appliance before relying on it (task 1.1).
 - **Admission latency** adds one local round trip per request. Measure it (task 1.2). Most Docker and Incus calls are short, so it matters for chatty clients.
 - **ExOS on the critical path** for the owner's daily `docker` and `incus` use. Stages switch over one at a time, and gateways keep their current path until each stage passes hardware acceptance.
 - **Trust migration** from Macus's store to ExOS must not lock the owner out. Import existing fingerprints before switching `/1.0`.

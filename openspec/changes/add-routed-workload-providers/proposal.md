@@ -23,7 +23,7 @@ The owner also decided that ExOS's Phoenix application serves only ExOS's own co
   - everything else to ExOS's Phoenix endpoint.
 
   On Macus the domain is `macus.internal` and the router is reached through the host-only vsock bridge. On Opsmaru hosts it is reached over HTTPS or the Opsmaru connector. The router is separate from the ingress Caddy that serves previews.
-- **Admission before any byte reaches a provider.** The router asks ExOS core (`forward_auth`) to verify the gateway's signed assertion and record the request before it forwards. Large bodies are streamed without buffering and bound by a signed SHA-256 trailer. Providers stage uploads and commit them only after the digest matches.
+- **Admission before any byte reaches a provider.** The router asks ExOS core (`forward_auth`) to verify the gateway's signed assertion and record the request before it forwards. Large bodies are streamed without buffering and bound by a signed SHA-256 in an end record. Providers stage uploads and commit them only after the digest matches.
 - **Every routed request is journaled.** Native and Docker requests, their outcomes and their streams are entries in the `add-execution-journal` journal. Large binary transfers are recorded as digest and size.
 - **Live workload Channels.** ExOS publishes read-only `workloads:{target}` and `workload:{target}:{project}/{name}` topics. Gateways relay them, which replaces Macus's own Incus observers.
 - **One trust root for previews.** The ingress Caddy issues preview certificates from an intermediate CA. Its key is generated in the appliance and the gateway signs it with name constraints that exclude the gateway's control subdomains. ExOS refuses preview leases for the apex and the control names.

@@ -87,13 +87,13 @@ The router SHALL forward no request until ExOS core's `GET /admission` accepts i
 
 ### Requirement: Streamed bodies and integrity
 
-The router SHALL forward chunked request bodies and trailers without buffering and SHALL flush responses immediately. A provider SHALL stage an uploaded body, hash it as it arrives and commit it only after verifying the signed trailers against the received bytes and original assertion under `gateway-assertions`. A mismatch, a truncated body or a missing trailer SHALL discard the staged bytes with no effect.
+The router SHALL forward chunked request bodies without buffering and SHALL flush responses immediately. A provider SHALL stage an uploaded body, hash it as it arrives and commit it only after verifying the signed end record against the received bytes and original assertion under `gateway-assertions`. A mismatch, a truncated body or a missing end record SHALL discard the staged bytes with no effect.
 
 #### Scenario: Large build context
 
 - **WHEN** an owner runs `docker build` with a 5 GiB context
 - **THEN** the body reaches `exos-containers-gateway` as it is sent without being held in the router
-- **AND** the build starts only after the trailer digest matches.
+- **AND** the build starts only after the end record matches.
 
 #### Scenario: Truncated upload
 
@@ -102,7 +102,7 @@ The router SHALL forward chunked request bodies and trailers without buffering a
 
 #### Scenario: Digest mismatch
 
-- **WHEN** the received bytes do not match the signed trailer digest
+- **WHEN** the received bytes do not match the digest in the signed end record
 - **THEN** the provider discards them and returns a typed `body_integrity` error.
 
 ### Requirement: Upgraded connections

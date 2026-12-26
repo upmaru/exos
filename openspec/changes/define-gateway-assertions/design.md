@@ -140,19 +140,37 @@ Canonical form:
 - **Replay window.** ExOS stores `(gateway, id)` with `deadline + skew` in the replay table, in the same transaction as the `routed_request` journal entry. The unique key makes a second use fail, and a row is pruned only when its expiry is strictly earlier than `now - skew`. This retains the claim through any backward adjustment the high-water check can accept. The table is in the SQLite database, so a restart does not reopen the window.
 - **Clock regression.** If the clock moves backwards, pruned IDs could become fresh again. The journal's latest `recorded_at` is a persisted high-water mark: while `now` is more than the skew behind it, admission answers `503 clock_unreliable` and admits nothing.
 
-### 6. Bodies: inline digest or streamed trailer
+### 6. Bodies: inline digest or streamed end record
 
 - **Inline.** `body` is `{"length": n, "sha256": hex}` with `n` at most 4 MiB (4,194,304). A request without a body uses length 0 and the SHA-256 of the empty string. The receiver requires `content-length` equal to `n`, no chunked framing, and the received bytes' SHA-256 equal to `sha256` before acting.
-- **Streamed.** `body` is `{"streamed": true}`. The gateway forwards chunked bytes as they arrive and ends with three trailers:
+- **Streamed.** `body` is `{"streamed": true}`. The gateway forwards chunked bytes as they arrive and ends the body with one end record, always the last 3,365 bytes:
 
-  ```text
-  exos-body-sha256:    lowercase hex SHA-256 of the bytes sent
-  exos-body-length:    decimal byte count
-  exos-body-signature: base64url(ML-DSA-65(same key as the assertion,
-                         "exos-body/1" || 0x00 || id || 0x00 || length || 0x00 || sha256))
-  ```
+  | Bytes | Content |
+  | --- | --- |
+  | 16 | `exos-body-end/1` and a zero byte |
+  | 8 | length of the body before the record, unsigned big-endian |
+  | 32 | SHA-256 of the body before the record |
+  | 3,309 | ML-DSA-65 signature with the assertion's key over `"exos-body/1" \|\| 0x00 \|\| id \|\| 0x00 \|\| length \|\| 0x00 \|\| sha256`, with a decimal length and a lowercase hex digest |
 
-  The receiver stages the bytes, hashes them as they arrive and commits only when all three trailers are present, the signature verifies under the assertion's key and the digest and length match what it received.
+  The receiver holds back the last 3,365 bytes while it stages and hashes the rest. It commits only when the request framing is complete, the held bytes are a record, its length and digest match what was staged and the signature verifies. The record never reaches the staged file or the workload API.
+- **Old and new forms fail closed.** The signed message is the one the trailers used, so only its place changes. A receiver of this form finds no record in a body signed with trailers and refuses it with `body_integrity`.
+
+**Why not trailers.** The first version of this contract sent the length, digest and signature as HTTP trailers. They did not survive Caddy 2.7.5, and by its source the packaged 2.11.7 behaves the same. The [record](../add-routed-workload-providers/evidence/task-1.1-signed-uploads.md) says which results CI has confirmed (upmaru/exos#71). Go's HTTP/1.1 server limits the whole trailer section to a buffer of about 4 KiB, and one signature is 4,412 characters. Caddy also forwards the trailer names without their values. A larger limit would fix only the first.
+
+**Alternatives considered:**
+
+| | Through any HTTP proxy | One request, one admission | Cost |
+| --- | --- | --- | --- |
+| End record in the body (chosen) | yes, it is body bytes | yes | every streamed receiver must remove it, so the provider SDK does |
+| Signature split over several trailers | no: the limit covers the whole section and the values are dropped | yes | none of it arrives |
+| A second, finalizing request | yes | no: two assertions and two journal entries for one effect | staged bytes need an owner and an expiry between requests. `docker build` and image load answer the upload itself, so the response would have to wait for another request. Either reply can be lost |
+
+A receiver that forgets to remove the record would pass 3,365 extra bytes on. The body reader in the provider SDK is therefore the only way a provider gets a streamed body, and it returns nothing before the record verifies.
+
+**An uncertain upload is never sent again.** A lost reply does not say whether the receiver committed, and the gateway may not see that it was lost: when a provider commits and its connection then fails, Caddy answers a complete `502`. The gateway therefore reports a missing response, a `502` or a `504` after any body byte as an unknown outcome and does not resend. Neither the router nor the provider SDK retries.
+
+**Unavailable until verified.** Bodies above 4 MiB or of unknown length stay unavailable through ExOS until the packaged router and a verifying provider have passed upmaru/exos#71. Today core refuses `{"streamed": true}` and there is no router or provider. A gateway must not move a surface that needs such uploads to ExOS before then.
+
 - Admission sees no body because `forward_auth` sends none. It validates the descriptor. The core receiver checks inline execution bodies before JSON parsing. Providers must verify staged streams before committing any effect.
 
 ### 7. Host and route scopes
