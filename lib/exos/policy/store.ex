@@ -516,11 +516,24 @@ defmodule ExOS.Policy.Store do
     with :ok <- valid(document, now),
          {:ok, change} <- newer(state, document),
          :ok <- raise_evidence(state, document),
-         {:ok, _} <- write(fn -> store(state, document, bytes, signature, change, now) end) do
+         :ok <- save(state, fn -> store(state, document, bytes, signature, change, now) end) do
       # Only provisioning vouches for local policy, so repeating it is its refresh.
       if document.kind in [:baseline, :standalone], do: resume()
       cache_active(state)
       {:ok, change}
+    end
+  end
+
+  # A failed activation rolls its mark back too. The active policy stays only if the
+  # mark can still be saved without it.
+  defp save(state, fun) do
+    case write(fun) do
+      {:ok, _} ->
+        :ok
+
+      error ->
+        save_clock(state)
+        error
     end
   end
 

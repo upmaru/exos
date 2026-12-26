@@ -723,6 +723,22 @@ defmodule ExOS.Policy.StoreTest do
       assert {:allow, _} = decide()
     end
 
+    test "an activation that cannot save the mark stops the active policy",
+         %{public: public} do
+      enroll(public)
+
+      for overrides <- [%{}, %{"revision" => 2}] do
+        assert {:allow, _} = decide()
+        advance(@minute)
+        refuse_updates("OF clock_high_water")
+        assert {:error, :policy_unavailable} = activate_central(overrides)
+        accept_updates()
+        assert newest().revision == 1
+        assert {:error, :clock_unreliable} = Store.current()
+        assert :ok = confirm()
+      end
+    end
+
     test "the stop survives a restart while the database refuses every write" do
       bytes = json("standalone", %{"expires_at" => @now + 60 * @minute})
       start(standalone())
