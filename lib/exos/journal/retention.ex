@@ -124,6 +124,9 @@ defmodule ExOS.Journal.Retention do
     {:noreply, state}
   end
 
+  # A late answer of the helper that measures free space.
+  def handle_info(_, state), do: {:noreply, state}
+
   defp schedule, do: Process.send_after(self(), :sweep, @interval)
 
   defp run(state) do

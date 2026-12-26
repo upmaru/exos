@@ -291,6 +291,9 @@ defmodule ExOS.Journal.CollectorTest do
 
     {:ok, seed} = Keys.current()
     :ok = Keys.put(%{seed | reader: nil})
+    # A chunk that was sealed just before still finds the slot blocked.
+    count = length(Source.state().asked)
+    until(fn -> length(Source.state().asked) > count + 2 end)
     File.rmdir!(slot)
     count = length(Source.state().asked)
     until(fn -> length(Source.state().asked) > count + 3 end)
@@ -342,6 +345,23 @@ defmodule ExOS.Journal.CollectorTest do
     kept = File.ls!(Path.join([root(), "conflicts", attempt.id]))
     assert "000002.json" in kept
     refute Enum.any?(kept, &String.starts_with?(&1, "slot-"))
+  end
+
+  test "a damaged end needs no more space than was reserved" do
+    attempt = started(65_536 * 3)
+    outage(attempt, @chunks, "ok")
+    File.write!(file(attempt, 4), "damaged")
+    # As on a full disk, no further file can be stored.
+    File.mkdir!(Path.join([root(), attempt.id, "slot-000005.json"]))
+
+    capture_log(fn ->
+      assert {:ok, _} = restart()
+      until(fn -> ended?(attempt) end)
+    end)
+
+    assert length(output()) == 3
+    assert gaps() == [{4, "corrupt"}]
+    assert [%{"code" => "indeterminate", "recovery" => "output_gap"}] = outcomes()
   end
 
   test "a record that conflicts with an imported one never replaces it" do

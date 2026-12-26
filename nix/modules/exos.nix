@@ -3,8 +3,8 @@
 let
   cfg = config.services.exos;
 
-  limit = description: lib.mkOption {
-    type = lib.types.nullOr lib.types.ints.positive;
+  limit = type: description: lib.mkOption {
+    type = lib.types.nullOr type;
     default = null;
     inherit description;
   };
@@ -35,11 +35,11 @@ in
     };
 
     # Without a value ExOS uses its own default.
-    journal = {
-      contentMiB = limit "Budget for sealed journal content, in MiB. The default is 1024.";
-      contentDays = limit "Age limit for sealed journal content, in days. The default is 30.";
-      metadataDays = limit "Age limit for journal entries, in days. The default is 365.";
-      freeMiB = limit "Free space below which ExOS refuses new work, in MiB. The default is 512.";
+    journal = with lib.types.ints; {
+      contentMiB = limit positive "Budget for sealed journal content, in MiB. The default is 1024.";
+      contentDays = limit positive "Age limit for sealed journal content, in days. The default is 30.";
+      metadataDays = limit positive "Age limit for journal entries, in days. The default is 365.";
+      freeMiB = limit unsigned "Free space below which ExOS refuses new work, in MiB. The default is 512. 0 turns the check off.";
     };
   };
 

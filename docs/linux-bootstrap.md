@@ -27,7 +27,7 @@ Entries are removed only past their own age limit, and only after a gateway has 
 
 When free space falls below the floor, ExOS removes old content whatever its age. If that is not enough, it refuses new work with `storage_low` until space returns. Reads and existing receipts keep working. The journal records `storage_low` and `storage_recovered`, and the service log reports them.
 
-ExOS measures free space with `df`. If it cannot, it treats storage as low.
+If ExOS cannot measure the free space, it treats storage as low.
 
 ## Forwarding to core
 

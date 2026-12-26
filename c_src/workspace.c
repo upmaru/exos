@@ -3,6 +3,7 @@
 #include <endian.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/statvfs.h>
 
 enum status { NOT_FOUND = 2, DENIED, UNAVAILABLE, LIMIT, UNCERTAIN, INCOMPLETE };
 
@@ -33,6 +34,15 @@ static void encode(unsigned char *p, const struct object *object) {
     memcpy(p + 9, &inode, 8);
 }
 
+// Free bytes for this account. The host configures the path, so links are fine.
+static int space(const char *path) {
+    struct statvfs info;
+    if (statvfs(path, &info))
+        return failure();
+    uint64_t bytes = htobe64((uint64_t)info.f_bavail * info.f_frsize);
+    return reply(&bytes, sizeof(bytes));
+}
+
 // One bounded request header per process. Upload bodies follow in frames. NULs delimit the root and relative paths.
 // Everything after the final delimiter is binary data, never a path.
 int main(void) {
@@ -56,6 +66,9 @@ int main(void) {
     if (!rest)
         return DENIED;
     rest++;
+
+    if (request[0] == 'V')
+        return space(base);
 
     int root = workspace_root(base);
     if (root < 0)

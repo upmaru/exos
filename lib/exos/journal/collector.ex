@@ -198,6 +198,11 @@ defmodule ExOS.Journal.Collector do
       {:chunk, _} ->
         lose(%{state | last: n}, "limit_exceeded")
 
+      # Only a gap leads past the reserved files. It already decides the outcome, so do
+      # not ask a full disk for one more.
+      {:end, _} when n > attempt.chunks + 1 ->
+        %{state | ended: true}
+
       {:end, code} ->
         code = if code in @codes, do: code, else: "failed"
         state = keep(state, {:ok, %{"kind" => "end", "code" => code}})

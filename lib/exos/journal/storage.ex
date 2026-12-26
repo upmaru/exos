@@ -6,6 +6,7 @@ defmodule ExOS.Journal.Storage do
   """
 
   alias ExOS.Repo
+  alias ExOS.Workspace.Resolver
 
   @wal_bytes 32 * 1_048_576
 
@@ -36,10 +37,20 @@ defmodule ExOS.Journal.Storage do
 
   @doc "Free bytes for this account on the filesystem that holds `directory`."
   @spec free(Path.t()) :: {:ok, non_neg_integer()} | {:error, :unmeasurable}
-  def free(directory) do
-    with df when is_binary(df) <- System.find_executable("df"),
-         {output, 0} <-
-           System.cmd(df, ["-Pk", directory], env: [{"LC_ALL", "C"}], stderr_to_stdout: true),
+  def free(directory), do: free(:os.type(), directory)
+
+  # The packaged service has to work without any other program.
+  defp free({:unix, :linux}, directory) do
+    with {:error, _} <- Resolver.free(directory), do: {:error, :unmeasurable}
+  end
+
+  # Development on macOS, where the native helper is not built.
+  defp free(_, directory) do
+    with {output, 0} <-
+           System.cmd("/bin/df", ["-Pk", directory],
+             env: [{"LC_ALL", "C"}],
+             stderr_to_stdout: true
+           ),
          [_, kilobytes] <- Regex.run(~r/\s\d+\s+\d+\s+(\d+)\s+\d+%\s[^\n]*\n\z/, output) do
       {:ok, String.to_integer(kilobytes) * 1024}
     else
