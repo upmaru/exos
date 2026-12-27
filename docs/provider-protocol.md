@@ -70,6 +70,45 @@ The socket's directory and its mode, `0660`, decide which users can connect. The
 
 A provider's list can name both core and the router. The SDK does not yet stop the router's user from calling `/provider/...`. The router must refuse those paths, as the [router spec](../openspec/changes/add-routed-workload-providers/specs/workload-router/spec.md) requires.
 
+## Install a provider on NixOS
+
+`nixosModules.providers` defines `services.exos.providers.<id>`, which holds what all providers have in common. The module of a real provider sets its package, bundle and label, and the operator enables it:
+
+```nix
+services.exos.providers.exos-example = {
+  enable = true;
+  package = examplePackage;
+  bundle = "${examplePackage}/share/exos/providers/exos-example";
+  target = "local";
+  credentials."backend.key" = "/var/lib/exos-seed/backend.key";
+};
+```
+
+An ID starts with `exos-`. For the ID `exos-example` the host gets:
+
+| What | Where | Access |
+| --- | --- | --- |
+| User, group and unit | `exos-example` | The group's members are the `clients`. This module adds only `exos`. The planned router module will add its own user to providers with a `label`. |
+| Socket | `/run/exos-providers/exos-example/http.sock` | The provider and its clients. The directory is `0750`, the socket `0660`. |
+| State | `/var/lib/exos-example` | The provider only |
+| Credentials | `/run/credentials/exos-example.service/` | The provider only. systemd reads the source, which stays outside the Nix store. |
+| Enabled set | `/etc/exos/providers.d/exos-example.json` | Readable by everyone, written only by a new NixOS generation |
+
+Each provider has a group of its own, so it cannot reach the socket of another one. The build fails if something else on the host defines that user or group. The unit does not start if a client is not a user of the host. ExOS restarts when the enabled set changes, because it joins the groups at its start. It does not read the set yet.
+
+The unit runs `<package>/bin/exos_example start` with this environment:
+
+| Variable | Value |
+| --- | --- |
+| `EXOS_PROVIDER_ID` | The provider's ID |
+| `EXOS_PROVIDER_SOCKET` | The path to listen on |
+| `EXOS_PROVIDER_PEERS` | The user IDs of the clients, separated by commas |
+| `EXOS_PROVIDER_TARGET`, `EXOS_PROVIDER_GENERATION` | The binding |
+| `EXOS_PROVIDER_BUNDLE` | The directory of the manifest and the cassette. Not set for a provider without operations. |
+| `STATE_DIRECTORY`, `CREDENTIALS_DIRECTORY` | Set by systemd |
+
+The [test provider](../nix/tests/provider/lib/test_provider.ex) shows how to pass these to the SDK.
+
 ## Manifest and cassette
 
 A provider keeps its operation contracts in code as one Tama operations profile document, with `x-exos-contract-version` on each operation. `ExOS.Provider.Bundle.build/3` writes the cassette and `manifest.json` when the provider is packaged. The cassette is named after the provider unless `:cassette` names it. At start, `load!/3` stops the provider if the packaged files do not match the contracts in the code.
@@ -77,3 +116,5 @@ A provider keeps its operation contracts in code as one Tama operations profile 
 ## Checks
 
 `mise run check` covers the SDK too. `mise run check:sdk` runs only its part. The tests use temporary sockets and scripted backends.
+
+The [VM test](../nix/tests/providers.nix) starts two providers on NixOS and checks from other users that they cannot connect. It needs Linux with KVM: `nix build .#checks.x86_64-linux.providers`.

@@ -108,7 +108,7 @@ Nix builds everything in the store from the pinned sources. Mutable state, socke
 | Enabled set | `/etc/exos/providers.d/<provider-id>.json` | root, 0644 | NixOS activation, per generation |
 | ExOS durable state: Ecto repository with execution records and journal | `/var/lib/exos/exos.sqlite3` | `exos`, 0600 in a 0700 directory | ExOS |
 | ExOS Tama Dex index, derived from activated cassettes | `/var/lib/exos/dex/index.sqlite3` | `exos`, 0600 | ExOS. Recreated empty if its schema is unknown and rebuilt from the enabled set |
-| Provider sockets | `/run/exos-providers/<provider-id>/http.sock` | Directory 0750, provider user, group `exos-providers` that only ExOS core joins | systemd `RuntimeDirectory=` of the provider unit |
+| Provider sockets | `/run/exos-providers/<provider-id>/http.sock` | Directory 0750, socket 0660, provider user and a group of the same name. Only ExOS core joins it, and the router if the provider has a hostname label. One group for all providers would let each reach the others' sockets | systemd `RuntimeDirectory=` of the provider unit |
 | `exos-incus` Incus client certificate and key | `/run/credentials/exos-incus.service/incus-client.crt` and `incus-client.key` | Visible only to that unit | systemd `LoadCredential=` from a root-owned 0600 source the deployment provisions outside the store |
 | `exos-incus` replay guard | `/var/lib/exos-incus/` | `exos-incus`, 0700 | The provider, through systemd `StateDirectory=` |
 | Caddy admin socket | `/run/exos-ingress/admin.sock` | `caddy:exos-ingress`, directory `0710`, socket `0660`. Only Caddy and the ingress adapter belong to the group. Reapply on socket recreation. | `services.exos.ingress` |

@@ -1,0 +1,205 @@
+{ config, lib, options, ... }:
+
+# What every ExOS provider has in common on the host. The module of one provider sets
+# `services.exos.providers.<id>` and extends `systemd.services.<id>` where it needs more,
+# for example with `serviceConfig.SupplementaryGroups`.
+let
+  inherit (lib) mkOption types;
+
+  cfg = config.services.exos;
+  enabled = lib.filterAttrs (_: provider: provider.enable) cfg.providers;
+
+  # Two definitions of one user or group merge silently, and the provider would share it.
+  # A definition of the provider's own is the only one allowed.
+  own = name: option: lib.count (definition: definition.value ? ${name}) option.definitionsWithLocations == 1;
+
+  directory = name: "/run/exos-providers/${name}";
+
+  # Host and domain names of 1 to 63 characters.
+  label = types.strMatching "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
+
+  provider = types.submodule ({ name, config, ... }: {
+    options = {
+      enable = lib.mkEnableOption "the ExOS provider ${name}";
+
+      package = mkOption {
+        type = types.package;
+        description = "The provider's release. It has its own version, apart from ExOS.";
+      };
+
+      executable = mkOption {
+        type = types.str;
+        default = "${config.package}/bin/${lib.replaceStrings [ "-" ] [ "_" ] name}";
+        defaultText = lib.literalMD "the program in `package` that has the provider's name, with `_` for `-`";
+        description = "The release's start script.";
+      };
+
+      bundle = mkOption {
+        type = types.nullOr types.pathInStore;
+        default = null;
+        example = lib.literalExpression ''"''${package}/share/exos/providers/exos-incus"'';
+        description = ''
+          The directory with the `manifest.json` and `cassette.sqlite3` that the package
+          build wrote. Null for a provider without operations of its own, which only
+          serves a routed protocol.
+        '';
+      };
+
+      target = mkOption {
+        type = types.strMatching "[A-Za-z0-9._:-]{1,128}";
+        description = "The ExOS target that this provider acts on.";
+      };
+
+      generation = mkOption {
+        type = types.ints.positive;
+        default = 1;
+        description = ''
+          The generation of the binding between target and provider. Raise it when the
+          target ID starts to mean another backend. Resolve open receipts first, because
+          the provider does not resolve those of an earlier generation.
+        '';
+      };
+
+      label = mkOption {
+        type = types.nullOr label;
+        default = null;
+        example = "docker";
+        description = ''
+          The hostname label under the gateway's domain that the router sends to this
+          provider. Null for a provider that only ExOS calls.
+        '';
+      };
+
+      credentials = mkOption {
+        type = types.attrsOf types.externalPath;
+        default = { };
+        example = { "incus-client.key" = "/var/lib/exos-seed/incus-client.key"; };
+        description = ''
+          Files outside the Nix store that systemd passes to this unit alone with
+          `LoadCredential=`, by the name the provider reads in `$CREDENTIALS_DIRECTORY`.
+          Only root needs access to the source. It must exist when the unit starts.
+        '';
+      };
+
+      clients = mkOption {
+        type = types.listOf types.str;
+        description = ''
+          The system users that may connect to the socket. This module adds only `exos`.
+          The planned router module will add its own user to providers with a `label`. A
+          client also reaches `/provider/...`, because the provider does not tell its
+          clients apart. The router must refuse those paths itself.
+        '';
+      };
+
+      socket = mkOption {
+        type = types.str;
+        readOnly = true;
+        default = "${directory name}/http.sock";
+        description = "The provider's private socket.";
+      };
+    };
+
+    config.clients = [ "exos" ];
+  });
+
+  # What ExOS needs to know of an enabled provider, so that it never derives a path itself.
+  entry = name: provider: builtins.toJSON {
+    inherit (provider) label socket target;
+    generation = toString provider.generation;
+    provider = name;
+    version = lib.getVersion provider.package;
+    manifest = if provider.bundle == null then null else "${provider.bundle}/manifest.json";
+    cassette = if provider.bundle == null then null else "${provider.bundle}/cassette.sqlite3";
+  };
+
+  unit = name: provider: {
+    description = "ExOS provider ${name}";
+    wantedBy = [ "multi-user.target" ];
+    environment = {
+      RELEASE_DISTRIBUTION = "none";
+      RELEASE_COOKIE = "unused";
+      RELEASE_TMP = "/tmp";
+      ERL_CRASH_DUMP = "/var/lib/${name}/erl_crash.dump";
+      EXOS_PROVIDER_ID = name;
+      EXOS_PROVIDER_SOCKET = provider.socket;
+      EXOS_PROVIDER_TARGET = provider.target;
+      EXOS_PROVIDER_GENERATION = toString provider.generation;
+    } // lib.optionalAttrs (provider.bundle != null) {
+      EXOS_PROVIDER_BUNDLE = "${provider.bundle}";
+    };
+    # The provider asks the kernel for a peer's user ID. NixOS assigns those of system
+    # users on the host, so they are only known here.
+    script = ''
+      peers=
+      for client in ${lib.escapeShellArgs (lib.unique provider.clients)}; do
+        uid=$(id -u -- "$client") || { echo "The client $client is not a user of this host." >&2; exit 1; }
+        peers="''${peers:+$peers,}$uid"
+      done
+      export EXOS_PROVIDER_PEERS="$peers"
+      exec ${lib.escapeShellArg provider.executable} start
+    '';
+    serviceConfig = {
+      User = name;
+      Group = name;
+      Restart = "on-failure";
+      RestartSec = "2s";
+      RuntimeDirectory = "exos-providers/${name}";
+      # The group may reach the socket and holds only the clients.
+      RuntimeDirectoryMode = "0750";
+      StateDirectory = name;
+      StateDirectoryMode = "0700";
+      WorkingDirectory = "/var/lib/${name}";
+      UMask = "0077";
+      NoNewPrivileges = true;
+      AmbientCapabilities = "";
+      CapabilityBoundingSet = "";
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      LoadCredential = lib.mapAttrsToList (id: path: "${id}:${path}") provider.credentials;
+    };
+  };
+in
+{
+  options.services.exos.providers = mkOption {
+    type = types.attrsOf provider;
+    default = { };
+    description = ''
+      The ExOS providers on this host, by ID. The ID also names the provider's unit, user,
+      group and state directory. Only a new NixOS generation changes the enabled set.
+    '';
+  };
+
+  config = lib.mkIf (enabled != { }) {
+    assertions = [
+      {
+        assertion = cfg.enable;
+        message = "services.exos.providers needs services.exos.enable.";
+      }
+    ] ++ lib.mapAttrsToList (name: _: {
+      assertion = own name options.users.users && own name options.users.groups;
+      message = "services.exos.providers.${name}: the user or group ${name} is already defined.";
+    }) enabled ++ lib.mapAttrsToList (name: _: {
+      # The prefix keeps an ID from taking over another service's user. Linux allows
+      # user names of at most 31 characters.
+      assertion = builtins.match "exos(-[a-z0-9]+)+" name != null && lib.stringLength name <= 31;
+      message = "services.exos.providers.${name}: an ID is `exos-` and lower-case words, at most 31 characters.";
+    }) enabled;
+
+    # A group for each provider: in a shared one, a provider could reach the sockets of
+    # the others.
+    users.groups = lib.mapAttrs (_: provider: { members = provider.clients; }) enabled;
+    users.users = lib.mapAttrs (name: _: { isSystemUser = true; group = name; }) enabled;
+
+    environment.etc = lib.mapAttrs' (name: provider: lib.nameValuePair "exos/providers.d/${name}.json" {
+      text = entry name provider;
+      mode = "0644";
+    }) enabled;
+
+    systemd.services = lib.mkMerge [
+      (lib.mapAttrs unit enabled)
+      # ExOS joins the groups when it starts.
+      { exos.restartTriggers = lib.mapAttrsToList entry enabled; }
+    ];
+  };
+}
