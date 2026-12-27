@@ -66,10 +66,11 @@ Defines the native Incus and Docker providers, how routed traffic is journaled, 
 ExOS SHALL journal every routed request, outcome and upgraded connection as `routed_request`, `routed_outcome` and `routed_stream` entries. A request changes something if its method is not `GET`, `HEAD` or `OPTIONS`. No routed content SHALL appear in events, the feed, journal metadata, logs or telemetry.
 
 - **Queries.** The `routed_request` of a request that changes something SHALL hold the request target with its query as sealed content, if it has a query. Any other SHALL only say that a query was left out.
-- **Bodies.** The provider SHALL seal a request or response body of at most 64 KiB to the reader key and report it with the outcome. Core SHALL append it in the transaction of the `routed_outcome`, in an entry that names the admission. A larger body SHALL be recorded as SHA-256 digest and size.
+- **Bodies.** The provider SHALL seal a request body, and the response body of a request that changes something, if it has at most 64 KiB. It SHALL seal to the reader key and report the body with the outcome. Core SHALL append it in the transaction of the `routed_outcome`, in an entry that names the admission. A larger one SHALL be recorded as SHA-256 digest and size.
+- **Answers to reads.** The response body of a request that changes nothing SHALL be recorded only by its size, without content or digest.
 - **Digests.** ExOS SHALL NOT store a digest of a body or binary transfer of at most 64 KiB, neither at admission nor later. It SHALL store the size.
 - **Streams.** Interactive terminal streams SHALL be stored as sealed content. A binary transfer over an upgraded connection SHALL be recorded as size and, above 64 KiB, SHA-256 digest.
-- **No reader key.** Without one, core SHALL refuse a request that changes something with `503 reader_key_unavailable`, before it consumes the assertion. A provider that has no reader key SHALL refuse it before it calls the backend. Other requests SHALL be served without keeping their bodies.
+- **No reader key.** Without one, core SHALL refuse a request that changes something with `503 reader_key_unavailable`, before it consumes the assertion. A provider that has no reader key SHALL refuse it before it calls the backend. It SHALL then also refuse every interactive terminal stream, whatever its method, before it calls the backend. Other requests SHALL be served.
 - **Missing bodies.** If a body cannot be sealed or kept, or was sealed to a reader key that is no longer current, ExOS SHALL record the outcome without it and say why.
 
 #### Scenario: Image pull
@@ -88,13 +89,19 @@ ExOS SHALL journal every routed request, outcome and upgraded connection as `rou
 #### Scenario: Polling client
 
 - **WHEN** a client sends `GET /containers/json?all=1` once a second
-- **THEN** each `routed_request` says `query_omitted` and has no content.
+- **THEN** each `routed_request` says `query_omitted` and has no content
+- **AND** each `routed_outcome` holds the size of the answer, without its content or a digest.
 
 #### Scenario: Change without a reader key
 
 - **WHEN** a `POST` for a provider host arrives on a host that has no reader key
 - **THEN** core answers `503 reader_key_unavailable` and the provider never sees the request
 - **AND** the same assertion is accepted once a reader key is provisioned, if it is still valid.
+
+#### Scenario: Terminal without a reader key
+
+- **WHEN** `GET /containers/{id}/attach/ws` arrives at a provider that has no reader key
+- **THEN** the provider refuses it with `503 reader_key_unavailable`, does not call the backend and upgrades nothing.
 
 #### Scenario: Reader key replaced while a body waits
 
