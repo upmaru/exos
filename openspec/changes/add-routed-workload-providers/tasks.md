@@ -15,6 +15,7 @@ Start after `establish-nixos-vm-mvp` (as rewritten by upmaru/exos#10) qualifies 
 - [ ] 2.3 Add `nix/modules/router.nix` (`services.exos.router`): store-built Caddy config from enabled providers, admin off, `/run/exos-router/router.sock`, duplicate-label build failure, `/provider/` refusal, and `exos_unavailable` when core is unreachable. Verification: a NixOS VM test that stops core and checks every host answers `503`.
 - [ ] 2.4 Add the provider Nix module template (`services.exos.providers.<id>`): user, `RuntimeDirectory=`, state directory, `LoadCredential=`, hostname label and `/etc/exos/providers.d/<id>.json`. Verification: a VM test that a foreign process cannot open a provider socket.
 - [ ] 2.5 Add the routed entry kinds (`routed_request`, `routed_outcome`, `routed_stream`), the content limit, and gap entries for outcomes without admissions. Verification: tests that routed content never appears in events, the feed or logs.
+- [ ] 2.6 Add `POST /provider/reads` to `providers/sdk`, with the read-only mark in the contracts and a `read` callback for providers. Verification: tests of every scenario in “Reads over the protocol”, an expired deadline, another binding or contract version, a read on the plan route, and a submission that still runs while reads use their whole limit. A provider's state directory is unchanged after reads.
 
 ## 3. Stage 1: agent operations and live data
 
