@@ -240,10 +240,10 @@ pkgs.testers.runNixOSTest {
         send(docker, "/info?token=s3cr3t-value")
         machine.succeed("systemctl start exos-test")
         machine.wait_until_succeeds(f"test -S {provider}")
-        log = machine.succeed("journalctl -b -u exos-router -o cat")
-        print(log)
-        t.assertNotIn("s3cr3t-value", log)
-        t.assertNotIn("v1.", log)
+        written = machine.succeed("journalctl -b -u exos-router -o cat")
+        print(written)
+        t.assertNotIn("s3cr3t-value", written)
+        t.assertNotIn("v1.", written)
 
     with subtest("A refused request reaches nothing"):
         count = delivered()
