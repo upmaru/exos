@@ -446,8 +446,18 @@ defmodule ExOS.Web.FeedOutageTest do
                Events.page(%{a | scopes: ["executions.read"]}, @topic, before)
     end)
 
-    # The configured process is restarting.
-    :ok = stop_supervised(Store)
+    # The configured process stops in the middle of the read, and is then restarting.
+    stop = fn _, _, %{source: source}, test ->
+      if self() == test and source == "policy_installations" do
+        :telemetry.detach("stop")
+        :ok = stop_supervised(Store)
+      end
+    end
+
+    :ok = :telemetry.attach("stop", [:ex_os, :repo, :query], stop, self())
+    on_exit(fn -> :telemetry.detach("stop") end)
+    assert count.() == failed
+    assert Process.whereis(Store) == nil
     assert count.() == failed
   end
 

@@ -87,6 +87,15 @@ defmodule ExOS.Policy.Store do
   @doc "Returns the stored documents together with what `current/0` makes of them."
   @spec snapshot() :: {:ok, snapshot()} | {:error, atom()}
   def snapshot do
+    instance = :ets.whereis(__MODULE__)
+    result = read()
+
+    # The process holds a part of the answer. If it ended in between, that part is lost
+    # and looks like a policy that is not in force.
+    if :ets.whereis(__MODULE__) == instance, do: result, else: @unavailable
+  end
+
+  defp read do
     with {:ok, settings, id} <- status(),
          %Installation{ended_at: nil} = installation <- Repo.get(Installation, id),
          {:ok, documents} <- active_documents(settings, id) do
@@ -310,8 +319,9 @@ defmodule ExOS.Policy.Store do
            write(fn -> {:ok, select_installation(settings, clock())} end),
          evidence when not is_tuple(evidence) or elem(evidence, 1) != :enrollment_lost <-
            Continuity.check(settings, installation.id) do
-      put(:status, {:ready, settings, installation.id})
       put(:usable, resumes?(settings, installation, evidence))
+      # Readers rely on everything above from here on.
+      put(:status, {:ready, settings, installation.id})
       state = %{state | settings: settings, installation: installation.id}
       cache_active(state)
 
