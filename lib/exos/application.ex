@@ -32,6 +32,7 @@ defmodule ExOS.Application do
       {ExOS.Policy.Store, Application.get_env(:exos, ExOS.Policy.Store, [])},
       {ExOS.Journal.Signer, file: Application.get_env(:exos, :checkpoint_key_file)},
       ExOS.Journal.Retention,
+      {ExOS.Providers, Application.get_env(:exos, ExOS.Providers, [])},
       ExOS.Catalog,
       Endpoint
     ]
