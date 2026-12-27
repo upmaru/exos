@@ -48,10 +48,17 @@ Provider bundles SHALL be built into the Nix store and SHALL keep no credentials
 
 ExOS SHALL register an operation for a target only when the installed manifest, verified cassette, and live provider agree on the operation and its contract version, and the provider matches the operator's configured target binding. A missing, ambiguous, revoked, disabled or incompatible binding SHALL make the affected operations unavailable while preserving unrelated core and provider capabilities.
 
+ExOS SHALL check every operation input and result against the verified contract, within bounded size, time and memory, and without loading a schema from elsewhere. An input SHALL have at most 64 KiB of JSON. ExOS SHALL check the size first, and SHALL report a failed check without the value.
+
 #### Scenario: Cassette without a matching provider
 
 - **WHEN** the cassette digest differs from its pin or the configured provider is missing or supports an incompatible version
 - **THEN** ExOS omits the affected descriptors and refuses direct execution before admission
+
+#### Scenario: Input over the size limit
+
+- **WHEN** an input has more than 64 KiB, or checking it reaches the limit of time or memory
+- **THEN** ExOS refuses it as `invalid_input`, and neither the answer nor the log holds the value
 
 #### Scenario: Provider replaced after discovery
 
@@ -61,7 +68,7 @@ ExOS SHALL register an operation for a target only when the installed manifest, 
 
 ### Requirement: Provider catalogue activation and withdrawal
 
-ExOS SHALL reconcile its active Tama Dex provider bindings against the deployment's trusted enabled set at startup and on configuration activation. It SHALL verify each provider and cassette against the active generation before activating the affected bindings atomically. Removing or invalidating a binding SHALL withdraw its discovery and block new admission while preserving existing execution history and reconciliation evidence.
+ExOS SHALL reconcile its active Tama Dex provider bindings against the deployment's trusted enabled set at startup and on configuration activation. It SHALL verify each provider and cassette against the active generation before activating the affected bindings atomically. It SHALL activate no binding before it has read the packaged files of every enabled provider, so that an ambiguous binding is known first. Removing or invalidating a binding SHALL withdraw its discovery and block new admission while preserving existing execution history and reconciliation evidence.
 
 #### Scenario: NixOS enables a provider
 
@@ -84,6 +91,11 @@ ExOS SHALL reconcile its active Tama Dex provider bindings against the deploymen
 
 - **WHEN** ExOS starts or reloads before an enabled provider is ready, or a new provider release and cassette disagree
 - **THEN** no operation from the unverified binding is advertised or admitted and unrelated provider bindings remain available
+
+#### Scenario: Two enabled providers offer one operation
+
+- **WHEN** two enabled providers offer the same operation for the same target, and one is verified before the files of the other were read
+- **THEN** neither provider becomes active at any time after the start
 
 #### Scenario: Earlier verification finishes after disable
 
@@ -164,7 +176,7 @@ In every mode ExOS SHALL accept agent calls only through its private API from co
 
 ### Requirement: Target selection
 
-The agent SHALL select the execution target with an optional `target_id` field in the operation input. A central gateway SHALL require `target_id` for governed writes. A gateway with one local target SHALL accept an omitted or matching `target_id` and refuse a different one. The gateway SHALL carry the target in the forwarding assertion, and ExOS SHALL remove the field before the provider receives the input. Gateways SHALL route only to the selected target, with no automatic substitution.
+The agent SHALL select the execution target with an optional `target_id` field in the operation input. A central gateway SHALL require `target_id` for governed writes. A gateway with one local target SHALL accept an omitted or matching `target_id` and refuse a different one. The gateway SHALL remove the field from the input before signing and SHALL carry the target in the forwarding assertion. ExOS SHALL refuse a submission whose input still has the field. Gateways SHALL route only to the selected target, with no automatic substitution.
 
 #### Scenario: Create on a selected host
 
@@ -175,6 +187,11 @@ The agent SHALL select the execution target with an optional `target_id` field i
 
 - **WHEN** a central write omits `target_id`, names an unauthorized target, or reaches a different host or enrollment generation
 - **THEN** the write is refused without invoking any provider
+
+#### Scenario: Selector left in the input
+
+- **WHEN** a signed submission reaches ExOS with `target_id` in its input
+- **THEN** ExOS refuses it before recording an execution or invoking any provider
 
 #### Scenario: Different target on a local gateway
 
@@ -345,6 +362,8 @@ The feed and the snapshot SHALL show an approval request by its sequence, operat
 
 A feed cursor below the latest journal cut SHALL yield an `activity_gap` error instead of events. The error SHALL carry `pruned_through`, the last removed sequence, with the same meaning as on `GET /journal`. A cursor at or above the cut SHALL NOT yield it. ExOS SHALL compare the cursor and read the events in one database snapshot. It SHALL refuse a join with this error. If a cut overtakes a joined channel, ExOS SHALL push the same error as a `gap` event and close the channel without delivering a later event. ExOS SHALL authorize the caller first and SHALL decide from the cursor and the cut alone, never from the caller's or anyone else's removed or filtered entries. After a gap the gateway SHALL replace its view from an authorized snapshot, rejoin after the snapshot's sequence and submit nothing. If the rejoin yields another gap, it SHALL start over with a new snapshot.
 
+A failed read of the database SHALL NOT count as a lost grant. This includes a read of the deployment policy, and a read during a join or a renewal, which ExOS SHALL answer with the retryable error `journal_unavailable`. While reads fail, a joined channel SHALL keep its position, deliver nothing and try again. An expired assertion or a replaced signing key SHALL still close it at once. At the first failed read after 5 seconds without a successful one ExOS SHALL push `journal_unavailable` as an `unavailable` event and close the channel. A grant withdrawn during such a failure MAY therefore close the channel only then, or once a read succeeds. ExOS SHALL log each failure of a channel once, with the type of the error and without the topic, the caller or the query. The gateway SHALL rejoin after the last sequence it processed.
+
 #### Scenario: Outstanding approvals span multiple pages
 
 - **WHEN** the cursor expires with more outstanding approval prompts than fit on one page and another approval arrives during pagination
@@ -392,6 +411,22 @@ A feed cursor below the latest journal cut SHALL yield an `activity_gap` error i
 
 - **WHEN** a cut removes entries that a joined channel has not read yet
 - **THEN** the channel pushes one `gap` event with `activity_gap` and `pruned_through`, delivers nothing after it and closes
+
+#### Scenario: Database is briefly unreadable
+
+- **WHEN** reads fail for one second while a channel is joined and events were committed
+- **THEN** the channel stays open and then delivers each of these events once and in order
+
+#### Scenario: Database stays unreadable
+
+- **WHEN** every read of a joined channel fails for more than 5 seconds
+- **THEN** ExOS pushes one `unavailable` event with `journal_unavailable` and `retryable: true` and closes the channel
+- **AND** a join after the last processed sequence delivers every event since
+
+#### Scenario: Policy cannot be read
+
+- **WHEN** only the deployment policy names a caller as an operator reader and one read of that policy fails
+- **THEN** the channel skips no event of another caller
 
 #### Scenario: Only other callers' events were skipped
 

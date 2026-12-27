@@ -21,7 +21,7 @@ defmodule ExOS.Policy.Store do
     * `:enrollment_ended`, `:enrollment_lost`: the host needs a new enrollment
       generation.
     * `:policy_untrusted`, `:policy_unavailable`: stored policy does not verify, or
-      the database cannot be read.
+      the database cannot be read, or this process is starting.
 
   Without a configured mode the process does not start.
   """
@@ -87,6 +87,15 @@ defmodule ExOS.Policy.Store do
   @doc "Returns the stored documents together with what `current/0` makes of them."
   @spec snapshot() :: {:ok, snapshot()} | {:error, atom()}
   def snapshot do
+    instance = :ets.whereis(__MODULE__)
+    result = read()
+
+    # The process holds a part of the answer. If it ended in between, that part is lost
+    # and looks like a policy that is not in force.
+    if :ets.whereis(__MODULE__) == instance, do: result, else: @unavailable
+  end
+
+  defp read do
     with {:ok, settings, id} <- status(),
          %Installation{ended_at: nil} = installation <- Repo.get(Installation, id),
          {:ok, documents} <- active_documents(settings, id) do
@@ -166,9 +175,12 @@ defmodule ExOS.Policy.Store do
     case lookup(:status) do
       {:ready, settings, id} -> {:ok, settings, id}
       {:error, _} = error -> error
-      nil -> {:error, :policy_unconfigured}
+      nil -> if starting?(), do: @unavailable, else: {:error, :policy_unconfigured}
     end
   end
+
+  # A configured process that is not there, or not ready, was just started or restarted.
+  defp starting?, do: Application.get_env(:exos, __MODULE__, []) != []
 
   defp usable(installation, documents, now) do
     bound? = Enum.any?(documents, &clock_bound?/1)
@@ -307,8 +319,9 @@ defmodule ExOS.Policy.Store do
            write(fn -> {:ok, select_installation(settings, clock())} end),
          evidence when not is_tuple(evidence) or elem(evidence, 1) != :enrollment_lost <-
            Continuity.check(settings, installation.id) do
-      put(:status, {:ready, settings, installation.id})
       put(:usable, resumes?(settings, installation, evidence))
+      # Readers rely on everything above from here on.
+      put(:status, {:ready, settings, installation.id})
       state = %{state | settings: settings, installation: installation.id}
       cache_active(state)
 

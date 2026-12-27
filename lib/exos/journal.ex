@@ -28,7 +28,7 @@ defmodule ExOS.Journal do
 
   import Ecto.Query
 
-  alias ExOS.{Assertion, CanonicalJSON, Principal, Repo}
+  alias ExOS.{Assertion, CanonicalJSON, Repo}
   alias ExOS.Gateway.{Keys, Seed}
   alias ExOS.Journal.{AssertionUse, Content, Cut, Entry, Replay, Writer}
 
@@ -128,9 +128,9 @@ defmodule ExOS.Journal do
     }
 
     fn ->
-      with :ok <- prune_claims(now, skew),
+      with :ok <- external(assertion.principal),
+           :ok <- prune_claims(now, skew),
            :ok <- unclaimed(claim),
-           :ok <- remember_principal(assertion.principal),
            {:ok, entry} <- insert_entry(attrs, now),
            {:ok, _} <- claim |> Map.put(:journal_sequence, entry.sequence) |> insert_claim() do
         {:ok, entry}
@@ -140,19 +140,9 @@ defmodule ExOS.Journal do
     |> unavailable_unless([:assertion_replayed, :clock_unreliable])
   end
 
-  # Called only for an authenticated request in the replay claim transaction.
-  defp remember_principal("system:exos"), do: {:error, :reserved_principal}
-
-  defp remember_principal(key) do
-    case Repo.get_by(Principal, key: key) do
-      nil ->
-        Repo.insert!(%Principal{key: key, kind: Principal.kind(key)})
-        :ok
-
-      %Principal{} ->
-        :ok
-    end
-  end
+  # Entries of ExOS itself carry this name, so no request may be journaled under it.
+  defp external("system:exos"), do: {:error, :reserved_principal}
+  defp external(_), do: :ok
 
   # Another writer job may have advanced the high-water mark since admission
   # checked it. Recheck under the write lock, and retain every claim that could
@@ -174,8 +164,8 @@ defmodule ExOS.Journal do
 
   @doc """
   Consumes a router delivery once, without admitting the assertion twice.
-  The signed payload must be the exact one recorded by forward_auth, even
-  if the signer reused an ID. Only the replay table is mutable.
+  It must be the exact assertion that forward_auth recorded, signature
+  included, even if the signer reused an ID. Only the replay table is mutable.
   """
   def take_delivery(assertion, sequence) do
     admitted =

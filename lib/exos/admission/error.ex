@@ -60,7 +60,7 @@ defmodule ExOS.Admission.Error do
     activity_gap: {410, "entries after the cursor were removed"},
     keys_unavailable: {503, "gateway signature verification is unavailable"},
     clock_unreliable: {503, "the host clock is behind the journal"},
-    journal_unavailable: {503, "the journal cannot record the request"},
+    journal_unavailable: {503, "the journal cannot be read or written at the moment"},
     reader_key_unavailable: {503, "no reader key is provisioned to seal the request"},
     storage_low: {503, "the host has too little free storage for new work"}
   }

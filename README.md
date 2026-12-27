@@ -14,7 +14,7 @@ See the [Linux bootstrap guide](docs/linux-bootstrap.md) for build, launch and r
 - [Execution intake](docs/execution-intake.md) covers signed submissions, receipt recovery and live progress over Phoenix Channels.
 - [Deployment policy](docs/deployment-policy.md) defines the policy modes, the document format and how a governed request is decided. No request uses it yet.
 - [Capability dispatch](docs/capability-dispatch.md) covers registration, scoped reads, single-use approvals, admission limits and recovery after interruption.
-- [Provider protocol](docs/provider-protocol.md) covers the SDK that external providers are built with: requests, plans, receipts, outcomes and the manifest. Core does not call a provider yet.
+- [Provider protocol](docs/provider-protocol.md) covers the SDK that external providers are built with: requests, plans, receipts, outcomes and the manifest. It also covers how core finds and checks them. Core does not run their operations yet.
 - [Incus provider](docs/incus-provider.md) covers `exos-incus`: its authority on Incus, what it creates and how it reports the outcome. It is not packaged yet.
 - [Linux host inspection](docs/system-inspection.md) covers the opt-in `system.sample` read, ExOS service health, BEAM metrics and versioned grants.
 - [Workspace files](docs/workspace.md) covers Linux root provisioning, bounded downloads, verified uploads, content search and approved file changes.
@@ -36,6 +36,8 @@ mix ecto.gen.migration index_execution_target
 Ecto generates UTC versions with one-second precision. Run `mix migrations.check` after generation and after integrating another branch. It checks all migration filenames for a 14-digit version and rejects duplicate versions, including ones already applied locally. The check also runs before `mix ecto.migrate`, `mix ecto.reset` and `mix test`.
 
 If two versions collide, set aside the new, unapplied file, rerun the generator in a later second and transfer the migration body into the generated file. Preserve merged and deployed versions.
+
+ExOS has not launched. Until it does, a change may edit or remove merged migrations, and a database from before that change is not upgraded. ExOS refuses to start on a database that has applied a migration which was removed. Delete it and make a new one, for example with `mix ecto.reset`, or `MIX_ENV=test mix ecto.reset` for the test database.
 
 ## Working with OpenSpec
 

@@ -36,6 +36,7 @@ defmodule ExOS.MixProject do
       {:tama_dex, "~> 0.3.0"},
       {:teals, "~> 0.3.0"},
       {:jason, "~> 1.4"},
+      {:jsonschex, "~> 0.11.2"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
     ]
   end

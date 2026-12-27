@@ -134,6 +134,88 @@ defmodule ExOS.Policy.DocumentTest do
     end
   end
 
+  describe "new principals" do
+    defp prefixed(prefix, overrides \\ %{}) do
+      new = [%{"gateway" => "macus", "prefix" => prefix}]
+
+      parse(
+        fields("baseline", Map.put(overrides, "grants", [open_grant(%{"new_principals" => new})]))
+      )
+    end
+
+    test "are a gateway and a prefix in a baseline" do
+      {:ok, %{grants: [grant]}} = prefixed("agent:")
+      assert grant.new_principals == [%{gateway: "macus", prefix: "agent:"}]
+      assert {:ok, _} = prefixed("team/a:agent:")
+      assert {:ok, _} = prefixed(String.duplicate("a", 255) <> ":")
+      assert [%{new_principals: []}] = document("baseline").grants
+    end
+
+    test "are refused in every other kind of document, even as an empty list" do
+      for kind <- ~w(owner_grants central standalone),
+          new <- [open_grant()["new_principals"], []] do
+        grants = [grant(%{"new_principals" => new})]
+        assert {:error, :policy_malformed} = parse(fields(kind, %{"grants" => grants})), kind
+        assert {:ok, _} = parse(fields("baseline", %{"grants" => grants}))
+      end
+    end
+
+    test "need a whole prefix and its gateway" do
+      for prefix <-
+            ["agent", "", ":", "agent:*", "*:", "agent:\n", "a b:", nil] ++
+              [String.duplicate("a", 256) <> ":"] do
+        assert {:error, :policy_malformed} = prefixed(prefix), inspect(prefix)
+      end
+
+      entry = %{"gateway" => "macus", "prefix" => "agent:"}
+
+      for new <- [
+            nil,
+            entry,
+            ["agent:"],
+            [entry, entry],
+            [Map.delete(entry, "gateway")],
+            [Map.delete(entry, "prefix")],
+            [%{entry | "gateway" => "*"}],
+            [%{entry | "gateway" => nil}],
+            [Map.put(entry, "target", target())],
+            for(n <- 1..257, do: %{entry | "prefix" => "agent#{n}:"})
+          ] do
+        assert {:error, :policy_malformed} =
+                 parse(
+                   fields("baseline", %{"grants" => [open_grant(%{"new_principals" => new})]})
+                 ),
+               inspect(new)
+      end
+    end
+
+    test "cannot stand for an owner, an approver, an operator reader or ExOS itself" do
+      base = fields("baseline")
+      [approver] = base["approvers"]
+      [reader] = base["operator_readers"]
+
+      for principal <- ["person:ann", "person:"],
+          taken <- [
+            %{"owners" => ["owner", principal]},
+            %{"approvers" => [approver, %{approver | "principals" => ["owner", principal]}]},
+            %{"operator_readers" => [%{reader | "principals" => [principal]}]}
+          ] do
+        assert {:error, :policy_malformed} = prefixed("person:", taken), inspect(taken)
+        assert {:ok, _} = prefixed("agent:", taken)
+      end
+
+      assert {:error, :policy_malformed} = prefixed("system:")
+      assert {:ok, _} = prefixed("systems:")
+
+      # The second grant counts too.
+      new = [%{"gateway" => "opsmaru", "prefix" => "system:"}]
+      second = open_grant(%{"id" => "second", "new_principals" => new})
+
+      assert {:error, :policy_malformed} =
+               parse(fields("baseline", %{"grants" => [open_grant(), second]}))
+    end
+  end
+
   test "refuses input that is not one bounded JSON object" do
     for json <- ["", "{", "[]", "null", <<255>>, nil] do
       assert {:error, :policy_malformed} = Document.parse(json)

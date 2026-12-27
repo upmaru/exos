@@ -2,7 +2,7 @@
 
 ExOS core talks to a provider, such as [`exos-incus`](incus-provider.md), with HTTP/1.1 and JSON over the provider's private Unix socket. The Mix project in [`providers/sdk`](../providers/sdk) (`exos_provider`) implements the provider's side. Each provider is a Mix project of its own that uses it.
 
-Core does not call a provider yet. The requirements are in the [provider protocol spec](../openspec/changes/add-routed-workload-providers/specs/provider-protocol/spec.md).
+Core checks which providers are there and [activates their operations](#activation-in-core). It does not plan, read or submit through them yet. The requirements are in the [provider protocol spec](../openspec/changes/add-routed-workload-providers/specs/provider-protocol/spec.md).
 
 ## Requests
 
@@ -116,7 +116,7 @@ An ID starts with `exos-`. For the ID `exos-example` the host gets:
 | Credentials | `/run/credentials/exos-example.service/` | The provider only. systemd reads the source, which stays outside the Nix store. |
 | Enabled set | `/etc/exos/providers.d/exos-example.json` | Readable by everyone, written only by a new NixOS generation |
 
-Each provider has a group of its own, so it cannot reach the socket of another one. The build fails if something else on the host defines that user or group. The unit does not start if a client is not a user of the host. ExOS restarts when the enabled set changes, because it joins the groups at its start. It does not read the set yet.
+Each provider has a group of its own, so it cannot reach the socket of another one. The build fails if something else on the host defines that user or group. The unit does not start if a client is not a user of the host. Core does not check which user listens on a socket. It relies on the owner and mode of the directory, which only a NixOS generation sets. ExOS restarts when the enabled set changes, because it joins the groups at its start.
 
 The unit runs `<package>/bin/exos_example start` with this environment:
 
@@ -130,6 +130,43 @@ The unit runs `<package>/bin/exos_example start` with this environment:
 | `STATE_DIRECTORY`, `CREDENTIALS_DIRECTORY` | Set by systemd |
 
 The [test provider](../nix/tests/provider/lib/test_provider.ex) shows how to pass these to the SDK.
+
+## Activation in core
+
+Core reads the enabled set at its start and every 5 seconds. For each provider it checks that
+
+- the entry has the expected form and is named after the provider;
+- `manifest.json` names the same provider and version, and `exos-provider/1`;
+- the cassette has the SHA-256, name and digest from the manifest, and exactly its operations and contract versions;
+- every contract fits the rules below;
+- the running provider answers `GET /provider/manifest` with the same manifest, and with the entry's target and generation.
+
+Then all operations of the provider become active together, for that target only. A failed check withdraws all of them. Core asks again at each round, so a provider that starts late, or comes back, becomes active without a restart of core. A provider that stops is noticed after at most about 8 seconds: one round, and 3 seconds for the answer.
+
+- **A late answer activates nothing.** Core reads the entry again before it activates a provider. An answer for an entry that is gone or changed is dropped.
+- **Core does not choose between providers.** Two that offer the same operation for the same target are both unavailable, even if only one of them runs. So are two whose cassettes have the same name and other content.
+- **All packages are read first.** Core knows a conflict only when it has read the files of both providers. So after a start no provider becomes active before the files of all enabled providers were read, for at most 30 seconds each. A provider that is enabled while core runs can be in conflict with an active one. That one stays active until the new files were read.
+- **One bad provider does not affect the others**, or ExOS itself.
+- **Nothing is stored.** After a restart of core no provider is active until it was checked again.
+
+The service log says when a provider becomes active or unavailable, and why.
+
+A contract must fit these rules:
+
+| Part | Rule |
+| --- | --- |
+| Operation ID | No dot. Names with a dot belong to [ExOS's own capabilities](capability-dispatch.md), so a provider can never replace one. |
+| Contract version | 1 to 128 characters from `A-Z a-z 0-9 . _ : -` |
+| Scopes | 1 to 64, in lower case, such as `incus.read` |
+| Schemas | JSON Schema 2020-12, with nested objects, `enum` and `pattern`. At most 64 KiB, 32 levels and 256 bytes for a pattern. A schema can refer only to itself, so core never loads one from elsewhere. |
+| Input | At most 64 KiB |
+| Reads | Marked and limited as described under [Reads](#reads) |
+
+Core compiles the schemas once, when it checks the provider's files. A schema that does not compile makes the whole provider unavailable. Core checks the size of an input or a result first, and then whether it fits. A check has 1 second and 64 MiB, because references can form a loop and a pattern can be slow. One that needs more has failed. A failed check says only `invalid_input` or `failed`, not the value or the reason.
+
+An active operation is not a permission, and nothing uses it yet: it is not in the [catalog](catalog.md) and cannot be dispatched.
+
+Each request of core has a time limit, and its answer a size limit: 1 MiB for the manifest, the contract's own limit for a read, and 64 KiB for an error. Core never sends a request again by itself.
 
 ## Manifest and cassette
 

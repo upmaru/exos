@@ -90,6 +90,32 @@ defmodule ExOS.Incus.ScriptedIncus do
     }
   end
 
+  @doc "An instance as Incus returns it."
+  def instance(name, changes \\ %{}) do
+    Map.merge(
+      %{
+        "name" => name,
+        "description" => "",
+        "type" => "container",
+        "status" => "Running",
+        "status_code" => 103,
+        "architecture" => "aarch64",
+        "project" => "agents",
+        "location" => "none",
+        "profiles" => ["default"],
+        "ephemeral" => false,
+        "stateful" => false,
+        "created_at" => "2026-12-01T10:00:00Z",
+        "last_used_at" => "2026-12-02T10:00:00Z",
+        "config" => %{},
+        "devices" => %{},
+        "expanded_config" => %{"limits.memory" => "1GiB"},
+        "expanded_devices" => %{"root" => %{"type" => "disk", "path" => "/", "pool" => "default"}}
+      },
+      changes
+    )
+  end
+
   defp state do
     %{
       server: %{"auth_user_method" => "tls", "auth_user_name" => "provider"},
@@ -112,6 +138,8 @@ defmodule ExOS.Incus.ScriptedIncus do
         }
       },
       operations: %{@operation => 103},
+      instances: [instance("web"), instance("db", %{"type" => "virtual-machine"})],
+      instance_state: %{"status" => "Running", "status_code" => 103, "pid" => 4711},
       create: fn _ -> accepted() end
     }
   end
@@ -136,6 +164,7 @@ defmodule ExOS.Incus.ScriptedIncus do
       {status, body} ->
         conn
         |> put_resp_content_type("application/json")
+        |> put_resp_header("etag", "native-etag")
         |> send_resp(status, Jason.encode!(body))
     end
   end
@@ -173,6 +202,18 @@ defmodule ExOS.Incus.ScriptedIncus do
       "profiles" => ["default"],
       "properties" => %{}
     })
+  end
+
+  defp answer("GET", ["instances"], query, _, %{instances: instances}) when is_list(instances) do
+    type = query["instance-type"] || ""
+    sync(for instance <- instances, type in ["", instance["type"]], do: instance)
+  end
+
+  defp answer("GET", ["instances" | _], _, _, %{instances: {_, _} = answer}), do: answer
+
+  defp answer("GET", ["instances", name | rest], _, _, state) when rest in [[], ["state"]] do
+    instance = Enum.find(state.instances, &(&1["name"] == name))
+    found(instance && if(rest == [], do: instance, else: state.instance_state), %{})
   end
 
   defp answer("GET", ["operations", id, "wait"], query, _, state) do

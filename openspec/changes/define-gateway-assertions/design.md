@@ -53,7 +53,7 @@ base64url is RFC 4648 §5 without padding. The whole header value is at most 20,
 
 The router, core (Bandit) and every Cowboy provider accept a header value of that size. That is above Cowboy's default of 4,096 bytes, so each provider raises `max_header_value_length`.
 
-A verifier checks the signature over the received bytes, so it never re-serializes to verify. It also decodes the payload, re-encodes it canonically and requires the same bytes. That refuses duplicate keys, alternative number forms and whitespace, so one assertion has exactly one byte string and its SHA-256 identifies it in the journal.
+A verifier checks the signature over the received bytes, so it never re-serializes to verify. It also decodes the payload, re-encodes it canonically and requires the same bytes. That refuses duplicate keys, alternative number forms and whitespace, so one payload has exactly one byte string. The journal identifies an assertion by the SHA-256 of the complete header value.
 
 **Canonical JSON.** The Elixir services already use Jason. Restricting numbers to integers simplifies canonical encoding, and the verifier rejects any payload that fails the byte-for-byte round trip.
 
@@ -254,6 +254,7 @@ There are two exceptions:
 
 - **Caddy `forward_auth` details.** Admission depends on Caddy passing the original headers and the three `X-Forwarded-*` values. `add-routed-workload-providers` task 1.1 qualifies this. A gap means the router config must copy the values explicitly.
 - **A compromised gateway key** can assert any principal and scope the gateway may grant until it is removed from the seed. The restricted provider credentials remain the backstop.
+- **Digests confirm guesses.** `assertion_sha256` covers the complete header value, signature included, so that it does not confirm a guess at an omitted query.
 - **Signer interoperability.** The shared [OpenSSL test vector](../../../test/fixtures/gateway-assertion-v1.json) covers the seed, canonical payload, header digest, detached signatures and negative cases. Its synthetic private key is public test data. Never provision it on an appliance.
 - **SQLite on the admission path.** Each admitted request costs one write transaction. #11 task 1.2 measures it on the VZ appliance.
 
