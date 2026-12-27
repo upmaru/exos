@@ -13,7 +13,8 @@ defmodule ExOS.Admission do
 
   Both entries leave out the query of a request that no ExOS context serves. Incus and
   Docker put operation secrets, image secrets and build arguments there, and metadata is
-  readable. `assertion_sha256` still binds the complete request.
+  readable. `assertion_sha256` still binds the complete request, and does not confirm a
+  guess at the query because it covers the signature.
 
   A streamed body is refused with `body_integrity`: no receiver can verify one yet
   (upmaru/exos#71).
