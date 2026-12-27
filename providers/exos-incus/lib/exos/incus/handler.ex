@@ -1,14 +1,15 @@
 defmodule ExOS.Incus.Handler do
   @moduledoc """
-  Creates instances exactly as ExOS admitted them.
+  Creates instances exactly as ExOS admitted them, and reads them for agents.
 
   A submission sends one create and returns as soon as Incus has accepted it. The
   reference is then on disk, and `lookup/3` waits for the end.
   """
   @behaviour ExOS.Provider.Handler
 
-  alias ExOS.Incus.{Backend, Host}
+  alias ExOS.Incus.{Backend, Host, Instances}
   alias ExOS.Provider.Context
+  alias Opsmaru.Incus
   alias Opsmaru.Incus.Operations.{Composite, InstancePlan}
 
   # Refusals of `InstancePlan.submit/3` before it sends the create. Every other failure
@@ -87,6 +88,16 @@ defmodule ExOS.Incus.Handler do
   # Incus forgets an operation five seconds after its end.
   defp looked_up({:error, %{"kind" => "native", "http_status" => 404}}), do: :unknown
   defp looked_up(_), do: :unavailable
+
+  # Incus would take its `default` project. ExOS names the one that it decided on.
+  @impl true
+  def read(operation, %{"project" => project} = input, context) do
+    with {:ok, client} <- authorized(context, project),
+         do: Instances.read(operation, Incus.project(client, project), input)
+  end
+
+  def read(_, _, _),
+    do: {:error, %{kind: "project_required", message: "a read names its project"}}
 
   defp authorized(context, project) do
     with {:ok, client} <- Backend.connect(context),
