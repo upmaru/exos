@@ -169,7 +169,7 @@ A receiver that forgets to remove the record would pass 3,365 extra bytes on. Th
 
 **An uncertain upload is never sent again.** A lost reply does not say whether the receiver committed, and the gateway may not see that it was lost: when a provider commits and its connection then fails, Caddy answers a complete `502`. The gateway therefore reports a missing response, a `502` or a `504` after any body byte as an unknown outcome and does not resend. Neither the router nor the provider SDK retries.
 
-**Unavailable until verified.** Bodies above 4 MiB or of unknown length stay unavailable through ExOS until the packaged router and a verifying provider have passed upmaru/exos#71. Today core refuses `{"streamed": true}` and there is no router or provider. A gateway must not move a surface that needs such uploads to ExOS before then.
+**Unavailable until verified.** Bodies above 4 MiB or of unknown length stay unavailable through ExOS until the packaged router and a verifying provider have passed upmaru/exos#71. Until then admission refuses `{"streamed": true}` for every host with `403 body_integrity`, after the scope check, so no router or provider can receive one. A gateway must not move a surface that needs such uploads to ExOS before then.
 
 - Admission sees no body because `forward_auth` sends none. It validates the descriptor. The core receiver checks inline execution bodies before JSON parsing. Providers must verify staged streams before committing any effect.
 
@@ -183,6 +183,8 @@ The seed's `domain` (on Macus, `macus.internal`) defines the hosts:
 | `docker.<domain>` | scope `docker.engine` |
 | `<domain>` | a path whose first segment names an ExOS context: `activity`, `catalog`, `executions`, `ingress`, `journal`, `policy`, `socket`, `workloads` |
 | anything else | refused, `host_not_routed` |
+
+`/provider/` is refused with `unknown_route` on all of them. The router and core reach a provider through the same socket, and the provider SDK cannot tell them apart, so a missing router rule would otherwise expose the provider protocol to any holder of the host's scope. Core compares the path as sent and as Cowboy resolves it.
 
 ExOS context routes need no host-level scope at admission, because the context evaluates the principal's policy grants per operation. A path on `<domain>` outside the contexts, including `/admission` itself and Incus or Docker paths such as `/1.0`, is refused with `unknown_route`, so Phoenix never serves a workload protocol. The provider table becomes data contributed by the enabled provider modules in the router slice. #11's "every other host goes to ExOS" is narrowed: unknown labels are refused instead of forwarded.
 
@@ -199,12 +201,14 @@ ExOS context routes need no host-level scope at admission, because the context e
 7. lifetime (`401 assertion_lifetime_invalid`), not yet valid (`401 assertion_not_yet_valid`), expired (`401 assertion_expired`);
 8. method, host, path and headers against the forwarded request (`403 request_mismatch` with the field);
 9. target among the seed's targets (`403 wrong_target`);
-10. host and route (`403 host_not_routed`, `404 unknown_route`), then scope (`403 scope_missing` with the scope);
+10. host and route (`403 host_not_routed`, `404 unknown_route`), then scope (`403 scope_missing` with the scope), then a streamed body (`403 body_integrity`);
 11. in one transaction: claim `(gateway, id)` (`401 assertion_replayed`) and append the `routed_request` entry (`503 journal_unavailable` on any failure).
 
 **A caller timeout must not turn a successful commit into a refusal.** One writer serializes journal writes. It skips jobs still queued after 4 s and rolls back work that misses the 4.5 s commit decision deadline or whose caller has exited before the decision. At 5 s the caller can cancel a pending job. Cancellation and permission to commit compete for the same atomic flag, so only one can succeed. If the writer has claimed permission, the caller waits for SQLite's result even after 5 s. A client disconnect or process crash during commit can still leave the client uncertain about delivery.
 
 From step 5 on, the gateway is authenticated, so a refusal other than `clock_unreliable` (which would append out of order) and `journal_unavailable` is journaled as a `refusal` entry with the code, gateway, key ID, assertion ID, principal, method, host and path, and no body. A refusal is returned even if that append fails. Refusals before step 5 are not journaled, so an unauthenticated peer cannot fill the journal.
+
+**Queries of provider requests are not recorded.** Metadata is readable by an operator without `journal.content.read`, and Incus and Docker put secrets in queries: operation WebSocket and image secrets, and `docker build` arguments. The entry holds the path up to `?` and `query_omitted`. Context requests keep theirs, such as `/journal?after=17`, because ExOS defines those routes and none takes a secret. A request that names no context, for example Incus paths on the apex, counts as a provider request. Sealing the whole request belongs to `add-routed-workload-providers` task 2.5.
 
 **Refusals are bounded per assertion.** Without a bound, replaying one captured assertion (expired, replayed, bound to another request) would add an entry per attempt. ExOS journals at most one `refusal` per `(gateway, assertion ID, code)`: in the same writer transaction that would append it, it looks for an existing refusal with that gateway and the same `assertion_id` and `code` in its metadata, through a partial expression index on `journal_entries`, and appends nothing if one exists. The first sighting of each failure is journaled, later attempts are only refused, and one signed assertion can add at most one entry per refusal code however often or late it is replayed. The journal stays the only record, so no claim table, pruning or clock reasoning is needed, and the hash chain is unchanged. Distinct assertions can each add entries, but only a gateway holding a seed key can mint them. Retention (#9 task 5.2) must keep the earliest refusal per key, or carry its key forward, to preserve the bound.
 

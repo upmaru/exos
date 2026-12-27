@@ -8,6 +8,9 @@ defmodule ExOS.Admission.Routes do
   own operations against policy. Phoenix never serves a workload protocol, so other
   paths on the apex are unknown routes. Other hosts are not routed.
 
+  `/provider/` is how core calls a provider, on the socket the router also uses. It is
+  an unknown route on every host, whether or not the router stops it first.
+
   The provider table is fixed here until the router slice derives it from the enabled
   provider modules.
   """
@@ -23,11 +26,12 @@ defmodule ExOS.Admission.Routes do
   def classify(host, path, domain) do
     hostname = host |> String.split(":", parts: 2) |> hd()
 
-    cond do
-      hostname == domain -> context(path)
-      provider = provider(hostname, domain) -> {:ok, provider}
-      true -> {:error, :host_not_routed}
-    end
+    route =
+      if hostname == domain, do: context(path), else: provider(hostname, domain)
+
+    if match?({:ok, _}, route) and provider_protocol?(path),
+      do: {:error, :unknown_route},
+      else: route
   end
 
   @doc "The ExOS context names served on the apex host."
@@ -63,11 +67,28 @@ defmodule ExOS.Admission.Routes do
     with true <- String.ends_with?(hostname, suffix),
          label = String.replace_suffix(hostname, suffix, ""),
          {:ok, scope} <- Map.fetch(@providers, label) do
-      {:provider, label, scope}
+      {:ok, {:provider, label, scope}}
     else
-      _ -> nil
+      _ -> {:error, :host_not_routed}
     end
   end
+
+  # Decodes and resolves the path as Cowboy does before it picks a provider's handler,
+  # so another spelling of the same path is refused too. Other servers merge empty
+  # segments or keep the dots, so neither can hide it.
+  defp provider_protocol?(path) do
+    [path | _] = String.split(path, ["?", "#"], parts: 2)
+    [_ | segments] = path |> String.split("/") |> Enum.map(&URI.decode/1)
+
+    Enum.any?([segments, resolve(segments, [])], fn segments ->
+      Enum.find(segments, &(&1 != "")) == "provider"
+    end)
+  end
+
+  defp resolve([], done), do: Enum.reverse(done)
+  defp resolve(["." | rest], done), do: resolve(rest, done)
+  defp resolve([".." | rest], done), do: resolve(rest, Enum.drop(done, 1))
+  defp resolve([segment | rest], done), do: resolve(rest, [segment | done])
 
   defp context(path) do
     segment =

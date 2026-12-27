@@ -68,11 +68,10 @@ defmodule ExOS.Web.ReceiverTest do
     assert {:ok, 2} = Journal.verify_chain()
   end
 
-  test "framing, truncation, extra bytes and streamed descriptors fail closed", %{private: key} do
+  test "framing, truncation and extra bytes fail closed", %{private: key} do
     rejected(admitted(key) |> delete_req_header("content-length"), @bytes)
     rejected(admitted(key) |> put_req_header("content-length", "2"), @bytes)
     rejected(admitted(key) |> put_req_header("transfer-encoding", "chunked"), @bytes)
-    rejected(admitted(key, %{"streamed" => true}), @bytes)
     rejected(admitted(key), "{")
     rejected(admitted(key), @bytes <> " ")
     duplicate = {"content-length", to_string(byte_size(@bytes))}

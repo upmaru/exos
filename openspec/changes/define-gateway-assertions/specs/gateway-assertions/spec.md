@@ -173,7 +173,7 @@ ExOS SHALL compare the assertion with the request the router forwards: `method` 
 
 ### Requirement: Host and route scopes
 
-ExOS SHALL require scope `incus.native` for host `incus.<domain>` and `docker.engine` for `docker.<domain>`, where `<domain>` comes from the seed, and SHALL refuse a missing scope with `403 scope_missing` naming it. On host `<domain>` it SHALL admit only paths whose first segment names an ExOS context (`activity`, `catalog`, `executions`, `ingress`, `journal`, `policy`, `socket`, `workloads`) and SHALL leave per-operation authorization to that context; any other path, including `/admission` and Incus or Docker paths, SHALL be refused with `404 unknown_route`. Any other host SHALL be refused with `403 host_not_routed`.
+ExOS SHALL require scope `incus.native` for host `incus.<domain>` and `docker.engine` for `docker.<domain>`, where `<domain>` comes from the seed, and SHALL refuse a missing scope with `403 scope_missing` naming it. On host `<domain>` it SHALL admit only paths whose first segment names an ExOS context (`activity`, `catalog`, `executions`, `ingress`, `journal`, `policy`, `socket`, `workloads`) and SHALL leave per-operation authorization to that context; any other path, including `/admission` and Incus or Docker paths, SHALL be refused with `404 unknown_route`. On every routed host it SHALL also refuse with `404 unknown_route` a path whose first segment is `provider`, before or after percent-decoding and resolving dot segments, because `/provider/` is how ExOS core calls a provider. Any other host SHALL be refused with `403 host_not_routed`.
 
 #### Scenario: Agent reaches for native Incus
 
@@ -190,6 +190,11 @@ ExOS SHALL require scope `incus.native` for host `incus.<domain>` and `docker.en
 - **WHEN** an assertion for `GET /1.0/instances` on `macus.internal` arrives
 - **THEN** ExOS refuses it with `404 unknown_route`, because Phoenix serves no Incus routes
 
+#### Scenario: Provider protocol on a provider host
+
+- **WHEN** the owner's assertion with scope `docker.engine` arrives for `/provider/submissions`, `/%70rovider/submissions` or `/info/../provider/submissions` on `docker.macus.internal`
+- **THEN** ExOS refuses each with `404 unknown_route`, even if the router did not
+
 #### Scenario: Macus qualifies each host at cutover
 
 - **WHEN** Macus qualifies the apex in stage 1, Docker in stage 2 or native Incus in stage 3 with a fresh, correctly scoped assertion for that host
@@ -202,12 +207,17 @@ ExOS SHALL require scope `incus.native` for host `incus.<domain>` and `docker.en
 
 ### Requirement: Admission journals before it answers
 
-`GET /admission` SHALL ignore the forwarded `Accept` header and check the request in a fixed order: keys, forwarded headers, envelope, key and signature, audience, clock, freshness, binding, target, route and scope, and finally replay. It SHALL claim the assertion ID and append a `routed_request` journal entry with the gateway, key ID, assertion ID, principal, scopes, target, method, host, path, body descriptor and client fingerprint in one transaction, and only then answer `204` with `exos-principal`, `exos-gateway`, `exos-scopes`, `exos-target`, `exos-assertion-id`, `exos-journal-sequence` and, when present, `exos-client-sha256`. If the transaction fails for any reason other than a replay, ExOS SHALL refuse with `503 journal_unavailable` and SHALL NOT consume the assertion ID. The writer SHALL roll back a pending write if its caller exits or cancels before the commit decision. Once the writer takes permission to commit, the caller SHALL wait for the result even if its timeout passes. Refusals after the signature verifies, other than `clock_unreliable` and `journal_unavailable`, SHALL be journaled as `refusal` entries without request bodies, at most once per `(gateway, assertion ID, code)`. Refusals before it SHALL NOT be journaled.
+`GET /admission` SHALL ignore the forwarded `Accept` header and check the request in a fixed order: keys, forwarded headers, envelope, key and signature, audience, clock, freshness, binding, target, route and scope, streamed body, and finally replay. It SHALL claim the assertion ID and append a `routed_request` journal entry with the gateway, key ID, assertion ID, principal, scopes, target, method, host, path, body descriptor and client fingerprint in one transaction, and only then answer `204` with `exos-principal`, `exos-gateway`, `exos-scopes`, `exos-target`, `exos-assertion-id`, `exos-journal-sequence` and, when present, `exos-client-sha256`. If the transaction fails for any reason other than a replay, ExOS SHALL refuse with `503 journal_unavailable` and SHALL NOT consume the assertion ID. The writer SHALL roll back a pending write if its caller exits or cancels before the commit decision. Once the writer takes permission to commit, the caller SHALL wait for the result even if its timeout passes. Refusals after the signature verifies, other than `clock_unreliable` and `journal_unavailable`, SHALL be journaled as `refusal` entries without request bodies, at most once per `(gateway, assertion ID, code)`. Refusals before it SHALL NOT be journaled. For a request that no ExOS context serves, both kinds of entry SHALL hold the path without its query and say `query_omitted`, because Incus and Docker carry secrets and build arguments there. The query SHALL NOT appear in any other metadata, event or log. The entry's digest of the assertion still binds it.
 
 #### Scenario: Valid owner request
 
 - **WHEN** the gateway sends an owner's `docker ps` with a fresh assertion bound to `GET /containers/json` on `docker.macus.internal`
 - **THEN** ExOS appends a `routed_request` entry and answers `204` with the verified principal and that entry's sequence
+
+#### Scenario: Secret in a query
+
+- **WHEN** ExOS admits or refuses a request for `/1.0/operations/6d1c/websocket?secret=abc` on `incus.macus.internal`
+- **THEN** the entry holds the path `/1.0/operations/6d1c/websocket` with `query_omitted`, and `abc` is in no journal entry and no log line
 
 #### Scenario: Journal cannot append
 
@@ -276,12 +286,17 @@ When a gateway has sent any part of a streamed body and receives no complete res
 
 ### Requirement: Streamed bodies are unavailable until qualified
 
-A gateway SHALL NOT send a body above 4,194,304 bytes or of unknown length to ExOS, and an ExOS receiver SHALL refuse `{"streamed": true}`, until the packaged router and that receiver have passed a check that sends the gateway's own uploads through both and verifies them before commit. The gateway SHALL refuse such an upload before sending any of it.
+A gateway SHALL NOT send a body above 4,194,304 bytes or of unknown length to ExOS, and ExOS admission and every receiver SHALL refuse `{"streamed": true}` with `403 body_integrity`, until the packaged router and that receiver have passed a check that sends the gateway's own uploads through both and verifies them before commit. The gateway SHALL refuse such an upload before sending any of it.
 
 #### Scenario: Large upload before qualification
 
 - **WHEN** a client starts a 5 MiB image import on a surface that uses ExOS, and streamed bodies have not been qualified
 - **THEN** the gateway refuses it, sends nothing to ExOS and does not use another path
+
+#### Scenario: Streamed assertion before qualification
+
+- **WHEN** an otherwise valid assertion with `{"streamed": true}` arrives at admission for any host
+- **THEN** ExOS refuses it with `403 body_integrity`, and the router forwards nothing
 
 ### Requirement: Client certificate fingerprint
 
@@ -303,7 +318,7 @@ A Phoenix Channel join SHALL carry an `exos-assertion/1` value in its join paylo
 
 ### Requirement: Typed errors without host data
 
-Every admission refusal SHALL be an `application/json` body `{"error": {"code", "message", "retryable"}}`, adding `field` for `request_mismatch` and `scope` for `scope_missing`, with the status fixed per code: 400 for `forwarded_request_invalid`; 401 for `assertion_missing`, `assertion_malformed`, `unknown_key`, `signature_invalid`, `wrong_audience`, `assertion_lifetime_invalid`, `assertion_not_yet_valid`, `assertion_expired` and `assertion_replayed`; 403 for `request_mismatch`, `wrong_target`, `host_not_routed` and `scope_missing`; 404 for `unknown_route`; 503 for `keys_unavailable`, `clock_unreliable` and `journal_unavailable`. Only the 503 codes SHALL be retryable. A refusal SHALL NOT contain journal entries, workload data or the seed.
+Every admission refusal SHALL be an `application/json` body `{"error": {"code", "message", "retryable"}}`, adding `field` for `request_mismatch` and `scope` for `scope_missing`, with the status fixed per code: 400 for `forwarded_request_invalid`; 401 for `assertion_missing`, `assertion_malformed`, `unknown_key`, `signature_invalid`, `wrong_audience`, `assertion_lifetime_invalid`, `assertion_not_yet_valid`, `assertion_expired` and `assertion_replayed`; 403 for `request_mismatch`, `body_integrity`, `wrong_target`, `host_not_routed` and `scope_missing`; 404 for `unknown_route`; 503 for `keys_unavailable`, `clock_unreliable` and `journal_unavailable`. Only the 503 codes SHALL be retryable. A refusal SHALL NOT contain journal entries, workload data or the seed.
 
 #### Scenario: Refusal shape
 

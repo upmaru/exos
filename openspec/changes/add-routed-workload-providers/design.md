@@ -86,6 +86,15 @@ Before forwarding a request, the router sends its method, host, URI and headers 
 - **On failure** the router returns the core's typed error and the provider never sees the request.
 - **Native Incus identity.** For `incus.<domain>` the assertion also carries the TLS client-certificate fingerprint the gateway saw. `exos-incus-gateway` decides trust and enrollment from that fingerprint (decision 6).
 
+**Readiness.** Macus's daemon needs to know whether ExOS answers, holds no signing key and must not add a journal entry each time it asks (its change `route-workloads-through-exos`, decision 13). The router answers `GET /ready` for host `localhost` itself. That keeps every rule here:
+
+- Nothing is forwarded and no provider is reached, so admission still guards every path to a workload.
+- `gateway-interface` lets core accept requests only from gateways. A health route in core would break that. The router instead sends `/admission` an empty request, and the refusal core already gives is the answer: `400 forwarded_request_invalid` means that it runs and has its keys, and `503 keys_unavailable` that it can admit nothing. Neither is journaled.
+- The caller learns that a router and core run, and nothing about the host. Only `exos-router-clients` and the host-only bridge reach the socket.
+- `localhost` can never be a provider label. A build with the domain `localhost` fails.
+
+It does not check that the journal can append. A full disk therefore shows as ready here, and as `journal_unavailable` on each request.
+
 ### 5. Streamed bodies and the end record
 
 - The gateway streams request bodies without buffering, hashes them in flight and ends them with the signed end record defined by `gateway-assertions`.
@@ -112,7 +121,7 @@ Before forwarding a request, the router sends its method, host, URI and headers 
 
 | Kind | Recorded | Content |
 | --- | --- | --- |
-| `routed_request` | Admission: principal, gateway, host, method, path, declared length | Request body sealed, or digest and size above the content limit |
+| `routed_request` | Admission: principal, gateway, host, method, path without its query, declared length and digest | Request body sealed, or digest and size above the content limit |
 | `routed_outcome` | Provider-reported status, duration, Incus operation ID or container ID | Response body sealed, or digest and size above the content limit |
 | `routed_stream` | Opening and closing of an upgraded or streamed connection, byte counts | Interactive terminal streams sealed. Binary transfers as digest and size |
 

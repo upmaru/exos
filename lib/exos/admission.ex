@@ -4,12 +4,19 @@ defmodule ExOS.Admission do
 
   The checks run in the order the `gateway-assertions` capability fixes: keys,
   forwarded headers, envelope, key and signature, audience, clock, freshness, request
-  binding, target, route and scope, and finally the replay claim together with the
-  `routed_request` journal entry. After the signature verifies, the gateway is
-  authenticated and refusals are journaled as `refusal` entries (best effort, without
+  binding, target, route and scope, a streamed body, and finally the replay claim
+  together with the `routed_request` journal entry. After the signature verifies, the
+  gateway is authenticated and refusals are journaled as `refusal` entries (best effort, without
   bodies), at most once per gateway, assertion ID and code, so replaying one captured
   assertion cannot grow the journal without bound. Earlier refusals are not journaled,
   so an unauthenticated peer cannot fill the journal.
+
+  Both entries leave out the query of a request that no ExOS context serves. Incus and
+  Docker put operation secrets, image secrets and build arguments there, and metadata is
+  readable. `assertion_sha256` still binds the complete request.
+
+  A streamed body is refused with `body_integrity`: no receiver can verify one yet
+  (upmaru/exos#71).
   """
 
   alias ExOS.Admission.{Error, Routes}
@@ -74,9 +81,9 @@ defmodule ExOS.Admission do
   Like the refusals of admission itself, the caller refuses even if this fails.
   """
   @spec refused(Admitted.t(), atom()) :: :ok
-  def refused(%Admitted{assertion: a, journal_sequence: sequence, body: body}, code) do
+  def refused(%Admitted{assertion: a, journal_sequence: sequence, body: body} = admitted, code) do
     attrs = Map.take(a, [:gateway, :principal, :target])
-    metadata = a |> request_metadata() |> Map.put("admission_sequence", sequence)
+    metadata = a |> request_metadata(admitted.route) |> Map.put("admission_sequence", sequence)
     code = Atom.to_string(code)
     refusal = Map.merge(attrs, %{kind: "refusal", metadata: Map.put(metadata, "code", code)})
 
@@ -105,8 +112,9 @@ defmodule ExOS.Admission do
   end
 
   @doc "Records a receiver refusal without keeping the submitted body."
-  def body_failure(%Admitted{assertion: assertion}) do
-    journal_refusal(Error.new(:body_integrity), assertion, System.os_time(:millisecond), [])
+  def body_failure(%Admitted{assertion: assertion, route: route}) do
+    now = System.os_time(:millisecond)
+    journal_refusal(Error.new(:body_integrity), assertion, route, now, [])
   end
 
   @doc "Admits a signed join or renewal on an already admitted socket."
@@ -148,8 +156,11 @@ defmodule ExOS.Admission do
       context = %{seed: seed, now: now, skew: skew, max_lifetime: max_lifetime, opts: opts}
 
       case authenticated(assertion, request, mode, context) do
-        {:ok, admitted} -> {:ok, admitted}
-        {:error, error} -> {:error, journal_refusal(error, assertion, now, opts)}
+        {:ok, admitted} ->
+          {:ok, admitted}
+
+        {:error, error} ->
+          {:error, journal_refusal(error, assertion, claimed_route(assertion, seed), now, opts)}
       end
     end
   end
@@ -261,19 +272,28 @@ defmodule ExOS.Admission do
   defp route(%Assertion{method: "JOIN"}, _, _), do: mismatch("method")
 
   defp route(assertion, seed, _) do
+    with {:ok, route} <- wrap(Routes.classify(assertion.host, assertion.path, seed.domain)),
+         :ok <- scope(route, assertion.scopes),
+         :ok <- receivable(assertion.body),
+         do: {:ok, route}
+  end
+
+  # The route that a refused request named, or nil.
+  defp claimed_route(assertion, seed) do
     case Routes.classify(assertion.host, assertion.path, seed.domain) do
-      {:ok, {:provider, _label, scope} = route} ->
-        if scope in assertion.scopes,
-          do: {:ok, route},
-          else: {:error, Error.new(:scope_missing, scope: scope)}
-
-      {:ok, {:context, _} = route} ->
-        {:ok, route}
-
-      {:error, code} ->
-        {:error, Error.new(code)}
+      {:ok, route} -> route
+      _ -> nil
     end
   end
+
+  defp scope({:context, _}, _), do: :ok
+
+  defp scope({:provider, _, scope}, scopes) do
+    if scope in scopes, do: :ok, else: {:error, Error.new(:scope_missing, scope: scope)}
+  end
+
+  defp receivable(:streamed), do: {:error, Error.new(:body_integrity)}
+  defp receivable(_), do: :ok
 
   defp finish(assertion, {:context, _} = route, {:delivery, sequence}, _) do
     case Journal.take_delivery(assertion, sequence) do
@@ -299,7 +319,7 @@ defmodule ExOS.Admission do
 
   defp routed_metadata(assertion, route) do
     assertion
-    |> request_metadata()
+    |> request_metadata(route)
     |> Map.merge(%{
       "scopes" => assertion.scopes,
       "route" => route_name(route),
@@ -313,10 +333,10 @@ defmodule ExOS.Admission do
   # Refusals after authentication are journaled without bodies, once per gateway,
   # assertion ID and code. The refusal is returned even if this append fails: refusing
   # is already the safe outcome.
-  defp journal_refusal(%Error{} = error, assertion, now, opts) do
+  defp journal_refusal(%Error{} = error, assertion, route, now, opts) do
     metadata =
       assertion
-      |> request_metadata()
+      |> request_metadata(route)
       |> Map.put("code", Atom.to_string(error.code))
       |> put_present("field", error.field)
       |> put_present("scope", error.scope)
@@ -341,21 +361,31 @@ defmodule ExOS.Admission do
   defp journal_opts(opts, now),
     do: opts |> Keyword.take([:writer, :start_within, :timeout]) |> Keyword.put(:now, now)
 
-  defp request_metadata(assertion) do
+  defp request_metadata(assertion, route) do
+    {path, omitted} = recorded_path(assertion.path, route)
+
     %{
       "assertion_id" => assertion.id,
       "assertion_sha256" => assertion.sha256,
       "key_id" => assertion.key_id,
       "method" => assertion.method,
       "host" => assertion.host,
-      "path" => assertion.path
+      "path" => path
     }
+    |> put_present("query_omitted", omitted)
+  end
+
+  defp recorded_path(path, {:context, _}), do: {path, nil}
+
+  defp recorded_path(path, _) do
+    case String.split(path, "?", parts: 2) do
+      [path, _] -> {path, true}
+      [path] -> {path, nil}
+    end
   end
 
   defp route_name({:provider, label, _scope}), do: label
   defp route_name({:context, context}), do: "context:" <> context
-
-  defp body_metadata(:streamed), do: %{"streamed" => true}
 
   defp body_metadata(%{length: length, sha256: sha256}),
     do: %{"length" => length, "sha256" => sha256}

@@ -43,7 +43,8 @@ The router SHALL listen on `/run/exos-router/router.sock` and route by the reque
 #### Scenario: Provider protocol from outside
 
 - **WHEN** a request for `/provider/submissions` arrives on any host
-- **THEN** the router refuses it with `404` and nothing reaches a provider.
+- **THEN** the router refuses it with `404` and nothing reaches a provider
+- **AND** core refuses it at admission too, if the router asks.
 
 #### Scenario: ExOS context
 
@@ -52,7 +53,7 @@ The router SHALL listen on `/run/exos-router/router.sock` and route by the reque
 
 ### Requirement: Admission before forwarding
 
-The router SHALL forward no request until ExOS core's `GET /admission` accepts it under [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). Core SHALL enforce the host scope and append a `routed_request` journal entry before accepting. Core SHALL refuse if the journal cannot append.
+Except for its own readiness answer, the router SHALL forward no request until ExOS core's `GET /admission` accepts it under [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). Core SHALL enforce the host scope and append a `routed_request` journal entry before accepting. Core SHALL refuse if the journal cannot append.
 
 #### Scenario: Valid owner request
 
@@ -84,6 +85,28 @@ The router SHALL forward no request until ExOS core's `GET /admission` accepts i
 
 - **WHEN** the journal cannot append the admission entry
 - **THEN** core refuses the request and the router returns `503` with `journal_unavailable`.
+
+### Requirement: Readiness without an assertion
+
+For host `localhost`, `exos-router` SHALL answer `GET /ready` itself, without admission, so that a gateway's host can tell whether ExOS answers without holding a signing key. No other request SHALL succeed without an assertion. It SHALL match only that host, method and exact path without a query, SHALL forward nothing from the request, and SHALL reach no provider. The configured domain SHALL NOT be `localhost`.
+
+To answer, the router SHALL send core its own fixed `GET /admission` without forwarded headers or an assertion, which core refuses without a journal entry. It SHALL answer `200` with `{"protocol":"exos-router/1"}` when core answers `400 forwarded_request_invalid`. For any other answer, or none within 500 ms, it SHALL answer `503` with `exos_unavailable`. The answer SHALL carry no host data. Core SHALL gain no route for this and SHALL still accept nothing unsigned.
+
+#### Scenario: Core can admit requests
+
+- **WHEN** Macus sends `GET /ready` with host `localhost` and no assertion while core runs with a valid seed
+- **THEN** the router answers `200` with only `{"protocol":"exos-router/1"}`
+- **AND** the journal has no new entry
+
+#### Scenario: Core is down or has no keys
+
+- **WHEN** the same request arrives while core is stopped, does not answer in time, or has no usable seed
+- **THEN** the router answers `503` with `exos_unavailable`
+
+#### Scenario: Anything else on that host
+
+- **WHEN** `GET /catalog`, `POST /ready` or `GET /ready?x=1` arrives for host `localhost`, or `GET /ready` arrives for `macus.internal` or `docker.macus.internal`
+- **THEN** the request needs admission like any other, and without an assertion it is refused with `401`
 
 ### Requirement: Streamed bodies and integrity
 
