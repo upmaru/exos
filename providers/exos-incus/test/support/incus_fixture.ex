@@ -53,6 +53,16 @@ defmodule ExOS.Incus.Fixture do
     request(provider.socket, "POST", "/provider/plans", envelope(), body)
   end
 
+  @doc "Reads as ExOS does. The operation is named without `incus_instance_`."
+  def read(provider, operation, input, overrides \\ %{}) do
+    body =
+      bound()
+      |> Map.merge(%{"operation_id" => "incus_instance_" <> operation, "input" => input})
+      |> Map.merge(overrides)
+
+    request(provider.socket, "POST", "/provider/reads", envelope(), body)
+  end
+
   @doc "Plans, and returns what ExOS submits once it has admitted the plan."
   def admitted(provider, input \\ input(), overrides \\ %{}) do
     {200, _, plan} = plan(provider, input)

@@ -60,6 +60,30 @@ defmodule ExOS.Incus.Backend do
          do: restricted_project(data)
   end
 
+  @doc """
+  Reads from Incus. A refusal never repeats what Incus said, because that can hold a part
+  of an instance.
+  """
+  @spec get(Incus.t(), String.t(), map()) :: {:ok, term()} | {:error, refusal()}
+  def get(client, method, arguments) do
+    case Incus.call(client, method, arguments) do
+      {:ok, response} ->
+        {:ok, response.metadata}
+
+      {:error, %Error{kind: :native, http_status: 404}} ->
+        refuse("not_found", "Incus has no such instance in the project")
+
+      {:error, %Error{kind: :native, http_status: status}} ->
+        refuse("native", "Incus answered with status #{status}")
+
+      {:error, %Error{kind: :response_limit}} ->
+        refuse("native_too_large", "the answer of Incus is larger than the provider accepts")
+
+      error ->
+        readable(error)
+    end
+  end
+
   defp certificate_user(%{"auth_user_method" => "tls", "auth_user_name" => fingerprint})
        when is_binary(fingerprint),
        do: {:ok, fingerprint}

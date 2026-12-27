@@ -25,8 +25,10 @@ defmodule ExOS.Incus.AuthorityTest do
      %{"restricted" => "false"}, "unrestricted_project"}
   ]
 
+  defp name, do: %{"name" => "web"}
+
   for {name, path, value, kind} <- @cases do
-    test "#{name} gets no plan, and spends an admitted step without a write" do
+    test "#{name} gets no plan and no read, and spends an admitted step without a write" do
       incus = Incus.start()
       provider = provider(incus)
       admitted = admitted(provider)
@@ -34,9 +36,16 @@ defmodule ExOS.Incus.AuthorityTest do
 
       assert {422, _, %{"error" => %{"refusal" => %{"kind" => unquote(kind)}}}} = plan(provider)
 
+      for {operation, input} <- [{"list", %{}}, {"get", name()}, {"state_get", name()}] do
+        answer = read(provider, operation, Map.put(input, "project", "agents"))
+        assert {422, _, %{"error" => %{"kind" => "read_refused", "refusal" => refusal}}} = answer
+        assert refusal["kind"] == unquote(kind)
+      end
+
       assert {200, _, %{"receipt" => receipt}} = submit(provider, admitted)
       assert %{"stage" => "not_submitted", "error" => %{"kind" => unquote(kind)}} = receipt
       assert Incus.writes(incus) == []
+      refute Enum.any?(Incus.requests(incus), &(elem(&1, 1) =~ "/instances"))
 
       # A setup that is repaired afterwards does not revive the step.
       Incus.change(incus, unquote(path), Incus.default(unquote(path)))
