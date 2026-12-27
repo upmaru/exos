@@ -6,6 +6,8 @@
 
 ExOS's journal appends through `ExOS.Journal.Writer`, which serializes appends, never commits a job its caller has stopped waiting for, and fails closed with `journal_unavailable`. Entries carry kind, target, principal, gateway, canonical metadata and a hash chain.
 
+The first version of this change kept Eventful's events in a table next to the journal, with a table of principals as their actors. The same facts were then in two places, and only the journal can prove them. Nothing but a test ever wrote an event.
+
 ## Goals
 
 - Lifecycles declared in code, checked on every change and tested as complete lists.
@@ -13,28 +15,31 @@ ExOS's journal appends through `ExOS.Journal.Writer`, which serializes appends, 
 
 ## Non-Goals
 
-- Replacing the journal. Eventful events are per-record history for queries and the console; the journal stays the tamper-evident record.
+- A second history. The journal is the source of truth, and everything else is secondary.
 - State machines for records with no lifecycle.
 
 ## Decisions
 
 ### 1. The rule
 
-- Records with a lifecycle `use Eventful.Transitable` and `governs(:current_state, on: <Record>.Event, lock: :lock_version)`. Eventful 3.4 checks the previous state and lock version when the state changes. For a self-transition such as revising a draft, Ecto sees no field change. The writer conditionally increments the version against both the original state and version in the same transaction.
-- Transitions change only governed fields. Other fields change in the same transaction through ordinary changesets. Comments and parameters are bounded and never hold secrets, sealed keys, prompts, task content or `execute` inputs and results.
-- Generate migrations with `mix ecto.gen.migration <name>`, preserve the generated version and run `mix migrations.check`. Eventful schemas use `binary_id: ExOS.UUIDv7` so SQLite stores IDs as canonical UUIDv7 text. The shared `lifecycle_events` table stores a resource reference (`domain` is the schema table name, paired with `resource_id`), an `actor_id` foreign key to `principals`, name, metadata and timestamps. Each event module uses the associations `:resource` and `:actor` and handles the table name as its domain. Database triggers refuse updates, deletes and replacement by ID.
+- Records with a lifecycle `use Eventful.Transitable` and `governs(:current_state, on: <Record>.Event, lock: :lock_version)`. Eventful 3.4 checks the previous state and lock version when the state changes. For a self-transition such as revising a draft, Ecto sees no field change. `ExOS.Lifecycle` adds both checks and the new version there.
+- Transitions change only governed fields. Other fields change in the same transaction through ordinary changesets. An entry's metadata never holds secrets, sealed keys, prompts, task content or `execute` inputs and results.
+- Generate migrations with `mix ecto.gen.migration <name>`, preserve the generated version and run `mix migrations.check`. Each event module uses the associations `:resource` and `:actor`, with `ExOS.Lifecycle.Actor` as actor, and handles the record's table name as its domain. Its schema is never stored.
 - Each graph has a test asserting its full transition list.
 
 ### 2. Principals
 
-- `principals`: `id`, `kind` (`owner`, `agent`, `gateway`, `system`), `key` (unique, as asserted) and timestamps. The first successful admission inserts the exact signed key in the same transaction as the replay claim and routed request. Refusals create no actors. The migration seeds `system:exos` and gateways cannot assert it. Kind describes the key for display only. `owner`, `owner:` and `macus-owner:` identities denote owners, `gateway:` identities denote gateways and other external keys denote agents. Authorization always uses the full authenticated identity and grants.
+- The journal entry names the principal exactly as it was asserted. There is no table of principals. Authorization always uses the full authenticated identity and grants.
+- `system:exos` is reserved. Admission refuses a gateway that asserts it, and the journal refuses to admit it.
 - The actor of a transition is the asserted principal of the request that caused it, or `system:exos` for core's own transitions. A transition never takes its actor from request bodies.
 
 ### 3. Journal coupling
 
-- Call `ExOS.Lifecycle.transition/3` with the record, authorized admission (or internal `:system`) and event name. The writer matches the signed assertion digest, principal, gateway and target against the admitted journal sequence. It accepts no caller-supplied comments or parameters.
-- A transition and its journal entry commit in one transaction. The journal writer builds the transition with `<Record>.Event.multi/3` (zacksiri/eventful#12), appends a step `:journal_entry` that writes the entry, and runs the Multi. The entry has kind `transition`, the record type and ID, the event name, `from`, `to` and the event ID taken from the `:event` step. A failure of either rolls back both, and a record that moved after the Multi was built fails as stale with nothing written.
-- The writer builds and runs the Multi in its own process, because `multi/3` keeps its mode in the process dictionary. One Multi holds one transition, because eventful's step names are fixed. A change that moves two records runs two journaled transitions, each in its own transaction.
+- **The journal is the only history.** The entry of a transition is its event. A record whose changes already have entries of their own keeps them. Any other record gets an entry of kind `transition` with the record type and ID, the event name, `from` and `to`.
+- `ExOS.Lifecycle.move/3` moves one record inside a write of the journal writer: Eventful's checked update of the state and version, and then the entry. Any failure undoes both and the rest of that write, even if the caller ignores the error. A record that has moved since it was read is refused as `state_changed`.
+- Eventful 3.4 builds a transition only as an `Ecto.Multi` that also inserts an event row. `move/3` takes the update out of that Multi and leaves the insert out. It refuses a transition with a trigger, which would be a third step. A recorder in Eventful (zacksiri/eventful#26) can replace this function later.
+- A change that moves two records makes two moves in one write. Both commit or neither does. If one entry records both, the second move is given the entry that the first one appended.
+- `ExOS.Lifecycle.transition/3` is the same for a single record with a `transition` entry. It takes an authorized admission or the internal `:system`. The writer matches the signed assertion digest, principal, gateway and target against the admitted journal sequence. It accepts no caller-supplied comments or parameters.
 
 ### 4. Graphs
 
@@ -50,7 +55,7 @@ ExOS's journal appends through `ExOS.Journal.Writer`, which serializes appends, 
 
 ### 5. Reading history
 
-Console and MCP reads return a record's events (name, actor key, from, to, time) to callers allowed to read the record. Raw event metadata is never returned beyond those fields.
+Console and MCP reads derive a record's history (name, actor key, from, to, time) from its journal entries, for callers allowed to read the record. Raw metadata is never returned beyond those fields.
 
 ## Risks
 
@@ -60,4 +65,9 @@ Console and MCP reads return a record's events (name, actor key, from, to, time)
 
 ## Migration
 
-The additive migration seeds only the system actor. Existing journal entries and projections remain intact. External actors appear on their next successful admission. Record-specific graphs and their migrations land with their owning features under task 2.1.
+ExOS has not launched, so no database from before this change needs an upgrade. The migration that created `lifecycle_events` and `principals` is removed, so neither table is ever created.
+
+- A database from before this change is not upgraded. It is deleted and made new.
+- ExOS refuses to start on it and changes nothing in it. At start it compares the migrations that the database has applied with its own. One that is missing between its own means an earlier implementation. One after its newest means a later version, and does not stop the start.
+
+Record-specific graphs and their migrations land with their owning features under task 2.1.

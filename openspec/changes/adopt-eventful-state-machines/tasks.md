@@ -4,10 +4,11 @@ Start with ExOS core from upmaru/exos#12. Portable checks are unit tests and Nix
 
 ## 1. Foundation
 
-- [x] 1.1 Add `eventful ~> 3.4`, the `principals` table with `system:exos`, and the append-only event table shape with UUIDv7 IDs, generated with `mix ecto.gen.migration` and protected by append-only triggers. Preserve the Ecto version and run `mix migrations.check`. Verification: tests that event updates and deletes are refused and that principals are created only from verified assertions.
-- [x] 1.2 Run transitions through the journal writer: `Event.multi/3` plus a `:journal_entry` step with the `transition` entry. Verification: tests that a failed journal append rolls back the transition, a failed transition writes no entry, and a record moved after the Multi was built fails as stale with neither written.
+- [x] 1.1 Add `eventful ~> 3.4`, without a table for its events or for principals.
+- [x] 1.2 Run transitions through the journal writer: Eventful's checked update, then the journal entry. Verification: tests that a failed journal append rolls back the transition, a failed transition writes no entry, a record in another state or version is refused with nothing written, and a second record that cannot move takes the first one back.
+- [x] 1.3 Make the journal the only history, and refuse a database of the earlier implementation. Verification: tests that a transition adds one journal entry and no other row, that a database with a migration missing between ExOS's own is refused before any change, and that one from a later version is not.
 
-Foundation evidence lives in [the lifecycle tests](../../../test/exos/lifecycle_test.exs) and [the NixOS service test](../../../nix/tests/service.nix). The portable graph is a fixture. Each production graph needs its own evidence.
+Foundation evidence lives in [the lifecycle tests](../../../test/exos/lifecycle_test.exs), [the repository tests](../../../test/exos/repo_test.exs) and [the NixOS service test](../../../nix/tests/service.nix). The portable graph is a fixture. Each production graph needs its own evidence.
 
 ## 2. Records
 

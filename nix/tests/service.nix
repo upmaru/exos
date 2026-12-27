@@ -258,13 +258,12 @@ pkgs.testers.runNixOSTest {
     def actors() -> str:
         return machine.succeed(
             "sqlite3 -readonly /var/lib/exos/exos.db "
-            '"SELECT key, kind, id FROM principals ORDER BY key"'
+            '"SELECT DISTINCT principal FROM journal_entries ORDER BY principal"'
         ).strip()
 
-    with subtest("Admission records the owner alongside the system principal"):
+    with subtest("The journal alone records the owner alongside the system principal"):
         identities = actors()
-        t.assertEqual([row.split("|")[:2] for row in identities.splitlines()],
-                      [["owner", "owner"], ["system:exos", "system"]])
+        t.assertEqual(identities.splitlines(), ["owner", "system:exos"])
 
     def beam_pid() -> str:
         pid = machine.succeed("systemctl show exos -p MainPID --value").strip()

@@ -24,7 +24,9 @@ defmodule ExOS.Application do
     children = [
       ExOS.Repo,
       {Ecto.Migrator,
-       repos: [ExOS.Repo], skip: not Application.get_env(:exos, :migrate_on_start, false)},
+       repos: [ExOS.Repo],
+       migrator: &ExOS.Repo.migrate/3,
+       skip: not Application.get_env(:exos, :migrate_on_start, false)},
       {Phoenix.PubSub, name: ExOS.PubSub},
       {ExOS.Gateway.Keys, seed_file: Application.get_env(:exos, :seed_file)},
       ExOS.Journal.Writer,
