@@ -164,7 +164,7 @@ In every mode ExOS SHALL accept agent calls only through its private API from co
 
 ### Requirement: Target selection
 
-The agent SHALL select the execution target with an optional `target_id` field in the operation input. A central gateway SHALL require `target_id` for governed writes. A gateway with one local target SHALL accept an omitted or matching `target_id` and refuse a different one. The gateway SHALL carry the target in the forwarding assertion, and ExOS SHALL remove the field before the provider receives the input. Gateways SHALL route only to the selected target, with no automatic substitution.
+The agent SHALL select the execution target with an optional `target_id` field in the operation input. A central gateway SHALL require `target_id` for governed writes. A gateway with one local target SHALL accept an omitted or matching `target_id` and refuse a different one. The gateway SHALL remove the field from the input before signing and SHALL carry the target in the forwarding assertion. ExOS SHALL refuse a submission whose input still has the field. Gateways SHALL route only to the selected target, with no automatic substitution.
 
 #### Scenario: Create on a selected host
 
@@ -175,6 +175,11 @@ The agent SHALL select the execution target with an optional `target_id` field i
 
 - **WHEN** a central write omits `target_id`, names an unauthorized target, or reaches a different host or enrollment generation
 - **THEN** the write is refused without invoking any provider
+
+#### Scenario: Selector left in the input
+
+- **WHEN** a signed submission reaches ExOS with `target_id` in its input
+- **THEN** ExOS refuses it before recording an execution or invoking any provider
 
 #### Scenario: Different target on a local gateway
 

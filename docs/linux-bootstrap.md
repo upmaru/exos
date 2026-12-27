@@ -10,6 +10,7 @@ Runtime configuration comes from the environment:
 | `EXOS_STATE_DIRECTORY` | `/var/lib/exos` | Private state directory (mode 0700) holding the journal database `exos.db` and the output spool |
 | `EXOS_DATABASE_PATH` | `$EXOS_STATE_DIRECTORY/exos.db` | Overrides the database path |
 | `EXOS_SEED_FILE` | `$CREDENTIALS_DIRECTORY/seed.json`, else `/etc/exos/seed.json` | Appliance seed with the host identity and gateway public keys |
+| `EXOS_PROVIDERS_DIRECTORY` | `/etc/exos/providers.d` | The [enabled providers](provider-protocol.md#activation-in-core). A host without the directory has none. |
 | `EXOS_JOURNAL_CONTENT_MIB` | `1024` | Budget for sealed journal content |
 | `EXOS_JOURNAL_CONTENT_DAYS` | `30` | Age limit for sealed journal content |
 | `EXOS_JOURNAL_METADATA_DAYS` | `365` | Age limit for journal entries |

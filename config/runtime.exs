@@ -28,6 +28,10 @@ if config_env() == :prod do
     # No cookies or sessions are issued, so a per-boot secret is sufficient.
     secret_key_base: Base.encode64(:crypto.strong_rand_bytes(48))
 
+  # NixOS lists the enabled providers here. A host without the directory has none.
+  config :exos, ExOS.Providers,
+    directory: System.get_env("EXOS_PROVIDERS_DIRECTORY", "/etc/exos/providers.d")
+
   # The appliance seed provisions the host identity and gateway public keys. systemd passes
   # it as a credential; without one, admission answers keys_unavailable.
   seed_file =
