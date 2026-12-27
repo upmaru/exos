@@ -68,7 +68,7 @@ defmodule ExOS.AdmissionTest do
           claims =
             claims(%{
               "host" => "incus.macus.internal",
-              "path" => "/1.0/operations/6d1c/websocket?secret=4711",
+              "path" => "/1.0/operations/6d1c/websocket?secret=omitted-query-marker",
               "scopes" => scopes
             })
 
@@ -100,7 +100,8 @@ defmodule ExOS.AdmissionTest do
         for derived <- [guess, payload, "v1." <> payload, "exos-assertion/1" <> <<0>> <> guess],
             do: refute(stored =~ sha256(derived))
 
-        for hidden <- ["4711", signature, sha256(signature)], do: refute(stored =~ hidden)
+        for hidden <- ["omitted-query-marker", signature, sha256(signature)],
+            do: refute(stored =~ hidden)
       end
     end
 
