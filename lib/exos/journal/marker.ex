@@ -54,9 +54,7 @@ defmodule ExOS.Journal.Marker do
     :crypto.hash(:sha256, @domain <> CanonicalJSON.encode!(fields)) |> Base.encode16(case: :lower)
   end
 
-  # A receipt from before dispatch IDs were hashed has its ID in the binding.
-  defp marker(kind, %{"dispatch_id" => id}) when kind in ["execution_recorded", "receipt_bound"],
-    do: [kind: "dispatch", key: id]
+  defp marker("execution_recorded", %{"dispatch_id" => id}), do: [kind: "dispatch", key: id]
 
   defp marker("refusal", %{"assertion_id" => id, "code" => code}),
     do: [kind: "refusal", key: id, code: code]

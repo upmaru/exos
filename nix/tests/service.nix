@@ -264,10 +264,6 @@ pkgs.testers.runNixOSTest {
     with subtest("The journal alone records the owner alongside the system principal"):
         identities = actors()
         t.assertEqual(identities.splitlines(), ["owner", "system:exos"])
-        t.assertEqual(machine.succeed(
-            "sqlite3 -readonly /var/lib/exos/exos.db \"SELECT count(*) FROM sqlite_master "
-            "WHERE name IN ('principals', 'lifecycle_events')\""
-        ).strip(), "0")
 
     def beam_pid() -> str:
         pid = machine.succeed("systemctl show exos -p MainPID --value").strip()

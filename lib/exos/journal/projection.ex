@@ -1,8 +1,7 @@
 defmodule ExOS.Journal.Projection do
   @moduledoc """
   Reconstruct a single-step receipt or local approval from its ordered events.
-  Writes, normal reads and offline recovery use the same checks. A binding may
-  supply only the field missing from an older event, exactly once.
+  Writes, normal reads and offline recovery use the same checks.
   """
   import Ecto.Query
 
@@ -11,8 +10,8 @@ defmodule ExOS.Journal.Projection do
   alias ExOS.{Journal, Lifecycle, Repo}
   alias ExOS.Journal.{Cut, Entry}
 
-  @execution ~w(execution_recorded receipt_bound capability_intent capability_denied capability_outcome execution_not_submitted)
-  @approval ~w(approval_requested approval_bound approval_decided approval_expired capability_intent)
+  @execution ~w(execution_recorded capability_intent capability_denied capability_outcome execution_not_submitted)
+  @approval ~w(approval_requested approval_decided approval_expired capability_intent)
 
   @doc "The record as its events up to `through` give it, by default all of them."
   def load(schema, id, through \\ 9_223_372_036_854_775_807)
@@ -85,16 +84,16 @@ defmodule ExOS.Journal.Projection do
 
   @doc "The receipt that holds a dispatch ID, nil, or `:expired` if a cut removed it."
   def dispatch(gateway, dispatch_id) do
-    bound =
+    recorded =
       from(e in Entry,
         where: e.gateway == ^gateway,
-        where: fragment("? IN ('execution_recorded', 'receipt_bound')", e.kind),
+        where: e.kind == "execution_recorded",
         where: fragment("json_extract(?, '$.dispatch_id')", e.metadata) == ^dispatch_id
       )
 
     record = Repo.get_by(Execution, gateway: gateway, dispatch_id: dispatch_id)
 
-    case {Repo.one(bound), record} do
+    case {Repo.one(recorded), record} do
       {nil, nil} ->
         if Cut.dispatched?(gateway, dispatch_id), do: :expired
 
@@ -122,16 +121,15 @@ defmodule ExOS.Journal.Projection do
   defp project([initial | rest] = entries, schema) do
     ensure!(length(entries) < 5)
     Enum.each(entries, &verify_hash!/1)
-    {bindings, events} = Enum.split_with(rest, &(&1.kind in ["receipt_bound", "approval_bound"]))
-    record = initial(schema, initial, Journal.metadata(initial), bindings)
+    record = initial(schema, initial, Journal.metadata(initial))
 
-    Enum.reduce(events, record, fn event, current ->
+    Enum.reduce(rest, record, fn event, current ->
       advance(current, initial, event, Journal.metadata(event))
     end)
   end
 
-  defp initial(Execution, %{kind: "execution_recorded"} = entry, m, bindings) do
-    dispatch = field(entry, m, "dispatch_id", bindings)
+  defp initial(Execution, %{kind: "execution_recorded"} = entry, m) do
+    dispatch = m["dispatch_id"]
     ensure!(is_binary(dispatch) and Regex.match?(~r/\A[A-Za-z0-9._:-]{1,128}\z/, dispatch))
     admission = Repo.get!(Entry, m["admission_sequence"])
     verify_hash!(admission)
@@ -158,8 +156,8 @@ defmodule ExOS.Journal.Projection do
     }
   end
 
-  defp initial(Approval, %{kind: "approval_requested"} = entry, m, bindings) do
-    issued = field(entry, m, "issued_at", bindings)
+  defp initial(Approval, %{kind: "approval_requested"} = entry, m) do
+    issued = m["issued_at"]
 
     ensure!(
       is_integer(issued) and issued <= entry.recorded_at and entry.recorded_at < m["expires_at"]
@@ -172,27 +170,6 @@ defmodule ExOS.Journal.Projection do
       expires_at: m["expires_at"],
       request_sequence: entry.sequence
     }
-  end
-
-  defp field(_, m, key, []) when is_map_key(m, key), do: Map.fetch!(m, key)
-
-  defp field(entry, m, key, [binding]) when not is_map_key(m, key) do
-    same_actor!(entry, binding)
-    b = Journal.metadata(binding)
-    ensure!(b["source_sequence"] == entry.sequence)
-
-    case key do
-      "dispatch_id" ->
-        ensure!(
-          binding.kind == "receipt_bound" and b["request_sha256"] == m["request_sha256"] and
-            b["step_id"] == m["step_id"]
-        )
-
-      "issued_at" ->
-        ensure!(binding.kind == "approval_bound" and b["plan_sha256"] == m["plan_sha256"])
-    end
-
-    Map.fetch!(b, key)
   end
 
   defp advance(%schema{} = record, initial, entry, m) do

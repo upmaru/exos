@@ -21,7 +21,7 @@ defmodule ExOS.Repo.Migrations.PruneJournalContents do
     CREATE INDEX journal_contents_size ON journal_contents(journal_sequence, octet_length(sealed))
     """
 
-    execute "CREATE INDEX executions_recorded ON executions(deadline) WHERE stage = 'recorded'"
+    execute "CREATE INDEX executions_recorded ON executions(deadline) WHERE current_state = 'recorded'"
   end
 
   def down do

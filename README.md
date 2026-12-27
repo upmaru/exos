@@ -37,6 +37,8 @@ Ecto generates UTC versions with one-second precision. Run `mix migrations.check
 
 If two versions collide, set aside the new, unapplied file, rerun the generator in a later second and transfer the migration body into the generated file. Preserve merged and deployed versions.
 
+ExOS has not launched. Until it does, a change may edit or remove merged migrations, and a database from before that change is not upgraded. ExOS refuses to start on a database that has applied a migration which was removed. Delete it and make a new one, for example with `mix ecto.reset`, or `MIX_ENV=test mix ecto.reset` for the test database.
+
 ## Working with OpenSpec
 
 From the checkout, use OpenSpec CLI 1.14.0 and the repository's `spec-driven` configuration.

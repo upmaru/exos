@@ -478,16 +478,10 @@ defmodule ExOS.Web.ExecutionControllerTest do
       assert %{"execution_id" => id} = json_response(read(key), 202)
       assert_received {:read, _, _}
       before = Repo.get!(Execution, id)
-      steps = Repo.query!("SELECT * FROM execution_steps").rows
-      receipts = Repo.query!("SELECT * FROM execution_receipts").rows
-      assert [[^id | _]] = steps
-      assert [[^id | _]] = receipts
       Repo.delete_all(Execution)
       assert json_response(read(key), 503)
       assert {:ok, _} = Replay.rebuild()
       assert Repo.get!(Execution, id) == before
-      assert Repo.query!("SELECT * FROM execution_steps").rows == steps
-      assert Repo.query!("SELECT * FROM execution_receipts").rows == receipts
       assert %{"execution_id" => ^id, "stage" => "succeeded"} = json_response(read(key), 202)
       refute_received {:read, _, _}
     end

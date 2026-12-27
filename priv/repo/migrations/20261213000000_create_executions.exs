@@ -13,6 +13,9 @@ defmodule ExOS.Repo.Migrations.CreateExecutions do
       add :operation_id, :text, null: false
       add :contract_version, :text, null: false
       add :deadline, :integer, null: false
+      add :current_state, :text, null: false, default: "recorded"
+      add :lock_version, :integer, null: false, default: 1
+      add :outcome_code, :text
 
       add :journal_sequence, references(:journal_entries, column: :sequence, type: :integer),
         null: false
