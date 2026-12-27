@@ -318,6 +318,103 @@ defmodule ExOS.Web.PolicyControllerTest do
     end
   end
 
+  describe "an owner whose baseline has a prefix for new principals" do
+    defp opened do
+      baseline(%{"grants" => [grant(), open_grant(%{"id" => "new-agents"})]})
+      active()
+    end
+
+    defp named(revision, name, overrides \\ %{}) do
+      new = grant(Map.merge(%{"id" => "new", "principals" => [name]}, overrides))
+      grants(revision, %{"grants" => [grant(), new]})
+    end
+
+    test "names an agent that the host has never seen, without a new baseline", %{key: key} do
+      before = opened()
+      new = plan(%{principal: "agent:new"})
+      {:ok, policy} = Store.current()
+      # The baseline covers it, and the owner has not named it.
+      assert {:deny, %{layer: :owner_grants}} = Policy.evaluate(policy, new, nil, now())
+
+      assert json_response(put_grants(key, named(2, "agent:new")), 200)
+      assert %{baseline_revision: 1, owner_grants_revision: 2} = active()
+      assert active().digest != before.digest
+      {:ok, policy} = Store.current()
+      assert {:allow, _} = Policy.evaluate(policy, new, nil, now())
+
+      assert {:deny, _} = Policy.evaluate(policy, %{new | principal: "agent:other"}, nil, now())
+      assert {:deny, _} = Policy.evaluate(policy, %{new | gateway: "opsmaru"}, nil, now())
+      assert report(key)["owner_grants"]["not_permitted"] == []
+    end
+
+    test "cannot give them more than that one baseline grant", %{key: key} do
+      wide = grant(%{"projects" => ["agents", "builds"]})
+      baseline(%{"grants" => [open_grant(%{"id" => "new-agents", "approval" => "always"}), wide]})
+      identity = active()
+      always = %{"approval" => "always"}
+
+      for {more, field} <- [
+            {%{"projects" => ["production"]}, "projects"},
+            # Another grant has this project, but only for the agent it lists.
+            {%{"projects" => ["builds"]}, "projects"},
+            {%{"operations" => ["incus_instance_delete"]}, "operations"},
+            {%{"limits" => %{"cpu" => 5, "memory_bytes" => 1}}, "limits"},
+            {%{"approval" => "restricted"}, "approval"},
+            {%{"principals" => ["agent:new", "person:new"]}, "principals"}
+          ] do
+        bytes = named(2, "agent:new", Map.merge(always, more))
+        error = refused(put_grants(key, bytes), 422, "policy_outside_baseline")
+        assert error["entries"] == [%{"entry" => "grants/new", "fields" => [field]}]
+      end
+
+      assert active() == identity
+      assert json_response(put_grants(key, named(2, "agent:new", always)), 200)
+    end
+
+    test "cannot name a prefix or a wildcard", %{key: key} do
+      identity = opened()
+      error = refused(put_grants(key, named(2, "agent:")), 422, "policy_outside_baseline")
+      assert error["entries"] == [%{"entry" => "grants/new", "fields" => ["principals"]}]
+      refused(put_grants(key, named(2, "agent:*")), 400, "policy_malformed")
+      refused(put_grants(key, grants(2, %{"grants" => [open_grant()]})), 400, "policy_malformed")
+      assert active() == identity
+    end
+
+    test "cannot make them approvers or operator readers", %{key: key} do
+      identity = opened()
+      [approver] = fields("owner_grants")["approvers"]
+      reader = %{"principals" => ["agent:new"], "targets" => [target()]}
+
+      for {field, entry} <- [
+            {"approvers", %{approver | "principals" => ["agent:new"]}},
+            {"operator_readers", reader}
+          ] do
+        error =
+          refused(put_grants(key, grants(2, %{field => [entry]})), 422, "policy_outside_baseline")
+
+        assert error["entries"] == [%{"entry" => field <> "/0", "fields" => ["principals"]}]
+      end
+
+      assert active() == identity
+    end
+
+    test "sees them lose access with a later baseline without the prefix", %{key: key} do
+      opened()
+      assert json_response(put_grants(key, named(2, "agent:new")), 200)
+      {:ok, :activated} = Store.activate(json("baseline", %{"revision" => 2}))
+      {:ok, policy} = Store.current()
+
+      assert {:deny, %{reason: :operation_not_granted, layer: :baseline}} =
+               Policy.evaluate(policy, plan(%{principal: "agent:new"}), nil, now())
+
+      assert {:allow, _} = Policy.evaluate(policy, plan(), nil, now())
+
+      assert report(key)["owner_grants"]["not_permitted"] == [
+               %{"entry" => "grants/new", "fields" => ["principals"]}
+             ]
+    end
+  end
+
   describe "anyone else" do
     test "is refused without learning about the policy or the document", %{key: key} do
       baseline()

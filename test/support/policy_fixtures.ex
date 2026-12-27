@@ -35,6 +35,12 @@ defmodule ExOS.PolicyFixtures do
     )
   end
 
+  @doc "`grant/1` of a baseline that lets the owner name agents of the gateway `macus`."
+  def open_grant(overrides \\ %{}) do
+    new = [%{"gateway" => "macus", "prefix" => "agent:"}]
+    grant(Map.merge(%{"principals" => [], "new_principals" => new}, overrides))
+  end
+
   @doc "A document of `kind` as decoded JSON."
   def fields(kind, overrides \\ %{}) do
     %{
@@ -86,6 +92,7 @@ defmodule ExOS.PolicyFixtures do
   def plan(overrides \\ %{}) do
     struct!(
       %Request{
+        gateway: "macus",
         principal: "agent:claude",
         scopes: ["incus.read", "incus.write"],
         required_scopes: ["incus.write"],

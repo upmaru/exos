@@ -1,17 +1,17 @@
 # Incus provider
 
-`exos-incus` creates instances on Incus as ExOS admitted them. It is a Mix project of its own in [`providers/exos-incus`](../providers/exos-incus), built on the SDK of the [provider protocol](provider-protocol.md). [`opsmaru_incus`](https://hex.pm/packages/opsmaru_incus) makes the plans and talks to Incus.
+`exos-incus` creates instances on Incus as ExOS admitted them, and reads instances for agents. It is a Mix project of its own in [`providers/exos-incus`](../providers/exos-incus), built on the SDK of the [provider protocol](provider-protocol.md). [`opsmaru_incus`](https://hex.pm/packages/opsmaru_incus) makes the plans and talks to Incus.
 
-**Status.** It has one operation, `incus_instance_create`, tested against a scripted Incus only. It is not packaged for NixOS, and core does not call it yet.
+**Status.** It has the operations `incus_instance_create`, `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`, tested against a scripted Incus only. It is not packaged for NixOS, and core does not call it yet.
 
 ## Authority
 
 The provider reaches Incus over HTTPS with a client certificate, and checks the server's certificate against a configured fingerprint. It has no setting for the Unix socket, where Incus gives everyone full access.
 
-Before every plan and again before every create, it asks Incus and refuses unless all of these hold:
+Before every plan, every create and every read, it asks Incus and refuses unless all of these hold:
 
 - Incus knows the provider by its certificate, and the certificate is in the trust store as a `client` certificate with `restricted: true`.
-- The certificate's `projects` include the project of the plan. A request without a project means `default`.
+- The certificate's `projects` include the project. A create without a project means `default`. A read without one is refused with `project_required`, before Incus is asked.
 - The project itself has `restricted=true`.
 
 A refusal at this point has changed nothing on Incus. An admitted step that is refused is spent. It needs a new plan after the setup is repaired.
@@ -21,6 +21,26 @@ A refusal at this point has changed nothing on Incus. An admitted step that is r
 A plan holds the full fingerprint of the image and the contents of the profiles. The create sends exactly that, so an alias or a profile that changes afterwards has no effect. The settings that `opsmaru_incus` calls restricted, such as `security.privileged` or a host path, are sent only if ExOS admitted each of them for this step.
 
 Only images in the host's own store can be used. Image remotes are not supported yet.
+
+## What a read returns
+
+A read acts in the one project that its input names. It returns Incus's own record, with these differences:
+
+- **Configuration.** An instance's configuration can hold passwords, and an agent passes what it reads to its model. So `config` and `expanded_config` have only the values of `boot.*`, `image.*`, `limits.*` and `security.*`. `devices` and `expanded_devices` have only `type`, `name`, `path`, `pool`, `size`, `readonly`, `network`, `nictype`, `parent`, `hwaddr`, `ipv4.address`, `ipv6.address`, `listen` and `connect`.
+- **`omitted`.** Every instance names what was left out, by the part it belongs to. `fields` holds fields of the instance that the provider does not know, for example from a later Incus.
+- **No ETag.** It covers the values that are left out, and only an update needs it.
+
+```json
+{"omitted": {"config": ["environment.DB_PASSWORD"], "devices": {"data": ["source"]}}}
+```
+
+No setting turns this off. Names, descriptions, addresses and image properties are returned, so do not put secrets there. `incus_instance_state_get` returns the state as Incus reports it.
+
+A list has up to `limit` instances (100 unless the input says otherwise, at most 500), and no more than fit into 256 KiB. `count` is the number that Incus has, and `truncated` says whether some are missing. If a single instance is larger than 256 KiB, the read fails with `result_too_large`.
+
+Incus sends the whole list of a project, whatever the `limit` is. If that is larger than 8 MiB, the read is refused with `native_too_large`. That takes about 1,000 instances with 8 KiB each.
+
+A read that Incus refuses gives `not_found` or `native` with the status. The message of Incus is not passed on, because it can quote a value.
 
 ## Outcome of a create
 

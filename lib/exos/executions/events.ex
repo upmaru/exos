@@ -21,10 +21,22 @@ defmodule ExOS.Executions.Events do
   @type event :: {name :: String.t(), payload :: map()}
   @type page :: %{events: [event()], after: non_neg_integer(), more: boolean(), rights: term()}
 
-  def allowed?(a, topic) do
-    match?({:ok, _}, access(a, topic))
+  @typedoc """
+  The database could not be read, which says nothing about the caller's grants. It holds
+  only the type of the error, because messages can quote statement parameters.
+  """
+  @type unavailable :: {:unavailable, error :: atom()}
+
+  @doc "Whether the caller may read this topic now."
+  @spec allowed(map(), String.t()) :: :ok | {:error, atom()} | unavailable()
+  def allowed(a, topic), do: attempt(fn -> with({:ok, _} <- access(a, topic), do: :ok) end)
+
+  defp attempt(read) do
+    read.()
   rescue
-    _ -> false
+    error -> {:unavailable, error.__struct__}
+  catch
+    :exit, _ -> {:unavailable, :exit}
   end
 
   @doc """
@@ -32,12 +44,13 @@ defmodule ExOS.Executions.Events do
   before each delivery. A page with other `rights` has to be read again. With the same
   rights, an approval may still have been decided, expired or withdrawn since.
   """
-  @spec check(map(), String.t(), event()) :: {:ok, term(), boolean()} | {:error, atom()}
+  @spec check(map(), String.t(), event()) ::
+          {:ok, term(), boolean()} | {:error, atom()} | unavailable()
   def check(a, topic, event) do
-    with {:ok, access} <- access(a, topic),
-         do: {:ok, Visibility.rights(access), readable?(access, event)}
-  rescue
-    _ -> {:error, :journal_unavailable}
+    attempt(fn ->
+      with {:ok, access} <- access(a, topic),
+           do: {:ok, Visibility.rights(access), readable?(access, event)}
+    end)
   end
 
   # An operator reads every approval, also one that a cut has removed since the page.
@@ -83,12 +96,12 @@ defmodule ExOS.Executions.Events do
   def continuous("executions:" <> _, _), do: :ok
 
   @spec page(map(), String.t(), non_neg_integer()) ::
-          {:ok, page()} | {:gap, pos_integer()} | {:error, atom()}
+          {:ok, page()} | {:gap, pos_integer()} | {:error, atom()} | unavailable()
   def page(a, topic, cursor) do
-    {:ok, page} = Repo.transaction(fn -> snapshot(a, topic, cursor) end, mode: :deferred)
-    page
-  rescue
-    _ -> {:error, :journal_unavailable}
+    attempt(fn ->
+      {:ok, page} = Repo.transaction(fn -> snapshot(a, topic, cursor) end, mode: :deferred)
+      page
+    end)
   end
 
   defp snapshot(a, topic, cursor) do

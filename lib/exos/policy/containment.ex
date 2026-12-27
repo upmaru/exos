@@ -4,7 +4,8 @@ defmodule ExOS.Policy.Containment do
 
   Evaluation takes the intersection anyway. This check lets ExOS refuse a document
   that contains a grant which could never take effect, and name it. Each entry has
-  to fit inside a single baseline entry, because entries never combine.
+  to fit inside a single baseline entry, because entries never combine. Only a grant can
+  name principals that the baseline does not list, under its `new_principals`.
   """
 
   alias ExOS.Policy.{Document, Grant}
@@ -35,7 +36,9 @@ defmodule ExOS.Policy.Containment do
   defp nearest(baseline, excess), do: baseline |> Enum.map(excess) |> Enum.min_by(&length/1)
 
   defp grant_excess(grant, bound) do
-    unlisted(grant, bound, Grant.lists()) ++
+    named = Enum.reject(grant.principals, &Grant.new_principal?(bound, &1))
+
+    unlisted(%{grant | principals: named}, bound, Grant.lists()) ++
       if(limits?(grant.limits, bound.limits), do: [], else: [:limits]) ++
       if(bound.approval == :always and grant.approval != :always, do: [:approval], else: [])
   end

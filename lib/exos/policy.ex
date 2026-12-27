@@ -153,10 +153,10 @@ defmodule ExOS.Policy do
   Whether every document has a grant for this caller, target and operation. That is
   enough to show the operation, not to run it.
   """
-  @spec listed?(t(), String.t(), String.t(), String.t()) :: boolean()
-  def listed?(%__MODULE__{layers: layers}, principal, target, operation) do
+  @spec listed?(t(), map(), String.t()) :: boolean()
+  def listed?(%__MODULE__{layers: layers}, caller, operation) do
     Enum.all?(layers, fn layer ->
-      Enum.any?(layer.grants, &Grant.names?(&1, principal, target, operation))
+      Enum.any?(layer.grants, &Grant.names?(&1, caller, operation))
     end)
   end
 

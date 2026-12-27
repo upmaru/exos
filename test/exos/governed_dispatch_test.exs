@@ -12,6 +12,7 @@ defmodule ExOS.GovernedDispatchTest do
   alias ExOS.GovernedFixture.{Read, Write}
   alias ExOS.Journal.{Entry, Replay, Visibility, Writer}
   alias ExOS.Policy.{Authority, Store}
+  alias ExOS.PolicyFixtures
   alias Teals.MLDSA65
 
   defmodule Core do
@@ -521,6 +522,48 @@ defmodule ExOS.GovernedDispatchTest do
       stop_supervised!(Store)
       assert visible() == ["fixture.status"]
     end
+  end
+
+  test "an agent that the owner names later finds and runs what both documents allow" do
+    # The host lets every caller here do the same, so only the policy tells them apart.
+    grants = Application.get_env(:exos, Dispatcher)
+    behind = for {key, grant} <- grants, into: %{}, do: {put_elem(key, 0, "opsmaru"), grant}
+    Application.put_env(:exos, Dispatcher, Map.merge(grants, behind))
+
+    ids = fn caller ->
+      {:ok, %{operations: operations}} = Catalog.list(caller)
+      Enum.map(operations, & &1.operation_id)
+    end
+
+    open = PolicyFixtures.open_grant(%{"operations" => GovernedFixture.operations()})
+    baseline(%{"grants" => [GovernedFixture.grant(), Map.put(open, "id", "new-agents")]})
+    new = %{@agent | principal: "agent:pi"}
+    elsewhere = %{new | gateway: "opsmaru"}
+    assert ids.(new) == ["fixture.status"]
+
+    assert {:error, %{code: :unavailable}} =
+             Dispatcher.dry_run(new, "fixture.create", "1", @input)
+
+    assert %{"policy_layer" => "owner_grants"} = denial()
+
+    named = GovernedFixture.grant(%{"id" => "pi", "principals" => ["agent:pi"]})
+    {:ok, :activated} = owner_grants(2, %{"grants" => [GovernedFixture.grant(), named]})
+    assert %{"baseline_revision" => 1, "owner_grants_revision" => 2} = identity()
+    assert ids.(new) == ["fixture.create", "fixture.inspect", "fixture.status"]
+
+    {:ok, %{result: plan}} = Dispatcher.dry_run(new, "fixture.create", "1", @input)
+    {:ok, :approve} = Approvals.decide(@owner, plan, :approve)
+    assert {:ok, _} = Dispatcher.dispatch(new, "fixture.create", "1", @input, plan.approval_id)
+    assert_received {:called, %{principal: "agent:pi"}, @input}
+
+    # The same name behind another gateway is another caller.
+    assert ids.(elsewhere) == ["fixture.status"]
+
+    assert {:error, %{code: :unavailable}} =
+             Dispatcher.dispatch(elsewhere, "fixture.inspect", "1", @input)
+
+    assert %{"policy_layer" => "baseline", "policy_reason" => "operation_not_granted"} = denial()
+    refute_received {:called, _, _}
   end
 
   describe "a proposal" do

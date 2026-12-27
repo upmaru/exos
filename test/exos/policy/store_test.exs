@@ -440,6 +440,52 @@ defmodule ExOS.Policy.StoreTest do
   describe "with continuity evidence" do
     setup :evidence
 
+    test "a read during a restart says that the policy cannot be read",
+         %{public: public, continuity: continuity} do
+      options = enroll(public, continuity: continuity)
+      test = self()
+
+      # As on a host, where the configuration outlives the process.
+      previous = Application.get_env(:exos, Store, [])
+      on_exit(fn -> Application.put_env(:exos, Store, previous) end)
+      Application.put_env(:exos, Store, options)
+
+      # A second read in the same place would run this again.
+      during = fn name, pid, fun ->
+        handler = fn _, _, %{source: source}, _ ->
+          if self() == pid.() and source == "policy_installations" and
+               Process.put(name, true) == nil,
+             do: fun.()
+        end
+
+        :ok = :telemetry.attach(name, [:ex_os, :repo, :query], handler, nil)
+        on_exit(fn -> :telemetry.detach(name) end)
+      end
+
+      # The process restarts completely between two steps of one read.
+      during.("restart", fn -> test end, fn -> restart(options) end)
+      assert {:error, :policy_unavailable} = Store.current()
+      assert {:ok, _} = Store.current()
+
+      # A read at any step of the start. The policy is never merely unconfirmed.
+      seen = fn _, _, _, _ ->
+        if self() == Process.whereis(Store) and Process.put(:reading, true) == nil do
+          send(test, {:seen, Store.current()})
+          Process.delete(:reading)
+        end
+      end
+
+      :ok = :telemetry.attach("start", [:ex_os, :repo, :query], seen, nil)
+      on_exit(fn -> :telemetry.detach("start") end)
+      restart(options)
+      :telemetry.detach("start")
+      assert {:ok, _} = Store.current()
+      {:messages, messages} = Process.info(self(), :messages)
+      results = for {:seen, result} <- messages, do: result
+      assert {:error, :policy_unavailable} in results
+      assert Enum.all?(results, &(&1 == {:error, :policy_unavailable} or match?({:ok, _}, &1)))
+    end
+
     test "a disconnected restart keeps the policy until it expires",
          %{public: public, continuity: continuity, evidence: evidence} do
       options = enroll(public, continuity: continuity)
