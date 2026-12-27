@@ -134,7 +134,7 @@ Sealed content follows `add-execution-journal`: sealed to the gateway-held reade
 
 **Bodies.**
 
-- **The provider seals them.** `forward_auth` sends no body, so core never sees one, and `routed_request` is written before the body arrives. Core gives the provider the reader's public key, its key ID and the host ID on `/provider/observe`, when it connects and after each rotation. The provider seals each body that is kept as `add-execution-journal` does, with a new content ID, and reports it with the outcome. Its disk then holds no readable body while core is away.
+- **The provider seals them.** `forward_auth` sends no body, so core never sees one, and `routed_request` is written before the body arrives. Core gives the provider the reader's public key, its key ID and the host ID on `/provider/observe`, when it connects and after each change. When the key is withdrawn, core says that there is none, and the provider forgets the key it had. The provider seals each body that is kept as `add-execution-journal` does, with a new content ID, and reports it with the outcome. Its disk then holds no readable body while core is away.
 - **They arrive later.** Core appends the `request` entry and the `routed_outcome` in one transaction. Both name the sequence of the admission. An entry never changes, so the body cannot be added to `routed_request`.
 - **Only the size of an answer to a read.** The response to a request that changes nothing is recorded by its size, without content or digest. History shows the read and not its answer, as for [agents](../add-governed-incus-providers/design.md#9-read-instances-without-a-plan-or-receipt).
 - **At most 64 KiB each.** Request and response count separately, in plain bytes. That is the limit for refused requests too. A larger one is recorded as SHA-256 and size in the outcome.
@@ -144,7 +144,7 @@ Sealed content follows `add-execution-journal`: sealed to the gateway-held reade
 
 **Without a reader key** core refuses a request that changes something with `503 reader_key_unavailable` and does not consume its assertion. A provider that has not received the key refuses it too, before it calls the backend. Other requests are served.
 
-The method does not say everything. An interactive terminal can open with `GET`, such as Docker's `GET /containers/{id}/attach/ws`, and what is typed there does change something. Core cannot tell, but the provider knows its routes. Without a reader key it refuses every interactive stream before it calls the backend.
+The method does not say everything. An upgraded connection can open with `GET` and still change something: a terminal, such as Docker's `GET /containers/{id}/attach/ws`, or a file transfer, such as Incus's `GET /1.0/instances/{name}/sftp`. Core cannot tell, but the provider knows its routes. Without a reader key it refuses every upgrade on which the client can change something, before it calls the backend. A stream that only reports, such as `GET /1.0/events`, is served. An upgrade that the provider does not know counts as one that can change something. When the key is withdrawn, the provider closes the open connections of this kind.
 
 **A body that cannot be kept** never costs the outcome. The outcome is recorded without it and says why: `reader_key_unavailable`, `over_limit` when the provider already keeps too much for core, or `reader_key_changed` when the key was replaced while the body waited. Core stores nothing that is sealed to a key that is no longer current, and the provider has no plain body left to seal again.
 
@@ -164,7 +164,7 @@ The method does not say everything. An interactive terminal can open with `GET`,
 | No digest for a body up to 64 KiB | A digest for every body | Without the reader's private key nobody can check such a body. For a larger one, someone who knows all the rest can still confirm a guess at a short secret in it |
 | Queries sealed only for requests that change something | Every query sealed | The query of a read is lost. A sealed query takes about 1.6 KB, so a client that asks once a second would add about 137 MB a day |
 | Only the size of an answer to a read | Its body, sealed | Nobody can look up later what `incus list` or `docker inspect` answered. Sealed, a client that asks once a second and gets 10 KB would add about 1.3 GB a day, more than the default budget of 1 GiB |
-| No change and no interactive terminal without a reader key | Record them without the content | A host without a reader key has read-only `incus` and `docker` |
+| No change without a reader key, and no terminal or file transfer | Record them without the content | A host without a reader key has read-only `incus` and `docker`, and withdrawing the key ends open terminals and transfers |
 | Outcomes matched by admission | By the provider's `id` | A second, different outcome for the same admission is not stored |
 
 - *Rejected: core reads the bodies from the router.* The router would have to copy every upload to core, which must not know the workload protocols.
