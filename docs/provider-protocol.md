@@ -176,4 +176,4 @@ A provider keeps its operation contracts in code as one Tama operations profile 
 
 `mise run check` covers the SDK too. `mise run check:sdk` runs only its part. The tests use temporary sockets and scripted backends.
 
-The [VM test](../nix/tests/providers.nix) starts two providers on NixOS and checks from other users that they cannot connect. It needs Linux with KVM: `nix build .#checks.x86_64-linux.providers`.
+The [VM test](../nix/tests/providers.nix) starts two providers on NixOS and checks from other users that they cannot connect. It also runs [activation](#activation-in-core) with the real core and test provider: a provider that hangs, stops, starts late or runs with another binding, two providers in conflict, disable and upgrade. It needs Linux with KVM: `nix build .#checks.x86_64-linux.providers`.
