@@ -73,8 +73,11 @@ pkgs.testers.runNixOSTest {
       # A client that is not a user of the host.
       exos-stray = second // { label = null; clients = [ "ghost" ]; };
     };
-    specialisation.without-other.configuration =
-      { services.exos.providers.exos-other.enable = lib.mkForce false; };
+    # A switch fails if a unit does not start, so exos-stray goes as well.
+    specialisation.without-other.configuration.services.exos.providers = {
+      exos-other.enable = lib.mkForce false;
+      exos-stray.enable = lib.mkForce false;
+    };
     system.switch.enable = true;
 
     users.users.mallory.isNormalUser = true;
