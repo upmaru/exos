@@ -227,18 +227,7 @@ defmodule ExOS.Capability.Governance do
   defp installation(%Policy{installation: id, generation: generation}),
     do: %{"policy_installation" => id, "policy_generation" => generation}
 
-  # What was missing may name resources, so the journal gets only the rule and document.
-  defp deny(policy, denial) do
-    evidence = Map.put(Policy.evidence(policy), "policy_reason", Atom.to_string(denial.reason))
-
-    refuse(
-      :unavailable,
-      case denial do
-        %{layer: layer} -> Map.put(evidence, "policy_layer", Atom.to_string(layer))
-        _ -> evidence
-      end
-    )
-  end
+  defp deny(policy, denial), do: refuse(:unavailable, Policy.evidence(policy, denial))
 
   defp refuse(code, policy, reason),
     do: refuse(code, Map.put(Policy.evidence(policy), "policy_reason", reason))

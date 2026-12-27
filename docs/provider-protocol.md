@@ -160,11 +160,14 @@ A contract must fit these rules:
 | Scopes | 1 to 64, in lower case, such as `incus.read` |
 | Schemas | JSON Schema 2020-12, with nested objects, `enum` and `pattern`. At most 64 KiB, 32 levels and 256 bytes for a pattern. A schema can refer only to itself, so core never loads one from elsewhere. |
 | Input | At most 64 KiB |
+| Project | An operation that acts in a project names it in the input property `project`, at the top level of the schema. Core decides by this property. |
 | Reads | Marked and limited as described under [Reads](#reads) |
 
 Core compiles the schemas once, when it checks the provider's files. A schema that does not compile makes the whole provider unavailable. Core checks the size of an input or a result first, and then whether it fits. A check has 1 second and 64 MiB, because references can form a loop and a pattern can be slow. One that needs more has failed. A failed check says only `invalid_input` or `failed`, not the value or the reason.
 
 An active operation is not a permission, and nothing uses it yet: it is not in the [catalog](catalog.md) and cannot be dispatched.
+
+[`ExOS.Providers.Reads`](../lib/exos/providers/reads.ex) already decides who may run a read, for the catalog and the intake to use later. The caller's signed scopes and the [deployment policy](deployment-policy.md) decide, without a host grant. If the input names no project, core fills in the only one that the policy allows, or refuses with `project_required` and names up to 32. A read that the policy allows only with an approval is refused and not listed.
 
 Each request of core has a time limit, and its answer a size limit: 1 MiB for the manifest, the contract's own limit for a read, and 64 KiB for an error. Core never sends a request again by itself.
 

@@ -108,6 +108,17 @@ defmodule ExOS.Policy do
     %{"policy" => Map.new(identity(policy), fn {key, value} -> {Atom.to_string(key), value} end)}
   end
 
+  @doc "The evidence of a refusal. What was missing may name resources, so it is left out."
+  @spec evidence(t(), denial()) :: %{String.t() => term()}
+  def evidence(policy, denial) do
+    evidence = Map.put(evidence(policy), "policy_reason", Atom.to_string(denial.reason))
+
+    case denial do
+      %{layer: layer} -> Map.put(evidence, "policy_layer", Atom.to_string(layer))
+      _ -> evidence
+    end
+  end
+
   @doc """
   Decides one request at `now` (Unix ms). `approval` is a verified, unspent approval
   or `nil`. One that does not fit this exact request counts as none.
@@ -132,6 +143,42 @@ defmodule ExOS.Policy do
       end
     end
   end
+
+  @doc """
+  The projects in which `evaluate/4` would allow this request without an approval, in
+  ascending byte order. The request's own project does not matter.
+  """
+  @spec projects(t(), Request.t(), integer()) :: [String.t()]
+  def projects(%__MODULE__{} = policy, %Request{} = request, now) do
+    request = %{request | project: nil}
+
+    with :ok <- valid(policy, now),
+         :ok <- scopes(request),
+         [] <- Request.restricted(request) do
+      covering = Enum.map(policy.layers, &covering(&1, request))
+
+      # One grant that asks for an approval counts, whatever the others say.
+      {asking, free} = covering |> Enum.concat() |> Enum.split_with(&(&1.approval == :always))
+      asked = named(asking)
+
+      covering
+      |> Enum.map(&named/1)
+      |> Enum.reduce(named(free), &MapSet.intersection/2)
+      |> MapSet.difference(asked)
+      |> Enum.sort()
+    else
+      _ -> []
+    end
+  end
+
+  defp covering(layer, request) do
+    Enum.filter(
+      layer.grants,
+      &(Grant.applies?(&1, request) and Grant.violations(&1, request) == [])
+    )
+  end
+
+  defp named(grants), do: MapSet.new(Enum.flat_map(grants, & &1.projects))
 
   @doc """
   Whether every document names `principal` as an approver for this request. Nobody
