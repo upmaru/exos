@@ -744,12 +744,12 @@ defmodule ExOS.Web.GatewayChannelTest do
       end)
 
       :ok = :sys.resume(joined.channel_pid)
-      assert [{"approval", %{approval_id: ^sent}}] = pushed()
+      assert [{"approval", %{approval_id: ^sent}}] = pushed(1)
 
       # The grants are the same, so the stream goes on after the request it left out.
       if unquote(change) == :withdrawn, do: :ok = Registry.register(Remove)
       %{approval_id: later} = request_removal()
-      assert [{"approval", %{approval_id: ^later}}] = pushed()
+      assert [{"approval", %{approval_id: ^later}}] = pushed(1)
     end
   end
 
@@ -788,14 +788,15 @@ defmodule ExOS.Web.GatewayChannelTest do
     refute_received {:DOWN, ^monitor, :process, _, _}
   end
 
-  # Every event pushed until the stream stays quiet, in order of arrival.
-  defp pushed(quiet \\ 600) do
+  # The events pushed, in order of arrival. A busy machine may take long for each of the
+  # `expected` ones. Only after them does a quiet stream show that nothing else comes.
+  defp pushed(expected, quiet \\ 600) do
     receive do
       %Phoenix.Socket.Message{event: name, payload: payload}
       when name in ~w(execution approval) ->
-        [{name, payload} | pushed(quiet)]
+        [{name, payload} | pushed(max(expected - 1, 0), quiet)]
     after
-      quiet -> []
+      if(expected > 0, do: 10_000, else: quiet) -> []
     end
   end
 
@@ -832,14 +833,15 @@ defmodule ExOS.Web.GatewayChannelTest do
     assert sequences == sequences |> Enum.sort() |> Enum.uniq()
 
     :ok = :sys.resume(joined.channel_pid)
-    assert pushed() == page
+    assert pushed(length(page)) == page
     Process.unlink(joined.channel_pid)
     :ok = close(joined)
 
     # A replay from any of these events gives exactly the ones after it.
     for {sequence, index} <- Enum.with_index(sequences, 1) do
       assert {:ok, _, joined} = join(socket, @topic, resume(key, @topic, sequence, all))
-      assert pushed(300) == Enum.drop(page, index)
+      later = Enum.drop(page, index)
+      assert pushed(length(later), 300) == later
       Process.unlink(joined.channel_pid)
       :ok = close(joined)
     end
@@ -863,7 +865,7 @@ defmodule ExOS.Web.GatewayChannelTest do
       put_env(Audit, grants)
       params = resume(key, @topic, 0, as("owner", scopes))
       assert {:ok, _, joined} = join(socket, @topic, params)
-      assert pushed() == own
+      assert pushed(length(own)) == own
       Process.unlink(joined.channel_pid)
       :ok = close(joined)
     end
@@ -905,20 +907,19 @@ defmodule ExOS.Web.GatewayChannelTest do
         end
 
       :ok = :sys.resume(joined.channel_pid)
-      {before, later} = Enum.split(pushed(), sent)
+      continues = "executions.read" in scopes
+      # Nothing can follow once the stream has closed.
+      unless continues, do: assert_receive({:DOWN, ^monitor, :process, _, :normal}, 10_000)
+      expected = if continues, do: own, else: []
+      {before, later} = Enum.split(pushed(sent + length(expected)), sent)
 
       for {name, event} <- before,
           do: assert({name, event.execution_id} == {"execution", foreign})
 
       assert length(before) == sent
 
-      if "executions.read" in scopes do
-        assert later == own
-        refute_received {:DOWN, ^monitor, :process, _, _}
-      else
-        assert later == []
-        assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_500
-      end
+      assert later == expected
+      refute_received {:DOWN, ^monitor, :process, _, _}
     end
   end
 
@@ -934,8 +935,8 @@ defmodule ExOS.Web.GatewayChannelTest do
     ref = push(joined, "renew", payload(key))
     assert_reply ref, :ok, %{}, 1_000
     submit(key, "other")
-    own = submit(key)
-    assert pushed() == progress(own)
+    own = progress(submit(key))
+    assert pushed(length(own)) == own
   end
 
   test "a signing key replaced during the check before a push stops that push", %{
