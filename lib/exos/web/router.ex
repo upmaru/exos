@@ -36,8 +36,11 @@ defmodule ExOS.Web.Router do
     get("/journal/:sequence/content", JournalController, :content)
     get("/catalog", CatalogController, :index)
     post("/catalog/search", CatalogController, :search)
+    get("/executions", ExecutionController, :index)
     post("/executions", ExecutionController, :create)
     get("/executions/:id", ExecutionController, :show)
+    get("/executions/:id/events", ExecutionController, :events)
+    get("/activity", ExecutionController, :activity)
   end
 
   scope "/", ExOS.Web do

@@ -1,29 +1,59 @@
 defmodule ExOS.Executions.Events do
   @moduledoc """
-  Own-history streams use the same exclusive journal cursor for replay and live
-  delivery. Scan a bounded sequence range even when all its rows are invisible.
-  A target cursor below the latest cut is a gap, never a page.
-  Only committed receipt transitions can produce events.
+  Replay and live delivery of committed transitions, from one exclusive journal cursor.
+
+  `activity:{target}` carries the executions and approvals on a target that the caller
+  may read, and `executions:{id}` the transitions of one execution. `ExOS.Journal.Visibility`
+  decides for each event. A page scans a bounded sequence range even when all its rows are
+  invisible. A target cursor below the latest cut is a gap, never a page.
   """
   import Ecto.Query
 
-  alias ExOS.Executions
+  alias ExOS.{Executions, Journal, Repo, UUIDv7}
   alias ExOS.Executions.Execution
-  alias ExOS.Journal.{Cut, Entry, Projection}
-  alias ExOS.Repo
+  alias ExOS.Journal.{Cut, Entry, Projection, Visibility}
 
   @window 64
   @kinds ~w(execution_recorded execution_not_submitted capability_intent capability_denied capability_outcome)
+  @approvals ~w(approval_requested approval_decided approval_expired)
 
-  def allowed?(a, "activity:" <> target), do: target == a.target and Executions.readable?(a)
+  @type event :: {name :: String.t(), payload :: map()}
+  @type page :: %{events: [event()], after: non_neg_integer(), more: boolean(), rights: term()}
 
-  def allowed?(a, "executions:" <> id) do
-    Executions.readable?(a) and verified_owner?(a, id)
+  def allowed?(a, topic) do
+    match?({:ok, _}, access(a, topic))
   rescue
     _ -> false
   end
 
-  def allowed?(_, _), do: false
+  @doc """
+  What the caller may read of this topic now. Compare it with the `rights` of a page
+  before each delivery. A page with other rights has to be read again.
+  """
+  @spec rights(map(), String.t()) :: {:ok, term()} | {:error, atom()}
+  def rights(a, topic) do
+    with {:ok, access} <- access(a, topic), do: {:ok, Visibility.rights(access)}
+  rescue
+    _ -> {:error, :journal_unavailable}
+  end
+
+  defp access(a, "activity:" <> target) do
+    if target == a.target, do: Executions.access(a), else: {:error, :execution_not_found}
+  end
+
+  defp access(a, "executions:" <> id) do
+    with {:ok, access} <- Executions.history(a),
+         {:ok, ^id} <- UUIDv7.cast(id),
+         %Execution{} = execution <- Projection.checked(Execution, id),
+         true <- Visibility.execution?(access, execution) do
+      {:ok, access}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :execution_not_found}
+    end
+  end
+
+  defp access(_, _), do: {:error, :execution_not_found}
 
   @doc """
   Whether replay after `cursor` has every entry, or the last sequence a cut removed.
@@ -39,70 +69,106 @@ defmodule ExOS.Executions.Events do
 
   def continuous("executions:" <> _, _), do: :ok
 
+  @spec page(map(), String.t(), non_neg_integer()) ::
+          {:ok, page()} | {:gap, pos_integer()} | {:error, atom()}
   def page(a, topic, cursor) do
     {:ok, page} = Repo.transaction(fn -> snapshot(a, topic, cursor) end, mode: :deferred)
     page
   rescue
-    _ -> :error
+    _ -> {:error, :journal_unavailable}
   end
 
   defp snapshot(a, topic, cursor) do
-    with true <- allowed?(a, topic),
+    with {:ok, access} <- access(a, topic),
          :ok <- continuous(topic, cursor) do
       latest = Repo.aggregate(Entry, :max, :sequence) || 0
       from = max(cursor, Cut.current().sequence)
       last = min(from + @window, latest)
+      page = %{events: [], after: cursor, more: false, rights: Visibility.rights(access)}
 
       if last > cursor do
-        {:ok, transitions(a, topic, from, last), last, last < latest}
+        events = events(access, topic, from, last)
+        {:ok, %{page | events: events, after: last, more: last < latest}}
       else
-        {:ok, [], cursor, false}
+        {:ok, page}
       end
-    else
-      false -> :error
-      gap -> gap
     end
   end
 
-  defp verified_owner?(a, id) do
-    case Projection.checked(Execution, id) do
-      nil ->
-        false
+  defp events(access, "executions:" <> id, from, last) do
+    access
+    |> Visibility.executions()
+    |> where([x], x.id == ^id)
+    |> transitions(access, from, last)
+  end
 
-      record ->
-        record.gateway == a.gateway and record.principal == a.principal and
-          record.target == a.target
+  defp events(access, "activity:" <> _, from, last) do
+    executions = access |> Visibility.executions() |> transitions(access, from, last)
+    Enum.sort_by(executions ++ approvals(access, from, last), fn {_, e} -> e.sequence end)
+  end
+
+  defp transitions(visible, access, from, last) do
+    rows =
+      from(x in visible,
+        join: e in Entry,
+        on: fragment("json_extract(?, '$.execution_id')", e.metadata) == x.id,
+        where: e.sequence > ^from and e.sequence <= ^last and e.kind in @kinds,
+        where: e.gateway == x.gateway and e.principal == x.principal and e.target == x.target,
+        order_by: e.sequence,
+        select: {e.sequence, x.id, e.kind, fragment("json_extract(?, '$.code')", e.metadata)}
+      )
+      |> Repo.all()
+
+    for id <- rows |> Enum.map(&elem(&1, 1)) |> Enum.uniq() do
+      true = Visibility.execution?(access, Projection.checked(Execution, id))
+    end
+
+    for {sequence, id, kind, code} <- rows do
+      {"execution", %{sequence: sequence, execution_id: id, stage: stage(kind, code)}}
     end
   end
 
-  defp owned(a, id) do
-    query =
-      from x in Execution,
-        where: x.gateway == ^a.gateway and x.principal == ^a.principal and x.target == ^a.target
+  defp approvals(access, from, last) do
+    entries =
+      Repo.all(
+        from e in Entry,
+          where: e.sequence > ^from and e.sequence <= ^last and e.kind in @approvals,
+          where: e.target == ^access.caller.target,
+          order_by: e.sequence
+      )
 
-    if id, do: where(query, [x], x.id == ^id), else: query
+    for entry <- entries, Visibility.entry?(access, entry), do: {"approval", approval(entry)}
   end
 
-  defp transitions(a, topic, cursor, last) do
-    id =
-      case topic do
-        "executions:" <> id -> id
-        "activity:" <> _ -> nil
-      end
+  @doc """
+  The public fields of an approval entry. The preview is the sealed content of the
+  `pending` one and is read through the journal, under its content grant.
+  """
+  @spec approval(Entry.t()) :: map()
+  def approval(entry) do
+    true = Journal.valid?(entry)
+    m = Journal.metadata(entry)
+    approval = %{sequence: entry.sequence, approval_id: m["approval_id"]}
 
-    from(x in owned(a, id),
-      join: e in Entry,
-      on: fragment("json_extract(?, '$.execution_id')", e.metadata) == x.id,
-      where: e.sequence > ^cursor and e.sequence <= ^last and e.kind in @kinds,
-      where: e.gateway == x.gateway and e.principal == x.principal and e.target == x.target,
-      order_by: e.sequence,
-      select: {e.sequence, x.id, e.kind, fragment("json_extract(?, '$.code')", e.metadata)}
-    )
-    |> Repo.all()
-    |> Enum.map(fn {sequence, id, kind, code} ->
-      true = verified_owner?(a, id)
-      %{sequence: sequence, execution_id: id, stage: stage(kind, code)}
-    end)
+    case {entry.kind, m["decision"]} do
+      {"approval_requested", nil} ->
+        Map.merge(approval, %{
+          status: "pending",
+          operation_id: m["operation_id"],
+          contract_version: m["contract_version"],
+          plan_sha256: m["plan_sha256"],
+          expires_at: m["expires_at"]
+        })
+
+      {"approval_decided", "approve"} ->
+        Map.put(approval, :status, "approved")
+
+      {"approval_decided", "deny"} ->
+        Map.put(approval, :status, "denied")
+
+      {"approval_expired", nil} ->
+        Map.put(approval, :status, "expired")
+    end
   end
 
   defp stage("execution_recorded", _), do: "recorded"

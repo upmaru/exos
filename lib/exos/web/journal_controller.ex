@@ -7,7 +7,7 @@ defmodule ExOS.Web.JournalController do
   alias ExOS.Admission
   alias ExOS.Admission.Error
   alias ExOS.Journal.Reader
-  alias ExOS.Web.AdmissionController
+  alias ExOS.Web.{AdmissionController, Cursor}
 
   def index(conn, _), do: serve(conn, :index)
   def checkpoint(conn, _), do: serve(conn, :checkpoint)
@@ -29,28 +29,16 @@ defmodule ExOS.Web.JournalController do
   end
 
   defp read(a, :checkpoint, ""), do: Reader.checkpoint(a)
-  defp read(a, :index, ""), do: Reader.page(a, 0)
 
-  defp read(a, :index, "after=" <> value) do
-    with {:ok, n} <- sequence(value), do: Reader.page(a, n)
+  defp read(a, :index, query) do
+    with {:ok, n} <- Cursor.parse(query), do: Reader.page(a, n)
   end
 
   defp read(a, {:content, value}, "") do
-    with {:ok, n} <- sequence(value), do: Reader.content(a, n)
+    with {:ok, n} <- Cursor.sequence(value), do: Reader.content(a, n)
   end
 
   defp read(_, _, _), do: {:error, :invalid_cursor}
-
-  defp sequence(value) when byte_size(value) in 1..16 do
-    with {n, ""} when n in 0..9_007_199_254_740_991 <- Integer.parse(value),
-         ^value <- Integer.to_string(n) do
-      {:ok, n}
-    else
-      _ -> {:error, :invalid_cursor}
-    end
-  end
-
-  defp sequence(_), do: {:error, :invalid_cursor}
 
   defp reply(conn, a, {:ok, response}) do
     if expired?(a), do: expired(conn), else: json(conn, response)

@@ -550,6 +550,27 @@ defmodule ExOS.Web.PolicyControllerTest do
 
       assert {:error, :unavailable} = Audit.lookup(operator, correlation)
     end
+
+    test "an operator reader finds governed requests in the snapshot and the feed",
+         %{key: key, people: people} do
+      see = fn path ->
+        get(admitted(key, "deputy", ["journal.read"], "GET", path, "", %{}), path)
+      end
+
+      assert json_response(put_grants(key, grants(1, people.(["deputy"], ["agents"]))), 200)
+      {_, _, %{approval_id: id}} = propose("agents")
+
+      assert %{"approvals" => [%{"approval_id" => ^id} = pending]} =
+               json_response(see.("/executions"), 200)
+
+      assert %{"events" => [%{"event" => "approval", "payload" => ^pending}]} =
+               json_response(see.("/activity"), 200)
+
+      assert json_response(put_grants(key, grants(2, people.(["owner"], ["agents"]))), 200)
+
+      for path <- ["/executions", "/activity"],
+          do: refused(see.(path), 403, "execution_forbidden")
+    end
   end
 
   describe "a policy that cannot be used" do

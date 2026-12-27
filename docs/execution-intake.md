@@ -31,7 +31,7 @@ The body must contain exactly one step and no extra envelope fields. The receive
 
 HTTP 202 acknowledges a durable receipt. Inspect `stage` to determine the outcome. A successful first submission also returns the schema-validated `result` at the top level. The [test fixture](../test/support/gateway_read_fixture.ex) returns `{"value":"private-result"}`. The execution ID doubles as the dispatch correlation ID, so operators can [look up the capability audit](capability-dispatch.md#operator-lookup) with it.
 
-Read the returned `Location` using `GET /executions/{id}` with an empty signed body. Both responses include the execution ID, original deadline, latest receipt journal sequence, stage and step ID. A fresh assertion for the same body bytes, gateway, caller and target recovers the same receipt. Changed bytes or ownership for that dispatch ID produce a conflict without an execution ID. Status lookup outside the caller's history returns 404.
+Read the returned `Location` using `GET /executions/{id}` with an empty signed body. Both responses include the execution ID, original deadline, latest receipt journal sequence, stage and step ID. A fresh assertion for the same body bytes, gateway, caller and target recovers the same receipt. Changed bytes or ownership for that dispatch ID produce a conflict without an execution ID. Status lookup returns 404 for an execution that the caller may not read. An [operator](#read-the-journal) may read every execution on the target.
 
 **Only the original successful response carries the result.** Status and redelivery return metadata only, even if the first response was lost. They never start work. A caller who lost it can [read the sealed result](#read-the-journal) from the journal. To intentionally obtain another reading, submit a new dispatch ID. The journal keeps the signed request and the response [sealed to the reader key](capability-dispatch.md#sealed-content). The receipt holds neither.
 
@@ -95,7 +95,15 @@ The gateway opens the envelope with its [reader key](gateway-access.md#provision
 
 ## Follow execution progress
 
-After the [signed WebSocket upgrade](linux-bootstrap.md#forwarding-to-core), join `activity:{target}` for your executions on that target or `executions:{id}` for one of your receipts. Both require API version `"1"`, the signed scope `executions.read` and a current `read_own` grant for the socket's gateway, principal and target. A missing receipt and a receipt outside that history both yield `unknown_route`. Workload topics remain admission-only pending provider support.
+After the [signed WebSocket upgrade](linux-bootstrap.md#forwarding-to-core), join `activity:{target}` for everything you may read on that target or `executions:{id}` for one execution. Both require API version `"1"` and a current grant for the socket's gateway, principal and target. An execution that does not exist and one that you may not read both yield `unknown_route`. Workload topics remain admission-only pending provider support.
+
+| Caller | Needs | Receives |
+| --- | --- | --- |
+| Submitter | `executions.read` and `read_own` | `execution` events of their own executions |
+| Operator | `journal.read` and an operator grant, as for [the journal](#read-the-journal) | `execution` and `approval` events of every caller on the target |
+| Approver | `approvals.decide` and an approval grant for the same resources | On `activity:{target}`, the `pending` event of a request by someone else, while they can still decide it |
+
+The signed scopes choose the role. To follow only its own executions, an operator signs `executions.read` without `journal.read`.
 
 Send a fresh signed `JOIN` with empty headers and body in each join payload. Omit `after` for live updates starting immediately after admission. To resume, send the last processed journal sequence as an integer. For example, this payload on `activity:exos-vz-1` requires the signed path `/activity:exos-vz-1?after=17`.
 
@@ -109,11 +117,55 @@ The channel pushes an `execution` event for each visible transition after the cu
 {"sequence":20,"execution_id":"019b7f41-e442-7072-b0d1-7ef86f2c4314","stage":"running"}
 ```
 
-Save the sequence after processing each event. Jumps in the sequence are normal because the journal also contains unrelated entries. Use `after: 0` for all visible history if nothing was removed, or start a single-execution stream at the `journal_sequence` from a status response. Events omit arguments, results and raw audit metadata.
+An `approval` event reports a request for a decision. The first has everything needed to show it. Later ones, for operators only, have just `sequence`, `approval_id` and the `status` `approved`, `denied` or `expired`.
+
+```json
+{"sequence":21,"approval_id":"019b7f42-0b1e-7c55-8d0e-2f6d3c0a9b77","status":"pending","operation_id":"fixture.remove","contract_version":"1","plan_sha256":"9c1f…","expires_at":1798335374543}
+```
+
+Treat a request as closed at `expires_at`. An expiry is recorded only if someone acts on the request afterwards. The preview is sealed content: read it at `GET /journal/{sequence}/content`, which needs the content grant. An approver whom only the [deployment policy](deployment-policy.md) names does not receive governed requests yet. Operators do.
+
+Save the sequence after processing each event. The same number orders the feed and the events of one execution. Jumps in the sequence are normal because the journal also contains unrelated entries. Use `after: 0` for all visible history if nothing was removed, or start a single-execution stream at the `journal_sequence` from a status response. Events omit arguments, results and raw audit metadata.
 
 Before the deadline, send `renew` with a fresh assertion for the **original join path**, including its original cursor if present. Renewal preserves the live position. A rejected renewal cannot extend the deadline. After disconnection, rejoin with a fresh assertion bound to your last processed cursor.
 
-Replay and live delivery read the same committed journal in windows of 64 entries. The channel checks access before each push and polls every 250 ms when caught up, so revocation closes even an idle stream. Expiry also has an independent timer. Removing or replacing the signing key invalidates the active join.
+Replay and live delivery read the same committed journal in windows of 64 entries. The channel checks access before each push and polls every 250 ms when caught up, so revocation closes even an idle stream. If you lose one of several grants, the stream continues with what the others allow. Expiry also has an independent timer. Removing or replacing the signing key invalidates the active join.
+
+### Replay over HTTP
+
+Send a signed `GET` with an empty body. Omitting `after` means `after=0`.
+
+| Route | Replays |
+| --- | --- |
+| `GET /activity?after=17` | What `activity:{target}` pushes |
+| `GET /executions/{id}/events?after=17` | What `executions:{id}` pushes |
+
+```json
+{"events":[{"event":"execution","payload":{"sequence":20,"execution_id":"019b7f41-e442-7072-b0d1-7ef86f2c4314","stage":"running"}}],"after":81,"more":true}
+```
+
+`event` and `payload` are the name and payload of the push. Continue from the returned `after` while `more` is true. A page can be empty and still have more after it. A malformed cursor gets `400 invalid_cursor`, a caller without a read grant `403 execution_forbidden` and an execution you may not read `404 execution_not_found`.
+
+### Read a snapshot
+
+`GET /executions` returns what you may read on the target as of one journal sequence, by the same rules as the feed.
+
+```json
+{
+  "sequence": 128,
+  "approvals": [{"sequence":21,"approval_id":"…","status":"pending","operation_id":"fixture.remove","contract_version":"1","plan_sha256":"9c1f…","expires_at":1798335374543}],
+  "executions": [{"execution_id":"…","stage":"running","deadline":1798335134543,"journal_sequence":120,"correlation_id":"…","steps":[{"step_id":"read","stage":"running"}]}],
+  "next": "XCP.…"
+}
+```
+
+It has every pending approval, then every execution that is `recorded`, `running` or `indeterminate`, then the 64 that finished last. Approvals have the payload of a `pending` event, and executions that of `GET /executions/{id}`.
+
+A page has at most 32 items and can have fewer. While `next` is not null, request `GET /executions?next=<next>` with a fresh assertion. Every page shows the state at the same `sequence`, whatever was committed since. Only a pending approval can be missing from a later page, if it has expired or if you are its approver and can no longer decide it.
+
+**Replace your view only after the last page**, then follow the feed after `sequence`. A page can be requested again after a lost response.
+
+A continuation is valid for five minutes after the first page, and only for the same caller, target and grants. When the time has passed, the grants have changed, ExOS has restarted or entries were removed, the answer is `410 snapshot_expired`. Discard the pages you have and start again without `next`. If no grant is left, the answer is `403 execution_forbidden`.
 
 ### Recover from a gap
 
@@ -127,15 +179,17 @@ Old journal entries can be [removed](linux-bootstrap.md#journal-storage). If you
 | --- | --- |
 | At join | An `error` reply with this payload. The topic is not joined |
 | While joined | A `gap` push with this payload, then the channel closes |
+| At `GET /activity` | HTTP 410 with this payload |
 
 A cursor equal to `pruned_through` is not a gap. The number is the one `GET /journal` returns. The error depends only on your cursor and that number, so it does not say whether an event of yours was removed.
 
 To recover:
 
 1. Discard what you derived from earlier events.
-2. Rejoin after `pruned_through` with a fresh assertion. Removal never splits an execution, so this replays each retained one from its start, together with events committed in the meantime. If you get another gap, start again.
+2. Read all pages of a [snapshot](#read-a-snapshot).
+3. Rejoin after its `sequence` with a fresh assertion. This delivers events committed in the meantime. If you get another gap, start again.
 
-An execution that the replay does not contain is no longer retained. It had ended, with a known outcome.
+You can also rejoin after `pruned_through` instead. Removal never splits an execution, so this replays each retained one from its start, including finished ones that the snapshot leaves out. An execution that this replay does not contain is no longer retained. It had ended, with a known outcome.
 
 Submit nothing again. An `executions:{id}` stream is always complete from any cursor. If the execution was removed, the answer is `unknown_route`.
 
@@ -158,7 +212,7 @@ config :exos, ExOS.Dispatcher, %{
 }
 ```
 
-The caller needs the signed scope `executions.read` and a current own-history grant for all receipt access. Creating a receipt also requires `executions.submit` and an exact match for operation, contract version and input. Redelivery with read access recovers existing work only. Removing the read grant blocks both lookup and redelivery.
+A submitter needs the signed scope `executions.read` and a current own-history grant for all receipt access. Creating a receipt also requires `executions.submit` and an exact match for operation, contract version and input. Redelivery with read access recovers existing work only. Removing the read grant blocks both lookup and redelivery.
 
 Sign this submission with `["executions.read", "executions.submit", "fixture.read"]`. Only inputs that pass intake reach schema and resource checks. The dispatcher checks the live registration, operation permissions and complete resource binding before invocation, even after a successful search. ExOS withholds the payload if the signed deadline passes or access is revoked before release.
 

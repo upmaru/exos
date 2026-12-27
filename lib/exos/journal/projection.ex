@@ -14,10 +14,13 @@ defmodule ExOS.Journal.Projection do
   @execution ~w(execution_recorded receipt_bound capability_intent capability_denied capability_outcome execution_not_submitted)
   @approval ~w(approval_requested approval_bound approval_decided approval_expired capability_intent)
 
-  def load(Execution, id) do
+  @doc "The record as its events up to `through` give it, by default all of them."
+  def load(schema, id, through \\ 9_223_372_036_854_775_807)
+
+  def load(Execution, id, through) do
     from(e in Entry,
       where: fragment("json_extract(?, '$.execution_id')", e.metadata) == ^id,
-      where: e.kind in @execution,
+      where: e.kind in @execution and e.sequence <= ^through,
       order_by: e.sequence,
       limit: 5
     )
@@ -25,10 +28,10 @@ defmodule ExOS.Journal.Projection do
     |> project(Execution)
   end
 
-  def load(Approval, id) do
+  def load(Approval, id, through) do
     from(e in Entry,
       where: fragment("json_extract(?, '$.approval_id')", e.metadata) == ^id,
-      where: e.kind in @approval,
+      where: e.kind in @approval and e.sequence <= ^through,
       order_by: e.sequence,
       limit: 5
     )

@@ -8,17 +8,16 @@ defmodule ExOS.Web.GatewayChannel do
 
   alias ExOS.Admission
   alias ExOS.Admission.Error
-  alias ExOS.Executions
   alias ExOS.Executions.Events
 
   @poll_ms 250
 
   # A topic can have subscribers with different rights. Never fastlane a
   # broadcast past the individual delivery checks.
-  intercept ["execution"]
+  intercept ["execution", "approval"]
 
   @impl true
-  def handle_out("execution", _, socket), do: {:noreply, socket}
+  def handle_out(_, _, socket), do: {:noreply, socket}
 
   @impl true
   def join(topic, params, socket) do
@@ -71,16 +70,23 @@ defmodule ExOS.Web.GatewayChannel do
     %{assertion: a, position: position} = socket.assigns
 
     with false <- expired?(socket),
-         {:ok, events, next, backlog?} <- Events.page(a, socket.topic, position),
+         {:ok, page} <- Events.page(a, socket.topic, position),
          true <- active?(socket),
-         true <- Enum.all?(events, &deliver(socket, "execution", &1)) do
-      Process.send_after(self(), :poll, if(backlog?, do: 10, else: @poll_ms))
+         {:ok, next} <- deliver(socket, page, position) do
+      Process.send_after(self(), :poll, if(page.more, do: 10, else: @poll_ms))
       {:noreply, assign(socket, :position, next)}
     else
       # The signed join binds its cursor, so only a new join can start elsewhere.
       {:gap, through} ->
-        deliver(socket, "gap", Error.to_map(gap(through)))
+        if active?(socket) and Events.allowed?(a, socket.topic),
+          do: push(socket, "gap", Error.to_map(gap(through)))
+
         {:stop, :normal, socket}
+
+      # What is left of the page was read with grants that have changed since.
+      {:reread, next} ->
+        send(self(), :poll)
+        {:noreply, assign(socket, :position, next)}
 
       _ ->
         {:stop, :normal, socket}
@@ -102,12 +108,19 @@ defmodule ExOS.Web.GatewayChannel do
 
   defp gap(through), do: Error.new(:activity_gap, pruned_through: through)
 
-  defp deliver(socket, name, payload) do
-    if active?(socket) and Executions.readable?(socket.assigns.assertion) do
-      push(socket, name, payload)
-      true
-    else
-      false
+  defp deliver(_, %{events: [], after: next}, _), do: {:ok, next}
+
+  defp deliver(socket, %{events: [{name, payload} | rest], rights: rights} = page, position) do
+    case active?(socket) and Events.rights(socket.assigns.assertion, socket.topic) do
+      {:ok, ^rights} ->
+        push(socket, name, payload)
+        deliver(socket, %{page | events: rest}, payload.sequence)
+
+      {:ok, _} ->
+        {:reread, position}
+
+      _ ->
+        :stop
     end
   end
 
