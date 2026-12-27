@@ -1,36 +1,63 @@
 { pkgs, nixpkgsRevision }:
 
 # Qualifies the Caddy that this nixpkgs revision packages for signed uploads. It
-# runs the bytes Macus's exOS client wrote through a reverse proxy between two
-# Unix sockets. `services.exos.router` does not exist yet: ./uploads/router.json
-# stands in for it, without admission or TLS, and must follow it once it does.
+# runs the bytes Macus's exOS client wrote through `services.exos.router`, between two
+# Unix sockets. The captured assertions are old and core admits no streamed body yet, so
+# a program that admits everything stands in for core.
 let
-  router = "/run/exos-router/router.sock";
-  provider = "/run/exos-uploads/provider.sock";
+  inherit (pkgs) lib;
+
+  core = pkgs.writeText "core.py" ''
+    import os, socketserver
+
+    class Admit(socketserver.StreamRequestHandler):
+        def handle(self):
+            while self.rfile.readline() not in (b"\r\n", b""):
+                pass
+            self.wfile.write(b"HTTP/1.1 204 No Content\r\nexos-journal-sequence: 1\r\nconnection: close\r\n\r\n")
+
+    path = os.environ["EXOS_HTTP_SOCKET"]
+    with socketserver.ThreadingUnixStreamServer(path, Admit) as server:
+        os.chmod(path, 0o660)
+        server.serve_forever()
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "exos-uploads";
 
   nodes.machine = {
-    services.caddy = {
+    imports = [ ../modules/exos.nix ../modules/providers.nix ../modules/router.nix ];
+
+    services.exos = {
       enable = true;
-      configFile = ./uploads/router.json;
-      adapter = null;
-      enableReload = false;
-      resume = false;
+      router = { enable = true; domain = "macus.internal"; };
+      # The test runs the receiver itself, on this provider's socket.
+      providers.exos-uploads = {
+        enable = true;
+        package = pkgs.hello;
+        target = "local";
+        label = "docker";
+      };
     };
-    systemd.services.caddy.serviceConfig.RuntimeDirectory = "exos-router";
-    systemd.tmpfiles.rules = [ "d ${dirOf provider} 0755 root root -" ];
+    systemd.services.exos.serviceConfig.ExecStart = lib.mkForce "${pkgs.python3}/bin/python3 -I ${core}";
+    systemd.services.exos-uploads.enable = false;
+    systemd.tmpfiles.rules = [ "d /run/exos-providers/exos-uploads 0755 root root -" ];
   };
 
-  testScript = ''
+  testScript = { nodes, ... }:
+    let
+      exos = nodes.machine.services.exos;
+      provider = exos.providers.exos-uploads.socket;
+      router = exos.router.socket;
+    in ''
     uploads = (
         "${pkgs.python3}/bin/python3 -I ${./uploads/uploads.py} "
         "${pkgs.openssl}/bin/openssl ${./uploads/macus-requests.json}"
     )
 
-    machine.wait_for_unit("caddy.service")
-    machine.wait_until_succeeds("test -S ${router}")
+    machine.wait_for_unit("exos.service")
+    machine.wait_for_unit("exos-router.service")
+    machine.wait_until_succeeds("test -S ${router} -a -S /run/exos/http.sock")
     version = machine.succeed("${pkgs.caddy}/bin/caddy version").split()[0]
     t.assertEqual(version.removeprefix("v"), "${pkgs.caddy.version}")
     print(f"Caddy {version} from nixpkgs ${nixpkgsRevision}")
@@ -40,7 +67,7 @@ pkgs.testers.runNixOSTest {
 
     # Caddy is expected to lose the trailers. If this subtest fails because they
     # arrive, a new Caddy has changed the finding that `gateway-assertions` rests on.
-    with subtest("Through Caddy nothing invalid is committed and nothing is sent twice"):
+    with subtest("Through the router nothing invalid is committed and nothing is sent twice"):
         print(machine.succeed(f"{uploads} /tmp/routed ${provider} ${router}"))
   '';
 }

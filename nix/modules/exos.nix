@@ -74,7 +74,8 @@ in
         Restart = "on-failure";
         RestartSec = "2s";
         RuntimeDirectory = "exos";
-        RuntimeDirectoryMode = "0700";
+        # The group may reach the socket. Only the router joins it.
+        RuntimeDirectoryMode = "0750";
         StateDirectory = "exos";
         StateDirectoryMode = "0700";
         WorkingDirectory = "/var/lib/exos";
