@@ -3,6 +3,8 @@
 /deps/
 /providers/*/_build/
 /providers/*/deps/
+/nix/tests/provider/_build/
+/nix/tests/provider/deps/
 /erl_crash.dump
 /result
 /result-*
