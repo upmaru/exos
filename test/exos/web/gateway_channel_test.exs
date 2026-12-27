@@ -45,6 +45,19 @@ defmodule ExOS.Web.GatewayChannelTest do
     def encode!(message), do: NoopSerializer.encode!(message)
   end
 
+  defmodule Close do
+    @moduledoc "Encodes like the test socket and runs the channel's `:close` once, at an approval."
+    alias Phoenix.ChannelTest.NoopSerializer
+    alias Phoenix.Socket.Message
+
+    def encode!(%Message{event: "approval"} = message) do
+      if close = Process.delete(:close), do: close.()
+      NoopSerializer.encode!(message)
+    end
+
+    def encode!(message), do: NoopSerializer.encode!(message)
+  end
+
   @endpoint ExOS.Web.Endpoint
   @topic "activity:exos-vz-1"
   @host "macus.internal"
@@ -638,6 +651,10 @@ defmodule ExOS.Web.GatewayChannelTest do
     remove = &{"macus", &1, host_id(), "fixture.remove", "1"}
     Application.put_env(:exos, Dispatcher, Map.put(dispatch, remove.("owner"), read))
     put_env(Approvals, %{remove.("reviewer") => decide})
+    request_removal()
+  end
+
+  defp request_removal do
     owner = %{gateway: "macus", principal: "owner", target: host_id(), scopes: ["fixture.read"]}
     input = GatewayReadFixture.input()
     {:ok, %{result: plan}} = Dispatcher.dry_run(owner, "fixture.remove", "1", input)
@@ -695,6 +712,45 @@ defmodule ExOS.Web.GatewayChannelTest do
 
     Application.put_env(:exos, Approvals, %{})
     assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_500
+  end
+
+  for change <- [:decided, :withdrawn] do
+    test "a request #{change} between two pushes does not reach its approver", %{private: key} do
+      only = as("reviewer", ["approvals.decide"])
+      socket = socket_for(key, "reviewer")
+      first = propose()
+      assert {:ok, _, joined} = join(socket, @topic, resume(key, @topic, 0, only))
+      first_id = first.approval_id
+      assert_push "approval", %{approval_id: ^first_id}, 1_000
+      :ok = :sys.suspend(joined.channel_pid)
+      # Both are in the next page, and the second closes while the first is sent.
+      %{approval_id: sent} = request_removal()
+      closing = request_removal()
+
+      close =
+        case unquote(change) do
+          :decided ->
+            reviewer = %{gateway: "macus", principal: "reviewer", target: host_id()}
+            reviewer = Map.put(reviewer, :scopes, ["approvals.decide"])
+            fn -> {:ok, :deny} = Approvals.decide(reviewer, closing, :deny) end
+
+          :withdrawn ->
+            fn -> Registry.withdraw("fixture.remove") end
+        end
+
+      :sys.replace_state(joined.channel_pid, fn state ->
+        Process.put(:close, close)
+        %{state | serializer: Close}
+      end)
+
+      :ok = :sys.resume(joined.channel_pid)
+      assert [{"approval", %{approval_id: ^sent}}] = pushed()
+
+      # The grants are the same, so the stream goes on after the request it left out.
+      if unquote(change) == :withdrawn, do: :ok = Registry.register(Remove)
+      %{approval_id: later} = request_removal()
+      assert [{"approval", %{approval_id: ^later}}] = pushed()
+    end
   end
 
   test "an operator who loses the grant keeps only their own executions", %{

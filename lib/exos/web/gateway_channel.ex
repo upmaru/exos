@@ -110,13 +110,15 @@ defmodule ExOS.Web.GatewayChannel do
 
   defp deliver(_, %{events: [], after: next}, _), do: {:ok, next}
 
-  defp deliver(socket, %{events: [{name, payload} | rest], rights: rights} = page, position) do
-    case active?(socket) and Events.rights(socket.assigns.assertion, socket.topic) do
-      {:ok, ^rights} ->
-        push(socket, name, payload)
+  defp deliver(socket, %{events: [event | rest], rights: rights} = page, position) do
+    {name, payload} = event
+
+    case active?(socket) and Events.check(socket.assigns.assertion, socket.topic, event) do
+      {:ok, ^rights, readable} ->
+        if readable, do: push(socket, name, payload)
         deliver(socket, %{page | events: rest}, payload.sequence)
 
-      {:ok, _} ->
+      {:ok, _, _} ->
         {:reread, position}
 
       _ ->

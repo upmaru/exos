@@ -27,15 +27,27 @@ defmodule ExOS.Executions.Events do
   end
 
   @doc """
-  What the caller may read of this topic now. Compare it with the `rights` of a page
-  before each delivery. A page with other rights has to be read again.
+  What the caller may read of this topic now, and whether that includes `event`. Check it
+  before each delivery. A page with other `rights` has to be read again. With the same
+  rights, an approval may still have been decided, expired or withdrawn since.
   """
-  @spec rights(map(), String.t()) :: {:ok, term()} | {:error, atom()}
-  def rights(a, topic) do
-    with {:ok, access} <- access(a, topic), do: {:ok, Visibility.rights(access)}
+  @spec check(map(), String.t(), event()) :: {:ok, term(), boolean()} | {:error, atom()}
+  def check(a, topic, event) do
+    with {:ok, access} <- access(a, topic),
+         do: {:ok, Visibility.rights(access), readable?(access, event)}
   rescue
     _ -> {:error, :journal_unavailable}
   end
+
+  # An operator reads every approval, also one that a cut has removed since the page.
+  defp readable?(%{operator: false} = access, {"approval", %{sequence: sequence}}) do
+    case Repo.get(Entry, sequence) do
+      nil -> false
+      entry -> Visibility.entry?(access, entry)
+    end
+  end
+
+  defp readable?(_, _), do: true
 
   defp access(a, "activity:" <> target) do
     if target == a.target, do: Executions.access(a), else: {:error, :execution_not_found}

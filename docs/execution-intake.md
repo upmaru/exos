@@ -135,7 +135,7 @@ Replay and live delivery read the same committed journal in windows of 64 entrie
 
 ### When your grants change
 
-Once you may no longer read an event, it is not pushed, even if it was committed before the change. Only a push that ExOS had already sent can still arrive. If no grant is left, the channel closes. If another one remains, the channel stays open with what that one allows. A renewal with other scopes has the same effect.
+Once you may no longer read an event, it is not pushed, even if it was committed before the change. The same holds for an approver when a request is decided, expires or loses its operation. Only a push that ExOS had already sent can still arrive. If no grant is left, the channel closes. If another one remains, the channel stays open with what that one allows. A renewal with other scopes has the same effect.
 
 **The channel does not tell you that your view became narrower.** The missing events look like a quiet target, and `renew` succeeds as usual. What you received before stays in your view until you replace it.
 
