@@ -52,6 +52,7 @@ The contract marks the operation as read-only and declares its largest result:
 
 - **The mark decides the route.** An operation without it is refused here with `plan_required`. One with it is refused as `read_only_operation` on the routes for plans and submissions.
 - **The bound is required**, from 1 byte to 256 KiB (262,144 bytes). It counts the bytes of the result's JSON. A provider with a missing or larger bound, or with another value in `x-exos-effects`, cannot be packaged.
+- **A read cannot be destructive.** An operation with both this mark and `x-tama-destructive: true` cannot be packaged either.
 - **A larger result is refused** with `result_too_large`, without any of it. A provider that can shorten a result does so itself and says so in the result.
 - **The provider's own refusal** is `read_refused` with a `refusal`, like `plan_refused`.
 - **Reads have a limit of their own**, 32 at once by default (`:read_concurrency`). More are refused as `busy`. Plans, submissions and receipt lookups share the other limit, so neither kind can keep out the other.

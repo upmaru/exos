@@ -70,6 +70,17 @@ defmodule ExOS.Provider.BundleTest do
     end
   end
 
+  test "a destructive operation cannot be marked as read-only" do
+    destructive = fn name ->
+      path = ["paths", "/operations/" <> name, "post", "x-tama-destructive"]
+      Bundle.build(put_in(TestHandler.contracts(), path, true), directory(), @identity)
+    end
+
+    assert {:error, :invalid_effects} = destructive.("thing_get")
+    # Without the mark it is an ordinary write.
+    assert {:ok, _} = destructive.("thing_create")
+  end
+
   test "a bundle that differs from the running code is refused" do
     directory = directory()
     {:ok, _} = Bundle.build(TestHandler.contracts(), directory, @identity)
