@@ -465,7 +465,7 @@ defmodule ExOS.AdmissionTest do
   test "every code has a status and only 503 codes are retryable" do
     for code <- Error.codes() do
       error = Error.new(code)
-      assert Error.status(error) in [400, 401, 403, 404, 503]
+      assert Error.status(error) in [400, 401, 403, 404, 410, 503]
       assert Error.retryable?(error) == (Error.status(error) == 503)
       assert %{"error" => %{"code" => _, "message" => _, "retryable" => _}} = Error.to_map(error)
     end

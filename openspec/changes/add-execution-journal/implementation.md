@@ -48,7 +48,7 @@ A gateway passes the manifest, its own saved checkpoint and all entries since th
 
 A reader whose checkpoint is older than a cut, and that did not accept its manifest, gets `incomplete_proof`. It must report unverifiable history.
 
-`GET /journal` with a cursor below the cut starts at the cut and says so in `pruned_through`. An activity stream also continues from the cut, without a signal for the gap.
+`GET /journal` with a cursor below the cut starts at the cut and says so in `pruned_through`. An activity stream refuses such a cursor with `activity_gap` and the same `pruned_through`. If a cut overtakes a joined stream, it pushes that error and closes ([recovery](../../../docs/execution-intake.md#recover-from-a-gap)). A cut never splits an execution, so an `executions:{id}` stream has no gap.
 
 [Checkpoint tests](../../../test/exos/checkpoint_test.exs), [cut tests](../../../test/exos/journal/cut_test.exs) and [execution tests](../../../test/exos/web/execution_controller_test.exs) cover all of this with fixtures.
 

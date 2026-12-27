@@ -109,11 +109,35 @@ The channel pushes an `execution` event for each visible transition after the cu
 {"sequence":20,"execution_id":"019b7f41-e442-7072-b0d1-7ef86f2c4314","stage":"running"}
 ```
 
-Save the sequence after processing each event. Gaps are normal because the journal also contains unrelated entries. Use `after: 0` for all visible history, or start a single-execution stream at the `journal_sequence` from a status response. Events omit arguments, results and raw audit metadata.
+Save the sequence after processing each event. Jumps in the sequence are normal because the journal also contains unrelated entries. Use `after: 0` for all visible history if nothing was removed, or start a single-execution stream at the `journal_sequence` from a status response. Events omit arguments, results and raw audit metadata.
 
 Before the deadline, send `renew` with a fresh assertion for the **original join path**, including its original cursor if present. Renewal preserves the live position. A rejected renewal cannot extend the deadline. After disconnection, rejoin with a fresh assertion bound to your last processed cursor.
 
 Replay and live delivery read the same committed journal in windows of 64 entries. The channel checks access before each push and polls every 250 ms when caught up, so revocation closes even an idle stream. Expiry also has an independent timer. Removing or replacing the signing key invalidates the active join.
+
+### Recover from a gap
+
+Old journal entries can be [removed](linux-bootstrap.md#journal-storage). If your `activity:{target}` cursor is below the last removed sequence, you may have missed events. ExOS then sends this error and no event:
+
+```json
+{"error":{"code":"activity_gap","message":"entries after the cursor were removed","retryable":false,"pruned_through":60}}
+```
+
+| When | You receive |
+| --- | --- |
+| At join | An `error` reply with this payload. The topic is not joined |
+| While joined | A `gap` push with this payload, then the channel closes |
+
+A cursor equal to `pruned_through` is not a gap. The number is the one `GET /journal` returns. The error depends only on your cursor and that number, so it does not say whether an event of yours was removed.
+
+To recover:
+
+1. Discard what you derived from earlier events.
+2. Rejoin after `pruned_through` with a fresh assertion. Removal never splits an execution, so this replays each retained one from its start, together with events committed in the meantime. If you get another gap, start again.
+
+An execution that the replay does not contain is no longer retained. It had ended, with a known outcome.
+
+Submit nothing again. An `executions:{id}` stream is always complete from any cursor. If the execution was removed, the answer is `unknown_route`.
 
 ## Host authorization
 

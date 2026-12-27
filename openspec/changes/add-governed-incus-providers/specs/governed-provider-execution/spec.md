@@ -262,6 +262,8 @@ ExOS SHALL assign each committed execution event a monotonically increasing sequ
 
 Every page SHALL use the same target feed sequence. Opaque continuation tokens SHALL bind the snapshot, caller, target and generation. ExOS SHALL recheck visibility on each page. The gateway SHALL replace its view and advance the feed cursor only after reading the final page. On expiration, a visibility change or an unavailable snapshot it SHALL discard partial results and restart with fresh authorization.
 
+A feed cursor below the latest journal cut SHALL yield an `activity_gap` error instead of events. The error SHALL carry `pruned_through`, the last removed sequence, with the same meaning as on `GET /journal`. A cursor at or above the cut SHALL NOT yield it. ExOS SHALL compare the cursor and read the events in one database snapshot. It SHALL refuse a join with this error. If a cut overtakes a joined channel, ExOS SHALL push the same error as a `gap` event and close the channel without delivering a later event. ExOS SHALL authorize the caller first and SHALL decide from the cursor and the cut alone, never from the caller's or anyone else's removed or filtered entries. After a gap the gateway SHALL replace its view from an authorized snapshot, rejoin after the snapshot's sequence and submit nothing. If the rejoin yields another gap, it SHALL start over with a new snapshot.
+
 #### Scenario: Outstanding approvals span multiple pages
 
 - **WHEN** the cursor expires with more outstanding approval prompts than fit on one page and another approval arrives during pagination
@@ -287,6 +289,27 @@ Every page SHALL use the same target feed sequence. Opaque continuation tokens S
 - **WHEN** a gateway disconnects after processing one feed sequence and further events commit
 - **THEN** replay after that sequence delivers each missed visible event exactly once in order
 - **AND** if that history has expired, the host signals the gap and the gateway resumes from the snapshot and its sequence
+
+#### Scenario: Feed cursor predates a cut
+
+- **WHEN** a gateway joins the feed after sequence 40, a cut removed entries through 60 and the next visible event is 70
+- **THEN** ExOS refuses the join with `activity_gap` and `pruned_through` 60, and delivers no event
+- **AND** a join after sequence 60 delivers event 70 without a gap
+
+#### Scenario: Cut lands between two pages
+
+- **WHEN** a cut removes entries that a joined channel has not read yet
+- **THEN** the channel pushes one `gap` event with `activity_gap` and `pruned_through`, delivers nothing after it and closes
+
+#### Scenario: Only other callers' events were skipped
+
+- **WHEN** every entry between the cursor and the caller's next event belongs to other callers and none was removed
+- **THEN** the next event arrives without a gap signal
+
+#### Scenario: Transition during recovery
+
+- **WHEN** a transition commits after the gateway read the snapshot that replaces its lost history
+- **THEN** the join after the snapshot's sequence delivers that transition exactly once, and the recovery submits no operation
 
 #### Scenario: Operator grant revoked during a subscription
 
