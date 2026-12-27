@@ -14,6 +14,7 @@ See the [Linux bootstrap guide](docs/linux-bootstrap.md) for build, launch and r
 - [Execution intake](docs/execution-intake.md) covers signed submissions, receipt recovery and live progress over Phoenix Channels.
 - [Deployment policy](docs/deployment-policy.md) defines the policy modes, the document format and how a governed request is decided. No request uses it yet.
 - [Capability dispatch](docs/capability-dispatch.md) covers registration, scoped reads, single-use approvals, admission limits and recovery after interruption.
+- [Provider protocol](docs/provider-protocol.md) covers the SDK that external providers are built with: requests, plans, receipts, outcomes and the manifest. Core does not call a provider yet.
 - [Linux host inspection](docs/system-inspection.md) covers the opt-in `system.sample` read, ExOS service health, BEAM metrics and versioned grants.
 - [Workspace files](docs/workspace.md) covers Linux root provisioning, bounded downloads, verified uploads, content search and approved file changes.
 - [Restricted processes](docs/processes.md) covers pinned Linux executables, workspace-scoped approvals, bounded streams and process limits.

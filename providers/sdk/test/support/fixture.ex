@@ -1,0 +1,235 @@
+defmodule ExOS.Provider.Fixture do
+  @moduledoc """
+  A provider listener on a temporary Unix socket, scripted Unix-socket backends and
+  a raw client. Nothing here reaches a real Incus or Docker.
+  """
+  alias ExOS.Provider.{Bundle, Listener, PeerCheck, Server, TestHandler}
+
+  @socket [:binary, active: false, exit_on_close: false, send_timeout: 5_000]
+
+  @doc "A short directory: a Unix socket path is limited to about 100 bytes."
+  def directory do
+    path = Path.join("/tmp", "exp-" <> Base.encode16(:crypto.strong_rand_bytes(5), case: :lower))
+    File.mkdir!(path)
+    File.chmod!(path, 0o700)
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf!(path) end)
+    path
+  end
+
+  @doc "Starts a provider listener and returns its socket path."
+  def listener(opts) do
+    socket = Path.join(directory(), "http.sock")
+    defaults = [socket: socket, name: make_ref(), peers: [uid()], provider: []]
+    ExUnit.Callbacks.start_supervised!({Listener, Keyword.merge(defaults, opts)}, id: make_ref())
+    socket
+  end
+
+  @doc """
+  Starts a whole provider with `ExOS.Provider.TestHandler`. `callbacks` replace the
+  handler's answers. Returns its socket, name and state directory.
+  """
+  def provider(callbacks \\ [], opts \\ []) do
+    directory = Keyword.get_lazy(opts, :state_directory, &directory/0)
+    socket = Path.join(directory, "http.sock")
+    name = Module.concat(ExOS.Provider.Test, "P#{System.unique_integer([:positive])}")
+    identity = [provider: "test-provider", version: "1.2.3"]
+    {version, opts} = Keyword.pop(opts, :contract_version, "2")
+    contracts = TestHandler.contracts(version)
+    {:ok, _} = Bundle.build(contracts, directory, identity)
+
+    defaults = [
+      name: name,
+      socket: socket,
+      peers: [uid()],
+      state_directory: directory,
+      bundle: Bundle.load!(contracts, directory, identity),
+      target: "host-1",
+      generation: "7",
+      handler: TestHandler,
+      options: Map.new([observer: self()] ++ callbacks)
+    ]
+
+    ExUnit.Callbacks.start_supervised!({Server, Keyword.merge(defaults, opts)}, id: name)
+    %{socket: socket, name: name, directory: directory}
+  end
+
+  @doc "A request for a plan, with any part replaced."
+  def plan_body(overrides \\ %{}) do
+    Map.merge(
+      %{
+        "provider" => "test-provider",
+        "target" => "host-1",
+        "generation" => "7",
+        "operation_id" => "thing_create",
+        "contract_version" => "2",
+        "input" => %{"name" => "one"}
+      },
+      overrides
+    )
+  end
+
+  @doc "Plans over the socket. Returns the submission that core would make, and its digest."
+  def admitted(provider, overrides \\ %{}) do
+    {200, _, plan} = request(provider.socket, "POST", "/provider/plans", envelope(), plan_body())
+
+    submission =
+      plan_body()
+      |> Map.delete("input")
+      |> Map.merge(%{
+        "execution_id" => "exec-1",
+        "step_id" => "step-1",
+        "guard" => plan["guard"],
+        "plan" => plan["plan"],
+        "policy" => "policy-1",
+        "restricted" => []
+      })
+      |> Map.merge(overrides)
+
+    {submission, plan["digest"]}
+  end
+
+  @doc "Submits, naming `digest` as the admitted one."
+  def submit(provider, {submission, digest}, headers \\ []) do
+    headers = envelope([{"exos-plan-digest", digest} | headers])
+    request(provider.socket, "POST", "/provider/submissions", headers, submission)
+  end
+
+  def receipt(provider, id),
+    do: request(provider.socket, "GET", "/provider/receipts/#{id}", envelope())
+
+  @doc "The user that runs the tests, as the kernel reports it on a socket."
+  def uid do
+    path = Path.join(directory(), "uid.sock")
+    listener = listen(path)
+    client = connect(path)
+    {:ok, server} = :gen_tcp.accept(listener, 1_000)
+    {:ok, uid} = PeerCheck.uid(server)
+    Enum.each([client, server, listener], &:gen_tcp.close/1)
+    uid
+  end
+
+  @doc "Listens as a backend whose side the test plays."
+  def listen(path) do
+    {:ok, listener} = :gen_tcp.listen(0, [{:ip, {:local, path}} | @socket])
+    listener
+  end
+
+  def accept(listener) do
+    {:ok, socket} = :gen_tcp.accept(listener, 5_000)
+    socket
+  end
+
+  def connect(path) do
+    {:ok, socket} = :gen_tcp.connect({:local, path}, 0, @socket, 5_000)
+    socket
+  end
+
+  @doc "Reads one HTTP head. Returns it with the bytes that came after it."
+  def read_head(socket, buffer \\ "") do
+    case :binary.split(buffer, "\r\n\r\n") do
+      [head, rest] ->
+        {head, rest}
+
+      [_] ->
+        {:ok, bytes} = :gen_tcp.recv(socket, 0, 5_000)
+        read_head(socket, buffer <> bytes)
+    end
+  end
+
+  @doc "Reads until `size` bytes are there, starting from `buffer`."
+  def read(_socket, buffer, size) when byte_size(buffer) >= size, do: buffer
+
+  def read(socket, buffer, size) do
+    {:ok, bytes} = :gen_tcp.recv(socket, 0, 5_000)
+    read(socket, buffer <> bytes, size)
+  end
+
+  @doc "Reads until the other side ends its stream."
+  def read_to_end(socket, buffer \\ "") do
+    case :gen_tcp.recv(socket, 0, 5_000) do
+      {:ok, bytes} -> read_to_end(socket, buffer <> bytes)
+      {:error, :closed} -> buffer
+    end
+  end
+
+  @doc "The envelope of a request that has five seconds."
+  def envelope(overrides \\ []) do
+    [
+      {"exos-protocol", "exos-provider/1"},
+      {"exos-request-id", "request-1"},
+      {"exos-deadline", Integer.to_string(System.system_time(:millisecond) + 5_000)}
+    ]
+    |> Enum.reject(fn {name, _} -> List.keymember?(overrides, name, 0) end)
+    |> Kernel.++(Enum.reject(overrides, fn {_, value} -> is_nil(value) end))
+  end
+
+  @doc "One request on its own connection. Returns `{status, headers, decoded body}`."
+  def request(path, method, target, headers \\ envelope(), body \\ nil) do
+    body = if is_nil(body) or is_binary(body), do: body || "", else: Jason.encode!(body)
+    socket = connect(path)
+
+    :ok =
+      :gen_tcp.send(socket, [
+        head(method, target, [
+          {"content-length", "#{byte_size(body)}"},
+          {"connection", "close"} | headers
+        ]),
+        body
+      ])
+
+    {head, rest} = read_head(socket)
+    body = read_to_end(socket, rest)
+    :gen_tcp.close(socket)
+    ["HTTP/1.1 " <> <<status::binary-size(3), _::binary>> | fields] = String.split(head, "\r\n")
+    headers = Map.new(fields, &(String.split(&1, ": ", parts: 2) |> List.to_tuple()))
+    {String.to_integer(status), headers, if(body == "", do: nil, else: Jason.decode!(body))}
+  end
+
+  @doc "One request's head, as bytes."
+  def head(method, target, headers) do
+    [
+      "#{method} #{target} HTTP/1.1\r\nhost: provider\r\n",
+      Enum.map(headers, fn {name, value} -> "#{name}: #{value}\r\n" end),
+      "\r\n"
+    ]
+  end
+
+  @doc """
+  Opens the observation WebSocket, whose answer must repeat the request ID. Returns
+  the socket and the bytes after the 101.
+  """
+  def observe(path) do
+    socket = connect(path)
+
+    upgrade = [
+      {"connection", "Upgrade"},
+      {"upgrade", "websocket"},
+      {"sec-websocket-version", "13"},
+      {"sec-websocket-key", Base.encode64(:crypto.strong_rand_bytes(16))}
+    ]
+
+    :ok = :gen_tcp.send(socket, head("GET", "/provider/observe", envelope(upgrade)))
+    {"HTTP/1.1 101" <> fields, rest} = read_head(socket)
+    true = fields =~ "exos-request-id: request-1"
+    {socket, rest}
+  end
+
+  @doc "Reads one text frame."
+  def read_frame({socket, buffer}) do
+    <<0x81, length, _::binary>> = buffer = read(socket, buffer, 2)
+    {skip, size} = if length == 126, do: {4, nil}, else: {2, length}
+    buffer = read(socket, buffer, skip)
+    size = size || :binary.decode_unsigned(binary_part(buffer, 2, 2))
+
+    <<_::binary-size(skip), text::binary-size(size), rest::binary>> =
+      read(socket, buffer, skip + size)
+
+    {Jason.decode!(text), {socket, rest}}
+  end
+
+  @doc "Whether no frame arrives for a moment."
+  def silent?({socket, ""}), do: :gen_tcp.recv(socket, 0, 150) == {:error, :timeout}
+
+  def send_frame({socket, _}, body),
+    do: :gen_tcp.send(socket, :cow_ws.masked_frame({:text, Jason.encode!(body)}, %{}))
+end
