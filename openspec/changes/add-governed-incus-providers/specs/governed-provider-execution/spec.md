@@ -231,6 +231,49 @@ The private API SHALL expose unversioned resource paths. In this slice `POST /ex
 - **WHEN** a submission contains zero or multiple steps
 - **THEN** ExOS rejects the entire request before starting any step
 
+### Requirement: Governed writes at the intake
+
+`POST /executions` SHALL accept a governed write, starting with `incus_instance_create`, without its exact input in the host configuration. The instance's name and every other value SHALL be the caller's choice within the contract and the policy. Before ExOS records an execution, and without contacting the provider, it SHALL check that:
+
+- the signed scopes include `executions.submit`, `executions.read`, `executions.mutate` and every scope the contract declares;
+- the host lets the caller read their own history and has a grant for this caller, operation, contract version and project;
+- the active policy lists the operation for this caller and target;
+- the input names a project and fits the contract, including its size limit.
+
+Otherwise ExOS SHALL refuse the request without creating an execution and SHALL NOT tell the caller which permission is missing.
+
+Every governed write SHALL need an approval by another principal, also where the policy asks for none. ExOS SHALL use only the decision it recorded for that execution and plan. The host configuration SHALL NOT name approvals or dispatch IDs for governed writes. ExOS SHALL check the scopes, the host grant and the policy again at admission. Writes of ExOS core SHALL keep the list of exact inputs and the approval entry in the host configuration.
+
+#### Scenario: Agent chooses the name
+
+- **WHEN** a permitted agent submits two creates with names that appear nowhere in the host configuration
+- **THEN** ExOS records both, and each waits for an approval of its own plan
+
+#### Scenario: Project only in the policy
+
+- **WHEN** the policy allows a create in a project for which the host has no grant for this caller
+- **THEN** ExOS refuses it, creates no execution and does not contact the provider
+
+#### Scenario: Operation only in the host configuration
+
+- **WHEN** the host grants a create that the active policy does not list for the caller
+- **THEN** ExOS refuses it, creates no execution and does not contact the provider
+
+#### Scenario: Plan outside the policy
+
+- **WHEN** a create passes the intake and its plan has an image that the policy does not allow
+- **THEN** the execution ends as `not_submitted`, and ExOS asks nobody for an approval
+
+#### Scenario: Host grant withdrawn while waiting
+
+- **WHEN** the host grant is removed after the approval and before admission
+- **THEN** the execution ends as `not_submitted`
+
+#### Scenario: Write of ExOS core
+
+- **WHEN** a caller submits a write of ExOS core whose exact input the host configuration does not list
+- **THEN** ExOS refuses it as before
+
 ### Requirement: Authorized execution status and resumable progress
 
 ExOS SHALL serve authoritative execution and per-step status at `GET /executions/{id}`, including the latest committed event sequence. It SHALL expose committed transitions at `GET /executions/{id}/events?after={sequence}` in increasing sequence order after the supplied cursor, and live from a cursor on the `executions:{id}` channel. Status reads, replay and live delivery SHALL enforce current caller, target and applicable generation authorization. Gateways SHALL relay only events their client may observe.

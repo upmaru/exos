@@ -340,6 +340,24 @@ Persist the native operation ID as soon as available. Reconcile with that ID or 
 
 Publish a reconciliation window. Retain unfinished and indeterminate executions, step receipts, approval history and reconciliation evidence until resolved, then for at least the full window after resolution. Replay cursors may expire earlier when the snapshot and durable history can recover state. After detailed terminal records expire, retain a compact used-key/dispatch marker that rejects stale repeats without creating work. Apply compatible retention to the gateway key mapping so cleanup cannot turn a repeat into a new dispatch.
 
+**Intake of governed writes.** Today the host configuration must list the exact input of every submission, and each approval by dispatch ID. An agent chooses the name of a new instance and the gateway chooses the dispatch ID, so neither can be listed in advance. For governed writes these two entries go away. What stops a call, in this order:
+
+| Check | Set by | When |
+| --- | --- | --- |
+| Signed scopes: `executions.submit`, `executions.read`, `executions.mutate` and `incus.write` | Gateway | Before anything is recorded, and at admission |
+| `read_own`, and a grant for the caller, operation, contract version and project | Host configuration | The same |
+| The operation is listed for the caller | Policy | Before anything is recorded |
+| Contract's schema and size limit, with the project always named | Provider's contract | Before anything is recorded |
+| The whole plan: image, profiles, network, config, devices and limits | Policy | Before the approval request, at the decision and at admission |
+| Approval of exactly this plan, by another principal whom both the policy and the host name | Approver | At admission |
+| Restricted certificate and project | Incus | Before the plan and before the submission |
+
+**Choices for the owner.** Merging this plan accepts them, and the one on [refused requests](../add-execution-journal/design.md#2-journal-every-action-and-response).
+
+- *An agent may choose the input of a create, within the contract and the policy.* The cost: no host entry limits the name or any other value except the project.
+- *A write keeps a second check in the host configuration.* It names the caller, operation, version and project, so a mistake in the policy alone does not let anyone write. The cost: each agent that may create needs an entry there, and a change to the host. Rejected: the policy alone, because a write needs the stricter rule.
+- *Every governed create needs an approval.* This is today's rule for all writes. The cost: a policy with `approval: "restricted"` still asks a person each time. Rejected for now: creates without an approval, until the first slice has run with real agents.
+
 ### 7. Close alternative write paths in governed mode
 
 Governing only `create` would be undone by an ungoverned update or exec. While governed mode is active for a target, gateway credentials issued to agents reach no mutating Incus operation for that target except through ExOS admission. This covers composite and native MCP operations, the native Incus API and Docker. Write operations without a governed provider are unavailable to those credentials. Agent reads require an explicitly registered operation and a policy grant. Owners retain their own native client access during migration. From stage 3 it always goes through router admission. Appliance recovery uses the host runtime throughout.
