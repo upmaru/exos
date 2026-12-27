@@ -242,12 +242,20 @@ The private API SHALL expose unversioned resource paths. In this slice `POST /ex
 
 Otherwise ExOS SHALL refuse the request without creating an execution and SHALL NOT tell the caller which permission is missing.
 
+If only the project is missing from the input, ExOS SHALL answer `project_required` in the form that “One project per read” defines. For a write, `projects` SHALL hold the projects that both the policy and the host's entries allow for this caller and operation. ExOS SHALL NOT choose the project of a write, even if there is only one. If there is none, it SHALL refuse without naming the reason.
+
 Every governed write SHALL need an approval by another principal, also where the policy asks for none. ExOS SHALL use only the decision it recorded for that execution and plan. The host configuration SHALL NOT name approvals or dispatch IDs for governed writes. ExOS SHALL check the scopes, the host entry and the policy again at admission. Writes of ExOS core SHALL keep the list of exact inputs and the approval entry in the host configuration.
 
 #### Scenario: Agent chooses the name
 
 - **WHEN** a permitted agent submits two creates with names that appear nowhere in the host configuration
 - **THEN** ExOS records both, and each waits for an approval of its own plan
+
+#### Scenario: Create without a project
+
+- **WHEN** the policy allows a caller creates in two projects, the host has an entry for one of them, and the caller submits a create that names none
+- **THEN** ExOS answers `400` with the code `project_required`, that one name in `error.projects` and `error.more` as `false`
+- **AND** it creates no execution and does not contact the provider
 
 #### Scenario: Project only in the policy
 
@@ -449,7 +457,18 @@ ExOS SHALL decide before it contacts the provider. It SHALL check the input agai
 
 ### Requirement: One project per read
 
-Every governed instance read SHALL act in exactly one project. If the input names none, ExOS SHALL use the project for which the policy allows this caller this read, provided there is exactly one, and SHALL record it. If there are several, ExOS SHALL refuse with `project_required` and name them. It SHALL NOT fall back to Incus's `default` project, and the provider SHALL refuse a read without a project. ExOS SHALL NOT offer a list across projects.
+Every governed instance read SHALL act in exactly one project. If the input names none, ExOS SHALL use the project for which the policy allows this caller this read, provided there is exactly one, and SHALL record it. If there are several, ExOS SHALL refuse with `project_required`. If there is none, it SHALL refuse as for a project outside the policy. It SHALL NOT fall back to Incus's `default` project, and the provider SHALL refuse a read without a project. ExOS SHALL NOT offer a list across projects.
+
+`project_required` SHALL be HTTP status 400 with this body, creating no execution and without contacting the provider:
+
+```json
+{"error":{"code":"project_required","message":"name one of the projects","retryable":false,"projects":["agents","staging"],"more":false}}
+```
+
+- `projects` SHALL hold only projects for which the policy allows this caller this operation on this target now, each once, in ascending byte order. For a read, it SHALL leave out a project where the policy asks for an approval or only a grant with limits applies.
+- `projects` SHALL hold at most 32 names. If there are more, it SHALL hold the first 32 and `more` SHALL be `true`. Otherwise `more` SHALL be `false`.
+- A caller that lacks a scope or whom no grant covers SHALL get the ordinary refusal, without names.
+- The journal SHALL record the code but not the names.
 
 #### Scenario: One project granted
 
@@ -459,7 +478,18 @@ Every governed instance read SHALL act in exactly one project. If the input name
 #### Scenario: Several projects granted
 
 - **WHEN** the agent's grants cover two projects and it names none
-- **THEN** ExOS answers `project_required` with the names of the two, and the provider is not contacted
+- **THEN** ExOS answers `400` with the code `project_required`, the two names in `error.projects` and `error.more` as `false`
+- **AND** it creates no execution and does not contact the provider
+
+#### Scenario: More projects than the answer names
+
+- **WHEN** the agent's grants cover 33 projects and it names none
+- **THEN** `error.projects` holds the first 32 in ascending order, and `error.more` is `true`
+
+#### Scenario: Project of another caller
+
+- **WHEN** the policy allows the same read in a third project to another caller only, or to this caller only for another operation
+- **THEN** `error.projects` does not hold that project
 
 ### Requirement: Authority behind reads
 
