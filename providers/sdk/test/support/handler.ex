@@ -7,7 +7,7 @@ defmodule ExOS.Provider.TestHandler do
   alias ExOS.Provider.Digest
 
   @doc "The operation contracts, as a provider keeps them in code."
-  def contracts do
+  def contracts(version \\ "2") do
     object = fn properties, required ->
       %{
         "type" => "object",
@@ -32,7 +32,7 @@ defmodule ExOS.Provider.TestHandler do
             "description" => "Create one thing.",
             "x-tama-scopes" => ["things.write"],
             "x-tama-destructive" => false,
-            "x-exos-contract-version" => "2",
+            "x-exos-contract-version" => version,
             "requestBody" => %{
               "required" => true,
               "content" => content.(object.(["name"], ["name"]))

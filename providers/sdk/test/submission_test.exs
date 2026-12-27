@@ -195,6 +195,19 @@ defmodule ExOS.Provider.SubmissionTest do
     assert %{"stage" => "indeterminate", "error" => %{"kind" => "crashed"}} = receipt
   end
 
+  test "a process that the handler linked cannot leave a dead submission claimed" do
+    provider =
+      provider(
+        submit: fn _, _ ->
+          spawn_link(fn -> exit(:lost) end)
+          Process.sleep(:infinity)
+        end
+      )
+
+    assert stage(submit(provider, admitted(provider))) in ["claimed", "indeterminate"]
+    assert stage(receipt(provider, @id)) == "indeterminate"
+  end
+
   test "after a restart a receipt is recovered through its native reference only" do
     provider = provider(submit: fn _, _ -> {:accepted, %{"operation_id" => "op-9"}} end)
     admitted = admitted(provider)
@@ -219,20 +232,48 @@ defmodule ExOS.Provider.SubmissionTest do
     assert submissions() == 1
   end
 
-  test "a receipt for another target is never looked up in this one" do
-    provider = provider(submit: fn _, _ -> {:accepted, %{"operation_id" => "op-9"}} end)
-    submit(provider, admitted(provider))
-    :ok = stop_supervised(provider.name)
+  for {name, opts} <- [
+        {"target", [target: "host-2"]},
+        {"generation", [generation: "8"]},
+        {"contract version", [contract_version: "3"]}
+      ] do
+    test "a receipt from another #{name} is readable but never looked up" do
+      provider = provider(submit: fn _, _ -> {:accepted, %{"operation_id" => "op-9"}} end)
+      submit(provider, admitted(provider))
+      :ok = stop_supervised(provider.name)
+      opts = [state_directory: provider.directory] ++ unquote(opts)
+      provider = provider([lookup: fn _, _ -> {:completed, %{"status" => "created"}} end], opts)
+
+      assert {200, _, %{"receipt" => receipt}} = receipt(provider, @id)
+      assert %{"stage" => "accepted", "target" => "host-1", "generation" => "7"} = receipt
+      refute_received {:lookup, _}
+    end
+  end
+
+  @tag capture_log: true
+  test "a submission whose workers crash is indeterminate without a restart of the guard" do
+    test = self()
 
     provider =
-      provider([lookup: fn _, _ -> {:completed, %{"status" => "created"}} end],
-        state_directory: provider.directory,
-        target: "host-2"
+      provider(
+        submit: fn _, _ ->
+          send(test, :submitting)
+          Process.sleep(:infinity)
+        end
       )
 
-    assert {200, _, %{"receipt" => receipt}} = receipt(provider, @id)
-    assert %{"stage" => "accepted", "target" => "host-1", "generation" => "7"} = receipt
-    refute_received {:lookup, _}
+    admitted = admitted(provider)
+    receipts = Module.concat(provider.name, Receipts)
+    guard = Receipts.guard(receipts)
+    client = Task.async(fn -> submit(provider, admitted, soon(60_000)) end)
+    assert_receive :submitting, 2_000
+    provider.name |> Module.concat(Work) |> Process.whereis() |> Process.exit(:kill)
+    # The caller is told at once, long before its deadline.
+    assert stage(Task.await(client)) in ["claimed", "indeterminate"]
+
+    assert Receipts.guard(receipts) == guard
+    assert {:ok, %{"stage" => "indeterminate"}} = Receipts.fetch(receipts, @id)
+    assert submissions() == 1
   end
 
   test "a provider that stops while it submits has an indeterminate receipt afterwards" do

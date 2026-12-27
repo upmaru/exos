@@ -11,11 +11,7 @@ defmodule ExOS.Provider.Work do
   def run(supervisor, timeout, fun) do
     {caller, ref} = {self(), make_ref()}
 
-    task = fn ->
-      # A process that a handler linked to its own can die without ending the record.
-      Process.flag(:trap_exit, true)
-      send(caller, {ref, fun.()})
-    end
+    task = fn -> send(caller, {ref, fun.()}) end
 
     case Task.Supervisor.start_child(supervisor, task, shutdown: :brutal_kill) do
       {:ok, pid} -> await(ref, Process.monitor(pid), timeout + @grace)

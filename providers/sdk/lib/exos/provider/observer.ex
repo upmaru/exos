@@ -27,7 +27,8 @@ defmodule ExOS.Provider.Observer do
     req = :cowboy_req.set_resp_header("exos-protocol", Provider.protocol(), req)
 
     case Envelope.read(&List.wrap(:cowboy_req.header(&1, req, []))) do
-      {:ok, _} ->
+      {:ok, envelope} ->
+        req = :cowboy_req.set_resp_header("exos-request-id", envelope.request_id, req)
         options = %{max_frame_size: 4_096, idle_timeout: 3 * @ping_ms}
         {:cowboy_websocket, req, %{config: config, waiting_for: nil}, options}
 

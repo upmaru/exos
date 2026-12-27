@@ -116,8 +116,7 @@ defmodule ExOS.Provider.Operations do
       {:ok, receipt} ->
         receipt
 
-      # ExOS still gets what happened. The stored receipt stays claimed, and is
-      # indeterminate after a restart.
+      # ExOS still gets what happened. The stored receipt can only say indeterminate.
       {:error, _} ->
         Map.merge(receipt, Map.new(changes, fn {key, value} -> {Atom.to_string(key), value} end))
     end
@@ -159,12 +158,18 @@ defmodule ExOS.Provider.Operations do
 
   def receipt(config, envelope, id) do
     with {:ok, receipt} <- Receipts.fetch(config.receipts, id) do
-      # A provider that now serves another target would ask the wrong backend.
       if receipt["stage"] in ["accepted", "indeterminate"] and receipt["native_ref"] != nil and
-           receipt["target"] == config.binding["target"],
+           same_binding?(config, receipt),
          do: observe(config, envelope, receipt),
          else: {:ok, %{"receipt" => receipt}}
     end
+  end
+
+  # Under another binding or contract, the answer could be about other work, or have
+  # another meaning. Such a receipt stays as it is.
+  defp same_binding?(config, receipt) do
+    Map.take(receipt, ~w(target generation)) == Map.take(config.binding, ~w(target generation)) and
+      match?({:ok, _}, operation(config, receipt))
   end
 
   # Asks the backend about the native reference. Whatever goes wrong here leaves the
@@ -182,8 +187,7 @@ defmodule ExOS.Provider.Operations do
     lookup = fn -> config.handler.lookup(id, ref, context) end
 
     observed =
-      with true <- Map.has_key?(config.bundle.operations, id),
-           {:ok, {:ok, found}} <-
+      with {:ok, {:ok, found}} <-
              Work.run(config.work, left, fn -> Work.within(left, lookup) end),
            do: found
 

@@ -33,14 +33,16 @@ defmodule ExOS.Provider.Fixture do
     socket = Path.join(directory, "http.sock")
     name = Module.concat(ExOS.Provider.Test, "P#{System.unique_integer([:positive])}")
     identity = [provider: "test-provider", version: "1.2.3"]
-    {:ok, _} = Bundle.build(TestHandler.contracts(), directory, identity)
+    {version, opts} = Keyword.pop(opts, :contract_version, "2")
+    contracts = TestHandler.contracts(version)
+    {:ok, _} = Bundle.build(contracts, directory, identity)
 
     defaults = [
       name: name,
       socket: socket,
       peers: [uid()],
       state_directory: directory,
-      bundle: Bundle.load!(TestHandler.contracts(), directory, identity),
+      bundle: Bundle.load!(contracts, directory, identity),
       target: "host-1",
       generation: "7",
       handler: TestHandler,
@@ -192,7 +194,10 @@ defmodule ExOS.Provider.Fixture do
     ]
   end
 
-  @doc "Opens the observation WebSocket. Returns the socket and the bytes after the 101."
+  @doc """
+  Opens the observation WebSocket, whose answer must repeat the request ID. Returns
+  the socket and the bytes after the 101.
+  """
   def observe(path) do
     socket = connect(path)
 
@@ -204,7 +209,8 @@ defmodule ExOS.Provider.Fixture do
     ]
 
     :ok = :gen_tcp.send(socket, head("GET", "/provider/observe", envelope(upgrade)))
-    {"HTTP/1.1 101" <> _, rest} = read_head(socket)
+    {"HTTP/1.1 101" <> fields, rest} = read_head(socket)
+    true = fields =~ "exos-request-id: request-1"
     {socket, rest}
   end
 

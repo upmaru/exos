@@ -11,7 +11,8 @@ defmodule ExOS.Provider.Receipts do
     * `indeterminate` - the backend may have taken effect.
 
   A receipt found `claimed` at start becomes `indeterminate`: nothing can tell how far
-  the earlier process came.
+  the earlier process came. The same happens when the process that claimed it ends
+  without recording an outcome.
 
   The *guard* is an ID that is new at every start. ExOS names it in a submission, as
   it was when the step's plan was made. A receipt can be claimed only under the
@@ -63,7 +64,8 @@ defmodule ExOS.Provider.Receipts do
   def guard(server), do: GenServer.call(server, :guard)
 
   @doc """
-  Claims a step. Only the first call for a step gets `:claimed` and may submit.
+  Claims a step for the calling process. Only the first call for a step gets
+  `:claimed` and may submit.
 
   A repeat with the same content gets the receipt as it is now.
   """
@@ -98,18 +100,45 @@ defmodule ExOS.Provider.Receipts do
     )
 
     guard = Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
-    {:ok, %{db: db, guard: guard, observers: opts[:observers]}}
+    {:ok, %{db: db, guard: guard, observers: opts[:observers], claimants: %{}}}
   end
 
   @impl true
   def handle_call(:guard, _, state), do: {:reply, state.guard, state}
 
-  def handle_call(request, _, state) do
-    {:reply, handle(request, state), state}
+  def handle_call(request, {pid, _}, state) do
+    case handle(request, state) do
+      {:claimed, receipt} = reply ->
+        claimants = Map.put(state.claimants, Process.monitor(pid), receipt["id"])
+        {:reply, reply, %{state | claimants: claimants}}
+
+      reply ->
+        {:reply, reply, state}
+    end
   rescue
     error in Database.Error ->
       Logger.error("The replay guard failed: #{error.message}")
       {:reply, {:error, :guard_unavailable}, state}
+  end
+
+  # A claimant that recorded its outcome left nothing claimed, so this changes nothing.
+  @impl true
+  def handle_info({:DOWN, monitor, :process, _, _}, state) do
+    {id, claimants} = Map.pop(state.claimants, monitor)
+    abandon(state, id)
+    {:noreply, %{state | claimants: claimants}}
+  end
+
+  defp abandon(state, id) do
+    sql = """
+    UPDATE receipts SET stage = 'indeterminate', updated_at = ?2
+    WHERE id = ?1 AND stage = 'claimed' RETURNING id
+    """
+
+    if Database.query!(state.db, sql, [id, now()]) != [], do: publish(state, read(state.db, id))
+  rescue
+    # The next start marks it.
+    error in Database.Error -> Logger.error("The replay guard failed: #{error.message}")
   end
 
   defp handle({:claim, id, content, row, guard}, state) do
