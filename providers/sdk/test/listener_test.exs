@@ -4,6 +4,16 @@ defmodule ExOS.Provider.ListenerTest do
   import ExOS.Provider.Fixture
   alias ExOS.Provider.{Envelope, Listener}
 
+  @vector Path.expand("../../../test/fixtures/gateway-assertion-v1.json", __DIR__)
+
+  defmodule Digest do
+    @moduledoc false
+    def init(req, state) do
+      digest = :crypto.hash(:sha256, :cowboy_req.header("exos-assertion", req))
+      {:ok, :cowboy_req.reply(200, %{"digest" => Base.encode16(digest)}, req), state}
+    end
+  end
+
   test "a user who is not listed is refused, and only the user is recorded" do
     socket = listener(peers: [uid() + 1])
 
@@ -51,5 +61,77 @@ defmodule ExOS.Provider.ListenerTest do
     assert cowboy.idle_timeout > Envelope.longest()
     assert cowboy.inactivity_timeout > Envelope.longest()
     assert cowboy.invalid_response_headers == :error_terminate
+  end
+
+  describe "a routed request" do
+    setup do
+      %{socket: listener(routed: {Digest, []})}
+    end
+
+    # Cowboy checks a value's length only while its end has not arrived, so what it
+    # accepts depends on how the bytes come in.
+    test "brings any assertion that core accepts, however the bytes are split", %{socket: socket} do
+      signed = @vector |> File.read!() |> Jason.decode!() |> Map.fetch!("assertion")
+      # The ML-DSA signature alone is longer than Cowboy's default.
+      assert byte_size(signed) > 4_096
+
+      for assertion <- [signed, String.duplicate("a", 20_480)],
+          before <- [0, 1_000, 3_000, 3_900] do
+        bytes = routed(assertion, before)
+
+        # The last split falls between the CR and the LF after the assertion.
+        for sizes <- [
+              [],
+              List.duplicate(500, 60),
+              List.duplicate(4_096, 7),
+              [byte_size(bytes) - 3]
+            ] do
+          assert {200, digest} = exchange(socket, bytes, sizes)
+          assert digest == Base.encode16(:crypto.hash(:sha256, assertion))
+        end
+      end
+    end
+
+    test "is refused when its assertion is far too large", %{socket: socket} do
+      for sizes <- [[], List.duplicate(4_096, 10)] do
+        assert {431, nil} = exchange(socket, routed(String.duplicate("a", 40_000), 0), sizes)
+      end
+    end
+
+    test "may have the longest path that core accepts", %{socket: socket} do
+      for sizes <- [[], List.duplicate(4_096, 3)] do
+        assert {200, _} = exchange(socket, routed("a", 0, path(8_192)), sizes)
+        assert {414, nil} = exchange(socket, routed("a", 0, path(20_000)), sizes)
+      end
+    end
+
+    defp path(size), do: "/" <> String.duplicate("p", size - 1)
+
+    defp routed(assertion, before, path \\ "/info") do
+      padding = {"x-before", String.duplicate("b", before)}
+      IO.iodata_to_binary(head("GET", path, [padding, {"exos-assertion", assertion}]))
+    end
+
+    # Sends pieces of these sizes and then the rest, each on its own.
+    defp exchange(path, bytes, sizes) do
+      socket = connect(path)
+      send_pieces(socket, bytes, sizes)
+      {"HTTP/1.1 " <> <<status::binary-size(3), _::binary>> = head, _} = read_head(socket)
+      :gen_tcp.close(socket)
+      digest = Regex.run(~r/^digest: (\w+)/m, head, capture: :all_but_first)
+      {String.to_integer(status), digest && hd(digest)}
+    end
+
+    defp send_pieces(socket, bytes, [size | sizes]) when byte_size(bytes) > size do
+      <<piece::binary-size(size), rest::binary>> = bytes
+
+      # The listener may refuse before it has everything.
+      with :ok <- :gen_tcp.send(socket, piece) do
+        Process.sleep(1)
+        send_pieces(socket, rest, sizes)
+      end
+    end
+
+    defp send_pieces(socket, bytes, _), do: :gen_tcp.send(socket, bytes)
   end
 end

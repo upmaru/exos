@@ -51,6 +51,12 @@ defmodule ExOS.Provider.Listener do
           connection_type: :supervisor,
           protocols: [:http],
           invalid_response_headers: :error_terminate,
+          # Core accepts an assertion of up to 20,480 bytes, and an ordinary one is over
+          # Cowboy's 4,096. Cowboy also counts a CR whose LF has not arrived yet.
+          max_header_value_length: 20_480 + 1,
+          # As in core's own listener. Core accepts a path of up to 8,192 bytes, and
+          # Cowboy's default is 8,000 for the whole line.
+          max_request_line_length: 10_000,
           # Cowboy must not hang up on a request that still has time.
           idle_timeout: Envelope.longest() + 30_000,
           inactivity_timeout: Envelope.longest() + 30_000
