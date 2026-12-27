@@ -1,22 +1,78 @@
 defmodule ExOS.Provider.Operations do
   @moduledoc false
-  # Plans, submissions and receipts, after the envelope was checked.
+  # Plans, submissions, receipts and reads, after the envelope was checked.
   alias ExOS.Provider
   alias ExOS.Provider.{Bundle, Context, Envelope, Receipts, Work}
 
-  @plan ~w(contract_version generation input operation_id provider target)
+  # The body of a plan request and of a read.
+  @request ~w(contract_version generation input operation_id provider target)
   @submission ~w(contract_version execution_id generation guard operation_id plan policy provider restricted step_id target)
   @max_restricted 256
   @max_result 524_288
 
   def plan(config, envelope, body) do
-    with :ok <- shape(body, @plan, ["input"]),
-         :ok <- binding(config, body),
-         {:ok, operation} <- operation(config, body),
-         true <- Bundle.valid?(operation, :input, body["input"]) || {:error, :invalid_input} do
-      prepare(config, envelope, body)
+    with {:ok, _} <- requested(config, body, &planned/1), do: prepare(config, envelope, body)
+  end
+
+  # Nothing here touches the receipts, so a read leaves the state directory as it was.
+  def read(config, envelope, body) do
+    with {:ok, operation} <- requested(config, body, &read_only/1),
+         do: run_read(config, envelope, operation, body)
+  end
+
+  defp run_read(config, envelope, operation, body) do
+    context = context(config, envelope)
+    left = Envelope.remaining(envelope)
+
+    read = fn ->
+      read_answer(operation, config.handler.read(body["operation_id"], body["input"], context))
+    end
+
+    case Work.run(config.reads, left, fn -> Work.within(left, read) end) do
+      {:ok, {:ok, answer}} -> answer
+      {:ok, {:error, :timeout}} -> {:error, :deadline_exceeded}
+      {:error, :busy} -> {:error, :busy}
+      _ -> {:error, :provider_failed}
     end
   end
+
+  # The size is that of the result's JSON, which is what ExOS reads.
+  defp read_answer(operation, {:ok, result}) do
+    with {:ok, result} <- json(result, operation.max_read),
+         true <- Bundle.valid?(operation, :result, result) do
+      {:ok, %{"result" => result}}
+    else
+      {:error, :result_too_large} -> {:error, :result_too_large}
+      _ -> {:error, :provider_failed}
+    end
+  end
+
+  defp read_answer(_, {:error, refusal}) do
+    case refusal(refusal) do
+      nil -> {:error, :provider_failed}
+      refusal -> {:error, :read_refused, %{"refusal" => refusal}}
+    end
+  end
+
+  defp read_answer(_, _), do: {:error, :provider_failed}
+
+  # The operation of a plan request or a read, if `kind` allows it on that route.
+  defp requested(config, body, kind) do
+    with :ok <- shape(body, @request, ["input"]),
+         :ok <- binding(config, body),
+         {:ok, operation} <- operation(config, body),
+         :ok <- kind.(operation) do
+      if Bundle.valid?(operation, :input, body["input"]),
+        do: {:ok, operation},
+        else: {:error, :invalid_input}
+    end
+  end
+
+  defp planned(%{max_read: nil}), do: :ok
+  defp planned(_), do: {:error, :read_only_operation}
+
+  defp read_only(%{max_read: nil}), do: {:error, :plan_required}
+  defp read_only(_), do: :ok
 
   defp prepare(config, envelope, body) do
     id = body["operation_id"]
@@ -58,7 +114,8 @@ defmodule ExOS.Provider.Operations do
          true <- is_map(body["plan"]) || {:error, :invalid_request},
          {:ok, restricted} <- restricted(body["restricted"]),
          :ok <- binding(config, body),
-         {:ok, _} <- operation(config, body),
+         {:ok, operation} <- operation(config, body),
+         :ok <- planned(operation),
          :ok <- admitted(config, envelope, body) do
       context = %{
         context(config, envelope)
@@ -284,9 +341,12 @@ defmodule ExOS.Provider.Operations do
   defp refusal(_), do: nil
 
   # What a handler returned, as the JSON that ExOS will read.
-  defp json(value) do
-    with {:ok, text} when byte_size(text) <= @max_result <- Jason.encode(value),
-         do: Jason.decode(text)
+  defp json(value, limit \\ @max_result) do
+    case Jason.encode(value) do
+      {:ok, text} when byte_size(text) <= limit -> Jason.decode(text)
+      {:ok, _} -> {:error, :result_too_large}
+      {:error, _} -> :error
+    end
   rescue
     # A tuple or a process ID has no JSON form.
     Protocol.UndefinedError -> :error

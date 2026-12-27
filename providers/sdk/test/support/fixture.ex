@@ -68,6 +68,12 @@ defmodule ExOS.Provider.Fixture do
     )
   end
 
+  @doc "A read, with any part of its body replaced."
+  def read_thing(provider, overrides \\ %{}, headers \\ []) do
+    body = %{"operation_id" => "thing_get"} |> Map.merge(overrides) |> plan_body()
+    request(provider.socket, "POST", "/provider/reads", envelope(headers), body)
+  end
+
   @doc "Plans over the socket. Returns the submission that core would make, and its digest."
   def admitted(provider, overrides \\ %{}) do
     {200, _, plan} = request(provider.socket, "POST", "/provider/plans", envelope(), plan_body())

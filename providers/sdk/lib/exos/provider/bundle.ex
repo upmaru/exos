@@ -7,6 +7,11 @@ defmodule ExOS.Provider.Bundle do
   when it is packaged. At start, `load!/3` checks that the packaged files still
   describe the running code, so that ExOS never advertises a contract that the
   provider does not enforce.
+
+  An operation that changes nothing on the backend is marked with
+  `x-exos-effects: "read_only"`. It must declare its largest result in bytes as
+  `x-tama-bounds.max_output_bytes`, at most 256 KiB, and cannot be destructive. Every
+  other operation needs a plan.
   """
   alias ExOS.Provider
   alias TamaDEX.{Cassette, Profile}
@@ -14,6 +19,8 @@ defmodule ExOS.Provider.Bundle do
   @cassette "cassette.sqlite3"
   @manifest "manifest.json"
   @version "x-exos-contract-version"
+  @effects "x-exos-effects"
+  @max_read 262_144
 
   @enforce_keys [:manifest, :operations]
   defstruct [:manifest, :operations]
@@ -94,16 +101,43 @@ defmodule ExOS.Provider.Bundle do
   end
 
   defp operations(profile) do
-    if Enum.all?(profile.operations, &Provider.identifier?(&1.extensions[@version])),
-      do: {:ok, profile.operations},
-      else: {:error, :missing_contract_version}
+    cond do
+      not Enum.all?(profile.operations, &Provider.identifier?(&1.extensions[@version])) ->
+        {:error, :missing_contract_version}
+
+      not Enum.all?(profile.operations, &effects?/1) ->
+        {:error, :invalid_effects}
+
+      true ->
+        {:ok, profile.operations}
+    end
   end
+
+  # A misspelt mark is an error, not an operation that needs a plan. So is a read that
+  # calls itself destructive.
+  defp effects?(%{extensions: %{@effects => effects}} = operation) do
+    effects == "read_only" and not operation.destructive and
+      operation.bounds["max_output_bytes"] in 1..@max_read
+  end
+
+  defp effects?(_), do: true
+
+  # The largest result of a read, or nil for an operation that needs a plan.
+  defp max_read(%{extensions: %{@effects => "read_only"}, bounds: bounds}),
+    do: bounds["max_output_bytes"]
+
+  defp max_read(_), do: nil
 
   defp compile(operation) do
     {:ok, input} = JSONSchex.compile(operation.input_schema)
     {:ok, result} = JSONSchex.compile(operation.success_schema)
 
     {operation.operation_id,
-     %{version: operation.extensions[@version], input: input, result: result}}
+     %{
+       version: operation.extensions[@version],
+       input: input,
+       result: result,
+       max_read: max_read(operation)
+     }}
   end
 end

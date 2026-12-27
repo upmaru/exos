@@ -1,6 +1,6 @@
 defmodule ExOS.Provider.TestHandler do
   @moduledoc """
-  A provider with one operation. The test gives the answer of each callback, and
+  A provider with one write and one read. The test gives the answer of each callback, and
   every call to the pretended backend is reported to it, so that it can count them.
   """
   @behaviour ExOS.Provider.Handler
@@ -44,6 +44,28 @@ defmodule ExOS.Provider.TestHandler do
               }
             }
           }
+        },
+        "/operations/thing_get" => %{
+          "post" => %{
+            "operationId" => "thing_get",
+            "summary" => "Get a thing",
+            "description" => "Return one thing.",
+            "x-tama-scopes" => ["things.read"],
+            "x-tama-destructive" => false,
+            "x-tama-bounds" => %{"max_output_bytes" => 40},
+            "x-exos-contract-version" => version,
+            "x-exos-effects" => "read_only",
+            "requestBody" => %{
+              "required" => true,
+              "content" => content.(object.(["name"], ["name"]))
+            },
+            "responses" => %{
+              "200" => %{
+                "description" => "Result",
+                "content" => content.(object.(["data"], ["data"]))
+              }
+            }
+          }
         }
       }
     }
@@ -62,6 +84,9 @@ defmodule ExOS.Provider.TestHandler do
   @impl true
   def lookup("thing_create", ref, context), do: call(context, :lookup, [ref, context])
 
+  @impl true
+  def read("thing_get", input, context), do: call(context, :read, [input, context])
+
   defp call(%{options: options} = context, name, args) do
     send(options.observer, {name, args})
     callback = Map.get(options, name, &default(name, &1, &2))
@@ -77,4 +102,5 @@ defmodule ExOS.Provider.TestHandler do
     do: {:completed, %{"operation_id" => "op-1"}, %{"status" => "created"}}
 
   defp default(:lookup, _, _), do: :unavailable
+  defp default(:read, _, _), do: {:ok, %{"data" => "stored"}}
 end
