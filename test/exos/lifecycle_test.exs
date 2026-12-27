@@ -208,16 +208,50 @@ defmodule ExOS.LifecycleTest do
         unchanged(ctx.step, 0)
         unchanged(other, 0)
       end
+    end
 
-      # Nor can the caller ignore a failed update and commit the rest.
-      assert {:error, _} =
+    test "a failed move that the caller ignores still takes everything back", ctx do
+      other = Repo.insert!(%Step{})
+
+      failures = [
+        {%{other | lock_version: 7}, "dispatch", &append/1, :state_changed},
+        {%{other | current_state: "running"}, "dispatch", &append/1, :invalid_transition},
+        {other, "unknown", &append/1, :invalid_transition},
+        {other, "dispatch", fn _ -> {:error, :reader_key_changed} end, :reader_key_changed},
+        {other, "dispatch", fn _ -> :ok end, :journal_unavailable}
+      ]
+
+      for {second, name, record_entry, reason} <- failures do
+        test = self()
+
+        assert {:error, :rollback} =
+                 Writer.run(fn ->
+                   {:ok, _} = Lifecycle.move(ctx.step, "dispatch", &append/1)
+                   send(test, {:second, Lifecycle.move(second, name, record_entry)})
+                   {:ok, :ignored}
+                 end)
+
+        assert_received {:second, {:error, ^reason}}
+        unchanged(ctx.step, 0)
+        unchanged(other, 0)
+      end
+    end
+
+    test "an unknown caller that the write ignores takes everything back too", ctx do
+      other = Repo.insert!(%Step{})
+      test = self()
+
+      assert {:error, :rollback} =
                Writer.run(fn ->
                  {:ok, _} = Lifecycle.move(ctx.step, "dispatch", &append/1)
-                 {:error, _} = Lifecycle.move(%{other | lock_version: 7}, "dispatch", &append/1)
+                 refused = Lifecycle.transition_in_transaction(other, "agent:pi", "dispatch")
+                 send(test, refused)
                  {:ok, :ignored}
                end)
 
+      assert_received {:error, :invalid_actor}
       unchanged(ctx.step, 0)
+      unchanged(other, 0)
     end
 
     test "only the journal writer can move a record", ctx do

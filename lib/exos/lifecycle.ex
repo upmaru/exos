@@ -34,9 +34,12 @@ defmodule ExOS.Lifecycle do
           {:ok, struct()}
           | {:error, :invalid_actor | :invalid_transition | :state_changed | :journal_unavailable}
   def transition_in_transaction(record, caller, name) when is_binary(name) do
-    with {:ok, identity} <- resolve(caller),
-         {:ok, {moved, _}} <- move(record, name, &append(&1, record, name, identity)),
-         do: {:ok, moved}
+    # An unknown caller is refused inside the move, so that this rolls back the write too.
+    entry = fn moved ->
+      with {:ok, identity} <- resolve(caller), do: append(moved, record, name, identity)
+    end
+
+    with {:ok, {moved, _}} <- move(record, name, entry), do: {:ok, moved}
   end
 
   @doc """
@@ -51,17 +54,18 @@ defmodule ExOS.Lifecycle do
           {:ok, {struct(), Entry.t()}}
           | {:error, :invalid_transition | :state_changed | :journal_unavailable | term()}
   def move(record, name, record_entry) when is_binary(name) do
-    with true <- self() == Process.whereis(Writer) and Repo.in_transaction?(),
-         {:ok, changeset, options} <- checked_update(record, name) do
-      Multi.new()
-      |> Multi.update(:resource, changeset, options)
-      |> Multi.run(:entry, fn _, %{resource: moved} -> record_entry.(moved) end)
-      |> Repo.transact()
-      |> result()
-    else
-      false -> {:error, :journal_unavailable}
-      error -> error
-    end
+    # The checks run inside as well. An error of this inner transaction rolls back the
+    # whole write, even if the caller ignores the error.
+    if self() == Process.whereis(Writer) and Repo.in_transaction?(),
+      do: Repo.transact(fn -> move_and_record(record, name, record_entry) end),
+      else: {:error, :journal_unavailable}
+  end
+
+  defp move_and_record(record, name, record_entry) do
+    with {:ok, changeset, options} <- checked_update(record, name),
+         {:ok, moved} <- store(changeset, options),
+         {:ok, entry} <- entry(record_entry.(moved)),
+         do: {:ok, {moved, entry}}
   end
 
   @doc "The state in which `name` puts this record, or nil if its graph does not allow it."
@@ -106,16 +110,16 @@ defmodule ExOS.Lifecycle do
     |> Ecto.Changeset.optimistic_lock(:lock_version)
   end
 
-  defp result({:ok, %{resource: moved, entry: %Entry{} = entry}}), do: {:ok, {moved, entry}}
-
-  defp result({:error, :resource, changeset, _}) do
-    if Enum.any?(changeset.errors, fn {_, {_, opts}} -> opts[:stale] end),
-      do: {:error, :state_changed},
-      else: {:error, :invalid_transition}
+  defp store(changeset, options) do
+    with {:error, %{errors: errors}} <- Repo.update(changeset, options) do
+      stale? = Enum.any?(errors, fn {_, {_, opts}} -> opts[:stale] end)
+      {:error, if(stale?, do: :state_changed, else: :invalid_transition)}
+    end
   end
 
-  defp result({:error, :entry, reason, _}), do: {:error, reason}
-  defp result(_), do: {:error, :journal_unavailable}
+  defp entry({:ok, %Entry{}} = ok), do: ok
+  defp entry({:error, _} = error), do: error
+  defp entry(_), do: {:error, :journal_unavailable}
 
   defp resolve(:system), do: {:ok, %{principal: "system:exos"}}
 
