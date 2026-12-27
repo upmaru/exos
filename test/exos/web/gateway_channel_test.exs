@@ -32,6 +32,19 @@ defmodule ExOS.Web.GatewayChannelTest do
     def execute(_, _), do: {:ok, %{"value" => "removed"}}
   end
 
+  defmodule Withdraw do
+    @moduledoc "Encodes like the test socket and withdraws the operator grant after one push."
+    alias Phoenix.ChannelTest.NoopSerializer
+    alias Phoenix.Socket.Message
+
+    def encode!(%Message{event: "execution"} = message) do
+      Application.put_env(:exos, ExOS.Capability.Audit, %{})
+      NoopSerializer.encode!(message)
+    end
+
+    def encode!(message), do: NoopSerializer.encode!(message)
+  end
+
   @endpoint ExOS.Web.Endpoint
   @topic "activity:exos-vz-1"
   @host "macus.internal"
@@ -332,7 +345,12 @@ defmodule ExOS.Web.GatewayChannelTest do
     assert {:ok, _, joined} = join(socket, topic, resume(key, topic, cursor))
     assert_push "execution", %{execution_id: ^id, stage: "succeeded", sequence: ^last}, 1_000
     ref = push(joined, "renew", resume(key, topic, cursor + 1))
-    assert_reply ref, :error, %{"error" => %{"code" => "request_mismatch", "field" => "path"}}
+
+    assert_reply ref,
+                 :error,
+                 %{"error" => %{"code" => "request_mismatch", "field" => "path"}},
+                 1_000
+
     refute_push "execution", _, 300
   end
 
@@ -391,7 +409,7 @@ defmodule ExOS.Web.GatewayChannelTest do
       refute_push "gap", _, 50
       Process.unlink(joined.channel_pid)
       ref = leave(joined)
-      assert_reply ref, :ok
+      assert_reply ref, :ok, %{}, 1_000
     end
 
     # One execution is removed as a whole or not at all, so its stream is complete.
@@ -507,7 +525,7 @@ defmodule ExOS.Web.GatewayChannelTest do
     refute_push "gap", _, 300
     Process.unlink(joined.channel_pid)
     ref = leave(joined)
-    assert_reply ref, :ok
+    assert_reply ref, :ok, %{}, 1_000
 
     %{journal_sequence: through} = submit(key, "other")
     submit(key, "other")
@@ -552,7 +570,7 @@ defmodule ExOS.Web.GatewayChannelTest do
     refute_push "execution", _, 300
     Process.unlink(joined.channel_pid)
     ref = leave(joined)
-    assert_reply ref, :ok
+    assert_reply ref, :ok, %{}, 1_000
 
     # Replay after the cut gives the same state as well.
     assert {:ok, _, _} = join(socket, @topic, resume(key, @topic, through))
@@ -714,18 +732,154 @@ defmodule ExOS.Web.GatewayChannelTest do
     refute_received {:DOWN, ^monitor, :process, _, _}
   end
 
-  test "the scopes of an agent do not make it an operator or approver", %{
+  # Every event pushed until the stream stays quiet, in order of arrival.
+  defp pushed(quiet \\ 600) do
+    receive do
+      %Phoenix.Socket.Message{event: name, payload: payload}
+      when name in ~w(execution approval) ->
+        [{name, payload} | pushed(quiet)]
+    after
+      quiet -> []
+    end
+  end
+
+  defp progress(%{id: id, journal_sequence: last}) do
+    for {stage, sequence} <- Enum.zip(~w(recorded running succeeded), (last - 2)..last),
+        do: {"execution", %{execution_id: id, sequence: sequence, stage: stage}}
+  end
+
+  test "executions and approvals in one page never share a sequence", %{private: key} do
+    allow("other")
+    operator("operator")
+    all = as("operator", ["journal.read"])
+    socket = socket_for(key, "operator")
+    assert {:ok, _, joined} = join(socket, @topic, payload(key, all))
+    :ok = :sys.suspend(joined.channel_pid)
+    from = tip()
+
+    submit(key)
+    plan = propose()
+    submit(key, "other")
+    reviewer = %{gateway: "macus", principal: "reviewer", target: host_id()}
+    {:ok, :deny} = Approvals.decide(Map.put(reviewer, :scopes, ["approvals.decide"]), plan, :deny)
+    submit(key)
+
+    # All of it is one page, so nothing but the sequences separates the two kinds.
+    a = Map.merge(reviewer, %{principal: "operator", scopes: ["journal.read"]})
+    a = Map.merge(a, %{api_version: "1", generation: nil})
+    assert {:ok, %{events: page, more: false}} = Events.page(a, @topic, from)
+    kinds = page |> Enum.map(&elem(&1, 0)) |> Enum.dedup()
+    assert kinds == ~w(execution approval execution approval execution)
+
+    # A client drops a push whose sequence is not above its last one.
+    sequences = for {_, event} <- page, do: event.sequence
+    assert sequences == sequences |> Enum.sort() |> Enum.uniq()
+
+    :ok = :sys.resume(joined.channel_pid)
+    assert pushed() == page
+    Process.unlink(joined.channel_pid)
+    :ok = close(joined)
+
+    # A replay from any of these events gives exactly the ones after it.
+    for {sequence, index} <- Enum.with_index(sequences, 1) do
+      assert {:ok, _, joined} = join(socket, @topic, resume(key, @topic, sequence, all))
+      assert pushed(300) == Enum.drop(page, index)
+      Process.unlink(joined.channel_pid)
+      :ok = close(joined)
+    end
+  end
+
+  test "the operator view needs the scope and the grant together", %{
     socket: socket,
     private: key
   } do
     allow("other")
     submit(key, "other")
     propose()
-    wide = as("owner", ["approvals.decide", "executions.read", "journal.read"])
-    assert {:ok, _, _} = join(socket, @topic, resume(key, @topic, 0, wide))
-    assert_progress(submit(key))
-    refute_push "execution", _, 300
-    refute_push "approval", _, 50
+    own = progress(submit(key))
+    grant = %{{"macus", "owner", host_id()} => ["journal.read"]}
+
+    for {grants, scopes} <- [
+          {%{}, ["executions.read"]},
+          {%{}, ["approvals.decide", "executions.read", "journal.read"]},
+          {grant, ["executions.read"]}
+        ] do
+      put_env(Audit, grants)
+      params = resume(key, @topic, 0, as("owner", scopes))
+      assert {:ok, _, joined} = join(socket, @topic, params)
+      assert pushed() == own
+      Process.unlink(joined.channel_pid)
+      :ok = close(joined)
+    end
+
+    # The scope alone opens nothing.
+    put_env(Audit, %{})
+    params = resume(key, @topic, 0, as("owner", ["journal.read"]))
+    assert {:error, %{"error" => %{"code" => "unknown_route"}}} = join(socket, @topic, params)
+  end
+
+  for {moment, serializer} <- [{"before the page is read", nil}, {"between two pushes", Withdraw}],
+      {rest, scopes} <- [
+        {"keeps its own executions", ["executions.read", "journal.read"]},
+        {"closes without another grant", ["journal.read"]}
+      ] do
+    test "a grant withdrawn #{moment} stops events committed earlier: the stream #{rest}", %{
+      socket: socket,
+      private: key
+    } do
+      allow("other")
+      operator("owner")
+      scopes = unquote(scopes)
+      assert {:ok, _, joined} = join(socket, @topic, payload(key, as("owner", scopes)))
+      monitor = Process.monitor(joined.channel_pid)
+      :ok = :sys.suspend(joined.channel_pid)
+
+      # Committed while the caller is still an operator, and not delivered yet.
+      %{id: foreign} = submit(key, "other")
+      propose()
+      own = progress(submit(key))
+
+      sent =
+        if serializer = unquote(serializer) do
+          :sys.replace_state(joined.channel_pid, &%{&1 | serializer: serializer})
+          1
+        else
+          Application.put_env(:exos, Audit, %{})
+          0
+        end
+
+      :ok = :sys.resume(joined.channel_pid)
+      {before, later} = Enum.split(pushed(), sent)
+
+      for {name, event} <- before,
+          do: assert({name, event.execution_id} == {"execution", foreign})
+
+      assert length(before) == sent
+
+      if "executions.read" in scopes do
+        assert later == own
+        refute_received {:DOWN, ^monitor, :process, _, _}
+      else
+        assert later == []
+        assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_500
+      end
+    end
+  end
+
+  test "a renewal without the operator scope narrows the stream from then on", %{
+    socket: socket,
+    private: key
+  } do
+    allow("other")
+    operator("owner")
+    both = as("owner", ["executions.read", "journal.read"])
+    assert {:ok, _, joined} = join(socket, @topic, payload(key, both))
+    assert_denied(submit(key, "other"))
+    ref = push(joined, "renew", payload(key))
+    assert_reply ref, :ok, %{}, 1_000
+    submit(key, "other")
+    own = submit(key)
+    assert pushed() == progress(own)
   end
 
   test "a signing key replaced between two pushes ends the stream before the next", %{
@@ -842,7 +996,7 @@ defmodule ExOS.Web.GatewayChannelTest do
     assert {:ok, _, joined} = join(socket, @topic, params)
     monitor = Process.monitor(joined.channel_pid)
     ref = push(joined, "renew", params)
-    assert_reply ref, :error, %{"error" => %{"code" => "assertion_replayed"}}
+    assert_reply ref, :error, %{"error" => %{"code" => "assertion_replayed"}}, 1_000
     assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_500
   end
 
@@ -853,7 +1007,7 @@ defmodule ExOS.Web.GatewayChannelTest do
     assert {:ok, _, joined} = join(socket, @topic, payload(key, %{"deadline" => now() + 500}))
     monitor = Process.monitor(joined.channel_pid)
     ref = push(joined, "renew", payload(key, %{"deadline" => now() + 1_000}))
-    assert_reply ref, :ok
+    assert_reply ref, :ok, %{}, 1_000
     send(joined.channel_pid, {:timeout, joined.assigns.timer, :expire})
     refute_receive {:DOWN, ^monitor, :process, _, _}, 600
     assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_200

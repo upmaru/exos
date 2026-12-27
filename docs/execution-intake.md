@@ -103,7 +103,9 @@ After the [signed WebSocket upgrade](linux-bootstrap.md#forwarding-to-core), joi
 | Operator | `journal.read` and an operator grant, as for [the journal](#read-the-journal) | `execution` and `approval` events of every caller on the target |
 | Approver | `approvals.decide` and an approval grant for the same resources | On `activity:{target}`, the `pending` event of a request by someone else, while they can still decide it |
 
-The signed scopes choose the role. To follow only its own executions, an operator signs `executions.read` without `journal.read`.
+The operator view needs the signed scope and the grant together. With only one of them, a caller sees what their other grants allow.
+
+**A gateway signs `journal.read` only for a view that it shows to the owner, never for an agent.** An agent that acts for a principal with the operator grant would otherwise read the executions and approvals of every caller. For such an agent, sign `executions.read` alone, which shows that principal's own executions.
 
 Send a fresh signed `JOIN` with empty headers and body in each join payload. Omit `after` for live updates starting immediately after admission. To resume, send the last processed journal sequence as an integer. For example, this payload on `activity:exos-vz-1` requires the signed path `/activity:exos-vz-1?after=17`.
 
@@ -129,7 +131,17 @@ Save the sequence after processing each event. The same number orders the feed a
 
 Before the deadline, send `renew` with a fresh assertion for the **original join path**, including its original cursor if present. Renewal preserves the live position. A rejected renewal cannot extend the deadline. After disconnection, rejoin with a fresh assertion bound to your last processed cursor.
 
-Replay and live delivery read the same committed journal in windows of 64 entries. The channel checks access before each push and polls every 250 ms when caught up, so revocation closes even an idle stream. If you lose one of several grants, the stream continues with what the others allow. Expiry also has an independent timer. Removing or replacing the signing key invalidates the active join.
+Replay and live delivery read the same committed journal in windows of 64 entries. The channel checks access before each push and polls every 250 ms when caught up, so revocation closes even an idle stream. Expiry also has an independent timer. Removing or replacing the signing key invalidates the active join.
+
+### When your grants change
+
+Once you may no longer read an event, it is not pushed, even if it was committed before the change. Only a push that ExOS had already sent can still arrive. If no grant is left, the channel closes. If another one remains, the channel stays open with what that one allows. A renewal with other scopes has the same effect.
+
+**The channel does not tell you that your view became narrower.** The missing events look like a quiet target, and `renew` succeeds as usual. What you received before stays in your view until you replace it.
+
+To notice the change, read a new [snapshot](#read-a-snapshot) at each renewal. Replace your view with it, then apply the events that you received after its `sequence`. An assertion lasts at most five minutes by default, so an outdated view lasts no longer than that. A snapshot continuation from before the change gets `410 snapshot_expired`.
+
+A wider view is not announced either. Events that the stream has already passed are not sent again, so you need a new snapshot for those too.
 
 ### Replay over HTTP
 

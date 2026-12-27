@@ -291,14 +291,85 @@ defmodule ExOS.Web.ExecutionFeedTest do
       for path <- paths, do: refused(read(key, "owner", path, wide), 403, "execution_forbidden")
     end
 
-    test "never lets the scopes of an agent widen it", %{key: key, theirs: theirs} do
-      wide = %{"scopes" => ["approvals.decide", "executions.read", "journal.read"]}
-      page = key |> read("owner", "/executions", wide) |> ok()
-      refute theirs["execution_id"] in ids(page["executions"])
-      assert page["approvals"] == []
-      conn = read(key, "owner", "/executions/#{theirs["execution_id"]}", wide)
-      refused(conn, 404, "execution_not_found")
+    test "gives the operator view only for the scope and the grant together", context do
+      %{key: key, theirs: %{"execution_id" => theirs}} = context
+      grant = %{actor("owner") => ["journal.read"]}
+
+      view = fn grants, scopes ->
+        grants(Audit, grants)
+        signed = %{"scopes" => scopes}
+        page = key |> read("owner", "/executions", signed) |> ok()
+        feed = key |> read("owner", "/activity", signed) |> ok()
+
+        codes =
+          for path <- ["", "/events"],
+              do: read(key, "owner", "/executions/#{theirs}#{path}", signed).status
+
+        {page["executions"], page["approvals"], feed["events"], codes}
+      end
+
+      own = view.(%{}, ["executions.read"])
+      assert {[_], [], [_, _, _], [404, 404]} = own
+      assert view.(%{}, ["approvals.decide", "executions.read", "journal.read"]) == own
+      assert view.(grant, ["executions.read"]) == own
+      assert {[_, _], [_], [_, _, _, _, _, _, _], [200, 200]} = view.(grant, ["journal.read"])
+
+      grants(Audit, %{})
+      alone = %{"scopes" => ["journal.read"]}
+
+      for path <- @routes,
+          do: refused(read(key, "owner", path, alone), 403, "execution_forbidden")
     end
+
+    test "tells an approver nothing about the request but its preview fields", context do
+      %{key: key, plan: plan, mine: %{"execution_id" => mine}} = context
+      own = Application.fetch_env!(:exos, Executions)
+      grants(Executions, Map.put(own, actor("reviewer"), %{read_own: true, submit: []}))
+
+      fields =
+        ~w(approval_id contract_version expires_at operation_id plan_sha256 sequence status)
+
+      # Also as a submitter, whose own history is empty.
+      for scopes <- [["approvals.decide"], ["approvals.decide", "executions.read"]] do
+        signed = %{"scopes" => scopes}
+        page = read(key, "reviewer", "/executions", signed)
+        feed = read(key, "reviewer", "/activity", signed)
+        assert %{"executions" => [], "approvals" => [pending]} = ok(page)
+        assert %{"events" => [%{"event" => "approval", "payload" => ^pending}]} = ok(feed)
+        assert pending["approval_id"] == plan.approval_id
+        assert Enum.sort(Map.keys(pending)) == fields
+
+        # The submitter, the input, a result and the execution of the same caller.
+        for conn <- [page, feed],
+            secret <- ["owner", "alpha", "private-result", mine],
+            do: refute(conn.resp_body =~ secret)
+      end
+
+      signed = %{"scopes" => ["approvals.decide", "executions.read"]}
+
+      for path <- ["", "/events"] do
+        conn = read(key, "reviewer", "/executions/#{mine}#{path}", signed)
+        refused(conn, 404, "execution_not_found")
+      end
+    end
+  end
+
+  test "replay gives executions and approvals of one page distinct sequences", %{key: key} do
+    submit(key)
+    plan = propose()
+    submit(key, "other")
+    decide(plan, :deny)
+    submit(key)
+
+    page = events(key, "operator", "/activity?after=0")
+    kinds = page |> Enum.map(&elem(&1, 0)) |> Enum.dedup()
+    assert kinds == ~w(execution approval execution approval execution)
+    sequences = for {_, event} <- page, do: event["sequence"]
+    assert sequences == sequences |> Enum.sort() |> Enum.uniq()
+
+    for {sequence, index} <- Enum.with_index(sequences, 1),
+        do:
+          assert(events(key, "operator", "/activity?after=#{sequence}") == Enum.drop(page, index))
   end
 
   test "the feed keeps the order of interleaved executions", %{key: key} do

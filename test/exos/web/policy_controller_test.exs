@@ -566,6 +566,12 @@ defmodule ExOS.Web.PolicyControllerTest do
       assert %{"events" => [%{"event" => "approval", "payload" => ^pending}]} =
                json_response(see.("/activity"), 200)
 
+      # Being named without the signed scope shows nothing.
+      for path <- ["/executions", "/activity"] do
+        conn = get(admitted(key, "deputy", ["executions.read"], "GET", path, "", %{}), path)
+        refused(conn, 403, "execution_forbidden")
+      end
+
       assert json_response(put_grants(key, grants(2, people.(["owner"], ["agents"]))), 200)
 
       for path <- ["/executions", "/activity"],
