@@ -79,7 +79,7 @@ Use Nix with `nix-command` and `flakes` enabled. The flake exposes release, VM a
 
 ### Existing NixOS host
 
-Import `nixosModules.exos` from this flake, set `services.exos.enable = true;` in the host configuration and activate it through the host's usual deployment process. The service starts at multi-user boot, runs as `exos`, owns the private state directory `/var/lib/exos` and serves `/run/exos/http.sock`. Set `services.exos.seedFile` to the appliance seed written outside the Nix store; systemd passes it with `LoadCredential=`, and the file must exist when the service starts.
+Import `nixosModules.exos` from this flake, set `services.exos.enable = true;` in the host configuration and activate it through the host's usual deployment process. The service starts at multi-user boot, runs as `exos`, owns the private state directory `/var/lib/exos` and serves `/run/exos/http.sock`. Set `services.exos.seedFile` to the appliance seed written outside the Nix store; systemd passes it with `LoadCredential=`, and the file must exist when the service starts. A gateway connects through the [router](router.md).
 
 ### Generic Linux VM
 

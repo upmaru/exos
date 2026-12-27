@@ -10,6 +10,7 @@
       nixosModules.exos = import ./nix/modules/exos.nix;
       nixosModules.ingress = import ./nix/modules/ingress.nix;
       nixosModules.providers = import ./nix/modules/providers.nix;
+      nixosModules.router = import ./nix/modules/router.nix;
       nixosModules.vz-guest = import ./nix/modules/vz-guest.nix;
 
       checks.x86_64-linux = {
@@ -17,6 +18,9 @@
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };
         providers = import ./nix/tests/providers.nix {
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+        };
+        router = import ./nix/tests/router.nix {
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };
         service = import ./nix/tests/service.nix {

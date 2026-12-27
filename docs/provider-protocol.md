@@ -68,7 +68,7 @@ An outcome can arrive twice after a reconnect. Core must ignore an `id` that it 
 
 The socket's directory and its mode, `0660`, decide which users can connect. The provider also asks the kernel for the peer's user ID and refuses one that is not listed, before it reads a byte. It logs the user ID and nothing else. A connection that the kernel refused never reaches the provider, so only the system's own audit can record it.
 
-A provider's list can name both core and the router. The SDK does not yet stop the router's user from calling `/provider/...`. The router must refuse those paths, as the [router spec](../openspec/changes/add-routed-workload-providers/specs/workload-router/spec.md) requires, and core refuses to admit them.
+A provider's list can name both core and the router. The SDK does not yet stop the router's user from calling `/provider/...`. The [router](router.md) refuses those paths, and core refuses to admit them.
 
 ## Install a provider on NixOS
 
@@ -88,7 +88,7 @@ An ID starts with `exos-`. For the ID `exos-example` the host gets:
 
 | What | Where | Access |
 | --- | --- | --- |
-| User, group and unit | `exos-example` | The group's members are the `clients`. This module adds only `exos`. The planned router module will add its own user to providers with a `label`. |
+| User, group and unit | `exos-example` | The group's members are the `clients`. This module adds `exos`, and the [router's](router.md) adds its own user to providers with a `label`. |
 | Socket | `/run/exos-providers/exos-example/http.sock` | The provider and its clients. The directory is `0750`, the socket `0660`. |
 | State | `/var/lib/exos-example` | The provider only |
 | Credentials | `/run/credentials/exos-example.service/` | The provider only. systemd reads the source, which stays outside the Nix store. |

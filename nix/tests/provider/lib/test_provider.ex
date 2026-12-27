@@ -41,6 +41,7 @@ defmodule ExOS.TestProvider do
        generation: System.fetch_env!("EXOS_PROVIDER_GENERATION"),
        socket: System.fetch_env!("EXOS_PROVIDER_SOCKET"),
        peers: Enum.map(peers, &String.to_integer/1),
+       routed: {ExOS.TestProvider.Routed, state},
        state_directory: state}
 
     Supervisor.start_link([server], strategy: :one_for_one)

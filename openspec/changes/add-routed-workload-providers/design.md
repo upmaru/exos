@@ -146,6 +146,7 @@ It does not check that the journal can append. A full disk therefore shows as re
 ### 11. When ExOS core is down
 
 - `forward_auth` failing to reach core counts as a refusal. The router answers every host with `503` and a typed `exos_unavailable` body. Docker and Incus clients show it as an error.
+- A failure after admission is different: the receiver may have acted. The router answers `502` with `outcome_unknown` instead, and never sends a request twice.
 - No route forwards without admission. A switched surface never falls back. Stage 3 retires the remaining direct Incus relay.
 - Workloads keep running because Incus is independent of ExOS. Recovery is an appliance operation: a restart, a NixOS generation rollback, or the gateway's own root upgrade and rollback.
 - **Upgrade inventory.** Macus's runtime upgrade compares Incus names before and after replacing the root, today through the 8443 Incus relay that this change retires. The Macus guest helper (`nix/modules/vz-guest.nix`) gains a read-only endpoint on its host-only port that returns project, instance, volume, network and profile names only and accepts no other request. It reads no workload contents and changes nothing, so the check still works when ExOS is the broken part.

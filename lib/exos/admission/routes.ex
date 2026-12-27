@@ -11,8 +11,8 @@ defmodule ExOS.Admission.Routes do
   `/provider/` is how core calls a provider, on the socket the router also uses. It is
   an unknown route on every host, whether or not the router stops it first.
 
-  The provider table is fixed here until the router slice derives it from the enabled
-  provider modules.
+  The provider table is fixed here until core reads the enabled set. The router serves
+  only enabled providers, and sends any other host to core, which has no such route.
   """
 
   @providers %{"incus" => "incus.native", "docker" => "docker.engine"}
