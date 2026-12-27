@@ -68,6 +68,33 @@ ExOS core SHALL talk to each provider using HTTP/1.1 and JSON over the provider'
 - **WHEN** a submission names a plan digest that core did not admit
 - **THEN** the provider refuses it and performs no Incus request.
 
+### Requirement: Reads over the protocol
+
+`POST /provider/reads` SHALL run one operation that the provider's contracts mark as read-only and return its result. The request SHALL carry the same envelope as a plan request, with a deadline, and name the provider, target, generation, operation, contract version and input. It SHALL have no plan, guard, receipt or approval. The provider SHALL refuse on this route an operation that is not marked read-only, and SHALL refuse a read-only operation on `POST /provider/plans`.
+
+A read SHALL change nothing on the backend, so core MAY send it again within its deadline. The provider SHALL keep neither the input nor the result. Each read SHALL declare the size of its largest result, at most 256 KiB, and the provider SHALL refuse a larger result with a typed error instead of shortening it unmarked. Reads SHALL have a concurrency limit of their own, so that they cannot keep out submissions.
+
+#### Scenario: Read answered
+
+- **WHEN** core sends a read with a supported contract version and an input that fits its schema
+- **THEN** the provider returns a result that fits the operation's result schema and writes no receipt.
+
+#### Scenario: Write sent as a read
+
+- **WHEN** `POST /provider/reads` names `incus_instance_create`
+- **THEN** the provider returns a typed error and performs no Incus request.
+
+#### Scenario: Result too large
+
+- **WHEN** a result is larger than the operation declares
+- **THEN** the provider returns a typed `result_too_large` error without any of the result.
+
+#### Scenario: Answer lost
+
+- **WHEN** the provider restarts or the connection closes before core has the result
+- **THEN** core can send the same read again within its deadline
+- **AND** nothing has to be recovered.
+
 ### Requirement: Outcome reporting
 
 Providers SHALL report the outcome of every routed request and stream to ExOS core over `/provider/observe`, naming the admission's journal sequence. Core SHALL append each outcome to the journal. An outcome without a matching admission SHALL be recorded as a gap.

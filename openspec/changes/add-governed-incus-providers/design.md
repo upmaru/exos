@@ -19,7 +19,7 @@ ExOS requirements in this change describe generic policy modes and a gateway con
 
 - Automatic placement, cross-host migration, workload capability registration, or a second public MCP endpoint.
 - Host VM lifecycle inside the ExOS guest or interposing ExOS on native operator and Docker protocol traffic.
-- Governing Incus operations other than `incus_instance_create` in the first slice. Governed mode closes the other write paths for governed credentials instead.
+- Governing Incus operations other than `incus_instance_create` and the three [instance reads](#9-read-instances-without-a-plan-or-receipt) in the first slice. Governed mode closes the other write paths for governed credentials instead.
 
 ## Operation history and recovery
 
@@ -123,7 +123,7 @@ Nix builds everything in the store from the pinned sources. Mutable state, socke
 | Enabled set | `/etc/exos/providers.d/<provider-id>.json` | root, 0644 | NixOS activation, per generation |
 | ExOS durable state: Ecto repository with execution records and journal | `/var/lib/exos/exos.sqlite3` | `exos`, 0600 in a 0700 directory | ExOS |
 | ExOS Tama Dex index, derived from activated cassettes | `/var/lib/exos/dex/index.sqlite3` | `exos`, 0600 | ExOS. Recreated empty if its schema is unknown and rebuilt from the enabled set |
-| Provider sockets | `/run/exos-providers/<provider-id>/http.sock` | Directory 0750, provider user, group `exos-providers` that only ExOS core joins | systemd `RuntimeDirectory=` of the provider unit |
+| Provider sockets | `/run/exos-providers/<provider-id>/http.sock` | Directory 0750, socket 0660, provider user and a group of the same name. Only ExOS core joins it, and the router if the provider has a hostname label. One group for all providers would let each reach the others' sockets | systemd `RuntimeDirectory=` of the provider unit |
 | `exos-incus` Incus client certificate and key | `/run/credentials/exos-incus.service/incus-client.crt` and `incus-client.key` | Visible only to that unit | systemd `LoadCredential=` from a root-owned 0600 source the deployment provisions outside the store |
 | `exos-incus` replay guard | `/var/lib/exos-incus/` | `exos-incus`, 0700 | The provider, through systemd `StateDirectory=` |
 | Caddy admin socket | `/run/exos-ingress/admin.sock` | `caddy:exos-ingress`, directory `0710`, socket `0660`. Only Caddy and the ingress adapter belong to the group. Reapply on socket recreation. | `services.exos.ingress` |
@@ -391,6 +391,26 @@ Start with typed operations to publish, inspect and withdraw a Mac-local preview
 The existing Macus ingress controller applies a whole config, so the governed slice needs one writer to Caddy's private admin socket. Use one guest reconciler to own merged owner routes and governed leases, or qualify a mutually exclusive handover of that route surface. Preserve operator ownership and recovery through the same controller or an explicit handover. Serialize changes against the expected config generation and handle name collisions without replacing an existing route. On a lost reply, read back the observed route generation and reconcile it with the admitted intent. Return a usable preview URL only after the controller verifies the intended route and host access. Withdraw a preview when its verified publication disappears, its grant is revoked, or its lease expires. Bound the lease by the active authority window and enforce expiry while ExOS is unavailable. Withdraw governed routes or their dedicated listener when the controller cannot enforce leases or prove their continuity after restart or rollback. The controller records withdrawals and ExOS recovers their history from attributable evidence. [Caddy admin API](https://caddyserver.com/docs/api)
 
 Browser TLS still travels through the Macus loopback relay to Caddy in the appliance. Caddy proxies the HTTP workload over the verified guest-local publication. Raw ports remain on Incus proxy devices. The current Caddy candidate used `127.0.0.1:8444`, an explicit hostname override and a temporary public CA file. Automatic macOS DNS and owner trust, agent-governed registration, leases, and the final published appliance and package pins remain qualification gates for the preview change. Public exposure and root trust installation are separate decisions.
+
+### 9. Read instances without a plan or receipt
+
+For a governed target ExOS is the only source of agent reads (decision 3). With create alone an agent would see no instance, so Macus switches only once `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get` exist.
+
+A read goes through the same intake, policy and journal as any other step. Core sends it to the provider on [`POST /provider/reads`](../add-routed-workload-providers/design.md). Core builds the policy request itself from the operation and the project, with everything else empty. A grant with limits never covers a read, so reads need a grant of their own, as [deployment policy](../../../docs/deployment-policy.md) already says. A contract that acts in a project names it in the input as `project`, which keeps core free of Incus knowledge.
+
+The contracts are those of `:opsmaru_incus`, except that `incus_instance_get` has no `etag` and instances have `omitted`. A list keeps the library's `limit`, native total and `truncated`.
+
+**Choices for the owner.** Merging this plan accepts them.
+
+- *A list without a project uses the one project that the caller may read.* Incus would use `default`, which agents on Macus will not have, so their first request would fail. If there are several, the refusal names them. Rejected: merging the lists of all allowed projects, because one read would then need several decisions and could succeed in part.
+- *Values of configuration are left out unless their key is known to be harmless.* An agent passes what it reads to its model, and passwords in `environment.*` are common. Names stay visible, so an agent can tell that a setting exists. Rejected: returning everything, as Macus does today, and hiding a list of known secret keys, because a new key would then be shown. The cost is that an agent cannot check a value such as a disk's `source`. The owner still sees everything with the native client.
+
+- *For these three reads the policy alone decides.* Today two things must both allow a call: an entry in the host's own configuration, and the policy. That entry lists the exact input, so it cannot hold the names of instances that do not exist yet. What still limits a caller: the signed scope `incus.read`, the intake's scopes `executions.submit` and `executions.read`, and a policy that allows nothing it does not list. Behind that stands the restricted Incus certificate. No host entry names the caller, also not for [reading its own executions](#6-claim-a-durable-receipt-before-submission). Governed writes keep an entry without a caller, and core operations keep both checks as they are.
+- *The journal does not keep what a read returned.* It keeps who read, when, the sealed input, and the size and digest of the result. The owner can therefore see that an agent read an instance, but not what the answer was. Kept results would push out the evidence of writes: the oldest content is removed at 1 GiB, or 256 MiB on a Raspberry Pi, and about 4,000 results of 256 KiB fill 1 GiB. They would also keep a second copy of what an instance holds. Rejected: a budget of their own for results. Content is removed only as one unbroken run from the oldest entry, and a second budget would need another kind of removal and proof. The intake does not need the stored result, because it answers from memory.
+
+An instance's name, description, addresses and image properties are returned. Do not put secrets there.
+
+A read's sealed input still counts towards the content budget, at about 2 KB. Today the exact-input list keeps other inputs out before anything is stored. Without it, the intake has to check the input against the contract first, or an agent could store 4 MiB with one invalid read. It takes more than 100,000 reads to fill the smallest budget. The digest is SHA-256 over a domain, the submission's nonce and the result. The nonce is only in the sealed request, so a reader who may open that can check a copy of the result, and nobody else can test a guess.
 
 ## Risks / Trade-offs
 

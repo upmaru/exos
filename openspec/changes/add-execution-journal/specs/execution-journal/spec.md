@@ -22,7 +22,7 @@ ExOS SHALL keep an append-only journal in a SQLite database in its protected sta
 
 ### Requirement: Every action and response recorded in full
 
-ExOS SHALL journal every governed request, plan, policy decision, approval request and decision, admission, submission, stage change and result, every registered agent read with its response, every catalog search with its query and returned operation IDs, every refusal, every policy, mode and provider change, and every journal maintenance event. Content SHALL include complete operation inputs, including environment values and stdin, and complete responses, including command output, file contents and error bodies, up to each operation's own bounds. ExOS SHALL release a response only after the entry that records it commits. For a request that a context refuses after admission, ExOS SHALL record the signed body up to 64 KiB. Metadata SHALL NOT include content.
+ExOS SHALL journal every governed request, plan, policy decision, approval request and decision, admission, submission, stage change and result, every registered agent read with its response, except as stated below for reads through a provider, every catalog search with its query and returned operation IDs, every refusal, every policy, mode and provider change, and every journal maintenance event. Content SHALL include complete operation inputs, including environment values and stdin, and complete responses, including command output, file contents and error bodies, up to each operation's own bounds. ExOS SHALL release a response only after the entry that records it commits. For a read through a provider, ExOS SHALL keep the sealed input and, instead of the response, its size and a digest over the request's nonce and the response. For a request that a context refuses after admission, ExOS SHALL record the signed body up to 64 KiB. Metadata SHALL NOT include content.
 
 #### Scenario: Command with output
 
@@ -31,8 +31,13 @@ ExOS SHALL journal every governed request, plan, policy decision, approval reque
 
 #### Scenario: Agent read
 
-- **WHEN** an agent reads an instance's configuration through a registered read operation
+- **WHEN** an agent reads a workspace file through a registered read operation of ExOS core
 - **THEN** the journal holds the input and the complete response
+
+#### Scenario: Agent read through a provider
+
+- **WHEN** an agent reads an instance's configuration through a provider
+- **THEN** the journal holds the sealed input and the size and digest of the response, but not the response
 
 #### Scenario: Refused request
 
@@ -51,7 +56,7 @@ ExOS SHALL journal every governed request, plan, policy decision, approval reque
 
 ### Requirement: Limited content of requests without effect
 
-ExOS SHALL limit the sealed content that one caller can leave in the journal through requests that changed nothing. These are requests that a context refused, and governed writes that ended as `not_submitted` or still wait. Everything stored for such a request SHALL count, including its plan and approval previews. This limits the 64 KiB rule for refused requests further.
+ExOS SHALL limit the sealed content that one caller can leave in the journal through requests that changed nothing. These are requests that a context refused, and governed writes that ended as `not_submitted` or still wait. Reads that ran do not count. Everything stored for such a request SHALL count, including its plan and approval previews. This limits the 64 KiB rule for refused requests further.
 
 The limit SHALL be 1 MiB for each gateway and principal over the last 24 hours, unless the deployment configuration sets another. ExOS SHALL count from the journal, in the transaction that appends the content, so that neither a restart nor concurrent requests exceed it.
 
@@ -220,7 +225,15 @@ Retention SHALL have a content budget, a content age limit and a metadata age li
 
 If ExOS cannot append, it SHALL refuse new submissions with a retryable error and start no work. Before admission it SHALL reserve durable space for the operation's bounded output and require recovery of unacknowledged output across restart. The producer SHALL retain unacknowledged output until a sealed record is durable. If storage fails, ExOS SHALL pause collection at the producer before losing output. Retention SHALL NOT prune pending records.
 
+The rules on reserving, retaining and recovering output SHALL NOT apply to a read through a provider, because its response is not kept. ExOS SHALL still commit the request before it asks the provider and the outcome before it releases the response. If the outcome cannot be committed, ExOS SHALL withhold the response, and the caller reads again. After a restart ExOS SHALL close such a read without its response and SHALL NOT report a gap for it.
+
 On restart or journal recovery ExOS SHALL import pending records in order, atomically committing each entry, projection and unique import key. It SHALL remove each sealed record only after commit and SHALL NOT re-execute the operation. Missing or conflicting records SHALL prevent successful completion and trigger an operator-visible gap. When disk space is short, ExOS SHALL prune eligible content first and refuse new submissions if that is insufficient.
+
+#### Scenario: Read through a provider during a journal outage
+
+- **WHEN** a provider answers a read and the journal cannot store the outcome
+- **THEN** ExOS withholds the response and writes no output to a spool
+- **AND** after a restart the read ends without a response, and no gap is reported
 
 #### Scenario: Restart during a journal outage
 

@@ -15,6 +15,7 @@ After the ExOS MVP ships, Macus and Opsmaru need a common way to govern agent-dr
 - Serve a target-wide activity feed, `GET /activity` and its `activity` channel with a `GET /executions` snapshot, so a gateway UI can follow every visible execution on a host without polling each one.
 - At HTTP 202, claim a durable execution by dispatch ID and request digest. At admission, commit the step receipt, plan digest, intent and single-use approval together. Expose the execution ID and stage to the agent. Recover a lost MCP reply with the same caller key and query status through the gateway cassette. A governed write needs no exact input in the host configuration, but keeps a host entry for the gateway, operation and project. An agent that the owner connects later needs no change to the host: the baseline says which new principals the owner may name.
 - Qualify `incus_instance_create` first, selected by an optional `target_id` input field. While governed mode is active for a target, close every other mutating Incus path to governed credentials. The approved plan can start the container during create. Agent exec belongs to governed instance access. Agent stop and delete require separate governed contracts.
+- Offer three governed reads through the same provider: list instances, get one, and get its state. Each acts in one project and leaves out configuration values that can hold secrets.
 
 ## Capabilities
 
