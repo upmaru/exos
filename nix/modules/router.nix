@@ -36,7 +36,7 @@ let
   };
   refusal = status: code: retryable: message:
     json status { error = { inherit code message retryable; }; };
-  unavailable = refusal 503 "exos_unavailable" true "ExOS does not answer, so nothing was forwarded";
+  unavailable = refusal 503 "exos_unavailable" true "ExOS is not available, so nothing was forwarded";
 
   proxy = dial: settings: lib.recursiveUpdate {
     handler = "reverse_proxy";

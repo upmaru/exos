@@ -1,7 +1,7 @@
 defmodule ExOS.Web.WorkloadRouterTest do
   @moduledoc """
   What the router gets from core for each refusal in the `workload-router` spec, over
-  `GET /admission`. The router itself does not exist yet.
+  `GET /admission`. `nix/tests/router.nix` tests the router itself.
   """
   use ExOS.ConnCase
 

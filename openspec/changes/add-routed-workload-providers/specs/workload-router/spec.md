@@ -144,7 +144,7 @@ The router SHALL pass WebSocket and hijacked upgrades through unchanged, includi
 
 ### Requirement: No bypass and outage
 
-Every router path SHALL require admission before reaching a provider or Incus. If core is unreachable, the router SHALL return `503` with `exos_unavailable` on every host. Workloads SHALL keep running. Recovery SHALL use appliance operations without fallback. Macus SHALL test the apex in stage 1, add Docker in stage 2 and add native Incus in stage 3. At final cutover every workload path SHALL require admission.
+Every router path SHALL require admission before reaching a provider or Incus. If core is unreachable, the router SHALL return `503` with `exos_unavailable` on every host. If an admitted request was forwarded and got no answer, the router SHALL return `502` with `outcome_unknown` and SHALL NOT send it again. Workloads SHALL keep running. Recovery SHALL use appliance operations without fallback. Macus SHALL test the apex in stage 1, add Docker in stage 2 and add native Incus in stage 3. At final cutover every workload path SHALL require admission.
 
 #### Scenario: Core stops during stage 1
 
@@ -156,6 +156,11 @@ Every router path SHALL require admission before reaching a provider or Incus. I
 
 - **WHEN** core stops after Docker has switched to the router
 - **THEN** Docker and apex requests fail with `503 exos_unavailable` at the router and neither reaches a provider
+
+#### Scenario: No answer after admission
+
+- **WHEN** core admits a request and its receiver ends the connection without an answer, or is not running
+- **THEN** the client receives `502 outcome_unknown`, which is not retryable, and the receiver got the request at most once
 
 #### Scenario: Core crashed
 
