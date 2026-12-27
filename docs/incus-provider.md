@@ -34,7 +34,7 @@ The provider sends the create once and answers as soon as Incus has accepted it.
 | The answer was lost, or Incus answered with a 5xx status | `indeterminate` |
 | Incus no longer knows the operation | `indeterminate` |
 
-Incus forgets an operation five seconds after its end, and at a restart. Core should therefore read the receipt right after `accepted` and keep reading until the create ends. The provider does not look for an instance of the same name, because that does not prove who created it.
+Incus forgets an operation five seconds after its end, and at a restart. Today the provider asks about an operation only while someone reads the receipt. If nobody reads it in those seconds, for example because core is down, a create that worked becomes `indeterminate`. The provider will follow accepted operations itself before core sends it any create ([task 2.12](../openspec/changes/add-governed-incus-providers/tasks.md)). The provider does not look for an instance of the same name, because that does not prove who created it.
 
 ## Settings
 
