@@ -10,7 +10,7 @@ defmodule ExOS.Journal.EntryContentTest do
   alias ExOS.Capability.{Approval, Approvals, Audit, Budget, Registry}
   alias ExOS.Executions.Execution
   alias ExOS.Gateway.Keys
-  alias ExOS.Journal.{Content, Entry, Projection, Replay, Writer}
+  alias ExOS.Journal.{Content, Entry, Replay, Writer}
   alias ExOS.SealReader
 
   @secret "hunter2-in-the-input"
@@ -184,15 +184,22 @@ defmodule ExOS.Journal.EntryContentTest do
       refute_received {:called, _}
     end
 
-    test "recorded before nonces were required is still recovered", %{key: key} do
-      body = Map.delete(submission(), "nonce")
-      bytes = Jason.encode!(body)
-      {_, admitted} = delivery(key, "POST", "/executions", bytes)
-      id = record_legacy_receipt(admitted, body)
+    test "without a nonce is refused for a known dispatch too", %{key: key} do
+      body = submission()
 
-      assert %{"execution_id" => ^id, "stage" => "recorded"} =
-               json_response(post_body(key, "/executions", bytes), 202)
+      %{"execution_id" => id} =
+        json_response(post_body(key, "/executions", Jason.encode!(body)), 202)
 
+      assert_received {:called, _}
+      receipt = Repo.get!(Execution, id)
+
+      for body <- [Map.delete(body, "nonce"), %{body | "nonce" => "short"}] do
+        assert %{"error" => %{"code" => "invalid_submission"}} =
+                 json_response(post_body(key, "/executions", Jason.encode!(body)), 400)
+      end
+
+      assert Repo.all(Execution) == [receipt]
+      assert {:ok, _} = Replay.verify()
       refute_received {:called, _}
     end
   end
@@ -550,36 +557,6 @@ defmodule ExOS.Journal.EntryContentTest do
       plain = :crypto.hash(:sha256, open_content(entry)) |> Base.encode16(case: :lower)
       refute dump =~ plain
     end
-  end
-
-  # What the previous release wrote for a new submission.
-  defp record_legacy_receipt(%{assertion: a, journal_sequence: sequence}, body) do
-    id = UUIDv7.generate()
-    [step] = body["steps"]
-
-    metadata =
-      step
-      |> Map.take(~w(step_id operation_id contract_version))
-      |> Map.merge(%{
-        "execution_id" => id,
-        "admission_sequence" => sequence,
-        "dispatch_id" => body["dispatch_id"],
-        "request_sha256" => a.body.sha256,
-        "deadline" => a.deadline
-      })
-
-    attrs =
-      a
-      |> Map.take([:gateway, :principal, :target])
-      |> Map.merge(%{kind: "execution_recorded", metadata: metadata})
-
-    {:ok, _} =
-      Writer.run(fn ->
-        {:ok, _} = Journal.append_in_transaction(attrs, now())
-        {:ok, Repo.insert!(Projection.load(Execution, id))}
-      end)
-
-    id
   end
 
   defp post_body(key, path, bytes) do

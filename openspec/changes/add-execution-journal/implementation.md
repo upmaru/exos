@@ -127,12 +127,11 @@ A caller seals with [Content.seal/1](../../../lib/exos/journal/content.ex) befor
 
 [Content.with_sealed/2](../../../lib/exos/journal/content.ex) seals before the writer and seals again if the key rotates first. The [dispatcher](../../../lib/exos/dispatcher.ex) releases a response only after its entry commits.
 
-- [Entry tests](../../../test/exos/journal/entry_content_test.exs) open each kind with the reader key and compare it with what was sent and returned, including 40 KiB of output. They search a dump of every table for the input, the output, the nonce and the digest of each sealed plaintext other than the signed request. They cover a missing key, rotation before and after the handler runs, withdrawal during a read and a mutation, refused, ambiguous and oversized bodies, and a receipt from before nonces.
+- [Entry tests](../../../test/exos/journal/entry_content_test.exs) open each kind with the reader key and compare it with what was sent and returned, including 40 KiB of output. They search a dump of every table for the input, the output, the nonce and the digest of each sealed plaintext other than the signed request. They cover a missing key, rotation before and after the handler runs, withdrawal during a read and a mutation, refused, ambiguous and oversized bodies, and a missing nonce, also for a dispatch that has a receipt.
 - The [NixOS service test](../../../nix/tests/service.nix) checks the same for a signed inspection of the packaged release.
 
 The command in these tests is a fixture with a command's shape. ExOS has no governed command until the provider work, so task 2.3 repeats the check on a real one.
 
 **Open limits.**
 
-- Digests in history from before this change stay as they were. The journal is append-only.
 - A routed provider request, such as an Incus or Docker API call, uses its native body, which has no place for a nonce. Its `routed_request` digest can still confirm a guess. Settle this with [routed workload providers](../add-routed-workload-providers/design.md) before those requests are recorded in full.

@@ -237,9 +237,6 @@ defmodule ExOS.Executions do
       not can_submit?(a, step, grants) ->
         {:error, :execution_forbidden}
 
-      is_nil(step.nonce) ->
-        {:error, :invalid_submission}
-
       match?({:error, _}, request) ->
         request
 
