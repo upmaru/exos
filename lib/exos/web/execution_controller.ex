@@ -106,15 +106,16 @@ defmodule ExOS.Web.ExecutionController do
   defp receipt(e) do
     %{
       execution_id: e.id,
-      stage: e.stage,
+      stage: e.current_state,
       deadline: e.deadline,
       journal_sequence: e.journal_sequence,
-      steps: [%{step_id: e.step_id, stage: e.stage}]
+      steps: [%{step_id: e.step_id, stage: e.current_state}]
     }
     |> outcome(e)
   end
 
-  defp outcome(receipt, %{stage: stage}) when stage in ["recorded", "not_submitted"], do: receipt
+  defp outcome(receipt, %{current_state: state}) when state in ["recorded", "not_submitted"],
+    do: receipt
 
   defp outcome(receipt, e) do
     receipt = Map.put(receipt, :correlation_id, e.id)

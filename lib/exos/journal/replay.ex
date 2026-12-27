@@ -10,7 +10,7 @@ defmodule ExOS.Journal.Replay do
   alias ExOS.Capability.Approval
   alias ExOS.Executions.Execution
   alias ExOS.{Journal, Repo}
-  alias ExOS.Journal.{Cut, Entry, Projection, Writer}
+  alias ExOS.Journal.{Cut, Entry, Legacy, Projection, Writer}
 
   @maintenance [start_within: 5_000, timeout: 600_000]
 
@@ -30,7 +30,7 @@ defmodule ExOS.Journal.Replay do
     end
 
     {:ok, through} = verify_genesis()
-    {:ok, _} = project(through, :verify)
+    {:ok, _} = project(through, :legacy)
     :ok
   end
 
@@ -67,15 +67,13 @@ defmodule ExOS.Journal.Replay do
   end
 
   defp binding(Execution, m) do
-    record = Repo.get!(Execution, m["execution_id"])
     fields = Map.take(m, ~w(execution_id step_id request_sha256))
-    {"receipt_bound", Map.put(fields, "dispatch_id", record.dispatch_id)}
+    {"receipt_bound", Map.put(fields, "dispatch_id", Legacy.dispatch_id(m["execution_id"]))}
   end
 
   defp binding(Approval, m) do
-    record = Repo.get!(Approval, m["approval_id"])
     fields = Map.take(m, ~w(approval_id plan_sha256))
-    {"approval_bound", Map.put(fields, "issued_at", record.issued_at)}
+    {"approval_bound", Map.put(fields, "issued_at", Legacy.issued_at(m["approval_id"]))}
   end
 
   defp run(mode) do
@@ -120,7 +118,10 @@ defmodule ExOS.Journal.Replay do
       id = Map.fetch!(Journal.metadata(entry), key)
       expected = Projection.load(schema, id)
       if mode == :rebuild, do: Repo.insert!(expected)
-      Projection.verify!(Repo.get!(schema, id), expected)
+
+      if mode == :legacy,
+        do: Legacy.verify!(expected),
+        else: Projection.verify!(Repo.get!(schema, id), expected)
     end)
 
     count = Repo.aggregate(from(e in Entry, where: e.kind == ^kind), :count)

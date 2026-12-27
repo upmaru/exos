@@ -68,7 +68,7 @@ defmodule ExOS.Journal.RetentionTest do
       # No entry changed or left, whatever its age, and each keeps its digest.
       assert Enum.drop(documents(), -1) == before
       assert Repo.get!(Entry, first.journal_sequence).content_sha256 == Content.digest(first)
-      assert Repo.get!(Execution, old).stage == "succeeded"
+      assert Repo.get!(Execution, old).current_state == "succeeded"
       assert Replay.verify() == {:ok, tip()}
 
       # Nothing is due any more, so nothing more is written.
@@ -127,8 +127,8 @@ defmodule ExOS.Journal.RetentionTest do
       unknown = execution("unknown", ago(40), [:intent, "indeterminate"])
       :ok = Retention.sweep()
       assert stored() == []
-      assert Repo.get!(Execution, expired).stage == "not_submitted"
-      assert Repo.get!(Execution, unknown).stage == "indeterminate"
+      assert Repo.get!(Execution, expired).current_state == "not_submitted"
+      assert Repo.get!(Execution, unknown).current_state == "indeterminate"
       assert Replay.verify() == {:ok, tip()}
     end
 
@@ -237,7 +237,7 @@ defmodule ExOS.Journal.RetentionTest do
         drop_contents()
         :ok = Retention.sweep()
         assert {:ok, %{"sequence" => ^finished}} = Retention.propose_cut(host_id())
-        assert Repo.get!(Execution, id).stage == unquote(to_string(name))
+        assert Repo.get!(Execution, id).current_state == unquote(to_string(name))
       end
     end
 

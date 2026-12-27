@@ -1,14 +1,14 @@
 defmodule ExOS.Journal.Projection do
   @moduledoc """
   Reconstruct a single-step receipt or local approval from its ordered events.
-  Both normal reads and offline recovery use the same checks. A binding may
+  Writes, normal reads and offline recovery use the same checks. A binding may
   supply only the field missing from an older event, exactly once.
   """
   import Ecto.Query
 
   alias ExOS.Capability.Approval
   alias ExOS.Executions.Execution
-  alias ExOS.{Journal, Repo}
+  alias ExOS.{Journal, Lifecycle, Repo}
   alias ExOS.Journal.{Cut, Entry}
 
   @execution ~w(execution_recorded receipt_bound capability_intent capability_denied capability_outcome execution_not_submitted)
@@ -38,6 +38,34 @@ defmodule ExOS.Journal.Projection do
     |> Repo.all()
     |> project(Approval)
   end
+
+  @doc """
+  Moves a checked record inside a write of the journal writer. `append` adds the entry of
+  this `kind` and `metadata`, which also name the transition. Eventful checks the state and
+  the version first. Then the row gets what replay derives from the entry, so that the two
+  cannot differ. Without `{:ok, _}` the whole write has to roll back.
+  """
+  @spec move(struct(), String.t(), map(), (-> {:ok, Entry.t()} | {:error, term()})) ::
+          {:ok, {struct(), Entry.t()}} | {:error, term()}
+  def move(%schema{} = record, kind, metadata, append) do
+    case Lifecycle.move(record, schema.event(kind, metadata), fn _ -> append.() end) do
+      {:ok, {moved, entry}} ->
+        next = advance(record, origin(record), entry, Journal.metadata(entry))
+        fields = schema.__schema__(:fields) -- [:current_state, :lock_version]
+        moved = moved |> Ecto.Changeset.change(Map.take(next, fields)) |> Repo.update!()
+        {:ok, {moved, entry}}
+
+      {:error, reason} when reason in [:invalid_transition, :state_changed] ->
+        {:error, :journal_unavailable}
+
+      error ->
+        error
+    end
+  end
+
+  # Who asked for it. An execution has that itself, an approval only in its first entry.
+  defp origin(%Execution{} = record), do: record
+  defp origin(%Approval{request_sequence: sequence}), do: Repo.get!(Entry, sequence)
 
   def checked(schema, id) do
     # Stream joins may run outside the writer. Pin the receipt and its
@@ -167,62 +195,60 @@ defmodule ExOS.Journal.Projection do
     Map.fetch!(b, key)
   end
 
-  defp advance(%Execution{} = record, initial, entry, m) do
+  defp advance(%schema{} = record, initial, entry, m) do
+    to = Lifecycle.next_state(record, schema.event(entry.kind, m))
+    ensure!(is_binary(to))
+    record = apply_entry(record, initial, entry, m)
+    %{record | current_state: to, lock_version: record.lock_version + 1}
+  end
+
+  # What the entry has to say about the record before it, and what it adds to it.
+  defp apply_entry(%Execution{} = record, initial, entry, m) do
     same_actor!(initial, entry)
     ensure!(Map.get(m, "step_id", record.step_id) == record.step_id)
-    {stage, code} = execution_state(record, entry.kind, m)
-    %{record | stage: stage, outcome_code: code, journal_sequence: entry.sequence}
+    %{record | outcome_code: outcome(record, entry.kind, m), journal_sequence: entry.sequence}
   end
 
-  defp advance(%Approval{} = record, initial, entry, m) do
-    ensure!(
-      entry.target == initial.target and is_nil(record.expiry_sequence) and
-        is_nil(record.intent_sequence)
-    )
-
-    approval_state(record, initial, entry, m)
+  defp apply_entry(%Approval{} = record, initial, entry, m) do
+    ensure!(entry.target == initial.target)
+    approval(record, initial, entry, m)
   end
 
-  defp execution_state(%{stage: "recorded"} = r, "execution_not_submitted", m) do
+  defp outcome(r, "execution_not_submitted", m) do
     ensure!(r.deadline == m["deadline"])
-    {"not_submitted", nil}
+    nil
   end
 
-  defp execution_state(%{stage: "recorded"}, "capability_denied", %{"code" => code}),
-    do: {"denied", code}
+  defp outcome(_, "capability_denied", %{"code" => code}), do: code
 
-  defp execution_state(%{stage: "recorded"} = r, "capability_intent", m) do
+  defp outcome(r, "capability_intent", m) do
     ensure!(m["operation_id"] == r.operation_id and m["contract_version"] == r.contract_version)
-    {"running", nil}
+    nil
   end
 
-  defp execution_state(%{stage: "running", journal_sequence: seq}, "capability_outcome", %{
-         "intent_sequence" => seq,
-         "code" => code
-       }) do
-    {Execution.outcome_stage(code), if(code == "revoked", do: "unavailable", else: code)}
+  defp outcome(r, "capability_outcome", %{"intent_sequence" => intent, "code" => code}) do
+    ensure!(r.journal_sequence == intent)
+    if code == "revoked", do: "unavailable", else: code
   end
 
-  defp approval_state(%{decision: nil} = r, initial, %{kind: "approval_decided"} = e, m) do
+  defp approval(r, initial, %{kind: "approval_decided"} = e, m) do
     ensure!(m["request_sequence"] == r.request_sequence and m["plan_sha256"] == r.plan_sha256)
-    ensure!(e.principal != initial.principal and m["decision"] in ["approve", "deny"])
+    ensure!(e.principal != initial.principal)
 
     %{
       r
-      | decision: m["decision"],
-        decision_sequence: e.sequence,
+      | decision_sequence: e.sequence,
         approver_gateway: e.gateway,
         approver_principal: e.principal
     }
   end
 
-  defp approval_state(%{decision: decision} = r, _, %{kind: "approval_expired"} = e, m)
-       when decision != "deny" do
+  defp approval(r, _, %{kind: "approval_expired"} = e, m) do
     ensure!(m["request_sequence"] == r.request_sequence and m["expires_at"] == r.expires_at)
     %{r | expiry_sequence: e.sequence}
   end
 
-  defp approval_state(%{decision: "approve"} = r, initial, %{kind: "capability_intent"} = e, m) do
+  defp approval(r, initial, %{kind: "capability_intent"} = e, m) do
     same_actor!(initial, e)
     ensure!(m["plan_sha256"] == r.plan_sha256 and m["decision_sequence"] == r.decision_sequence)
     %{r | intent_sequence: e.sequence}

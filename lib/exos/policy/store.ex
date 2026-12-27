@@ -31,7 +31,7 @@ defmodule ExOS.Policy.Store do
 
   import Ecto.Query
 
-  alias ExOS.{Journal, Policy, Repo}
+  alias ExOS.{Journal, Lifecycle, Policy, Repo}
   alias ExOS.Journal.{Content, Writer}
 
   alias ExOS.Policy.{
@@ -336,7 +336,7 @@ defmodule ExOS.Policy.Store do
     if open && Map.take(open, Map.keys(identity)) == identity do
       open
     else
-      if open, do: open |> Ecto.Changeset.change(ended_at: now) |> Repo.update!()
+      if open, do: end_installation(open, now)
 
       if settings.mode == :enrolled and generation_used?(settings) do
         :enrollment_ended
@@ -346,6 +346,12 @@ defmodule ExOS.Policy.Store do
         |> Repo.insert!()
       end
     end
+  end
+
+  # The selection and the entry of this transition commit together.
+  defp end_installation(open, now) do
+    {:ok, ended} = Lifecycle.transition_in_transaction(open, :system, "end")
+    ended |> Ecto.Changeset.change(ended_at: now) |> Repo.update!()
   end
 
   defp generation_used?(%{issuer: issuer, target: target, generation: generation}) do

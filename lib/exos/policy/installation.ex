@@ -8,8 +8,15 @@ defmodule ExOS.Policy.Installation do
   across restarts, until the authority confirms the current revision.
   """
   use ExOS.Schema
+  use Eventful.Transitable
+  import Ecto.Changeset
+
+  __MODULE__.PolicyInstallations
+  |> governs(:current_state, on: __MODULE__.Event, lock: :lock_version)
 
   schema "policy_installations" do
+    field :current_state, :string, default: "active"
+    field :lock_version, :integer, default: 1
     field :mode, Ecto.Enum, values: [:baseline, :enrolled, :standalone]
     field :issuer, :string
     field :target, :string

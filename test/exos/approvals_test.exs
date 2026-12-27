@@ -277,7 +277,7 @@ defmodule ExOS.ApprovalsTest do
     assert {:error, :approval_required} = Approvals.decide(@owner, pending, :approve)
     assert {:error, %{code: :approval_required}} = execute(id)
     assert is_nil(Repo.get!(Approval, id).intent_sequence)
-    assert is_nil(Repo.get!(Approval, pending.approval_id).decision)
+    assert Repo.get!(Approval, pending.approval_id).current_state == "pending"
     untouched()
   end
 
@@ -423,7 +423,8 @@ defmodule ExOS.ApprovalsTest do
 
     assert [{:ok, {:ok, winner}}] = Enum.filter(results, &match?({:ok, {:ok, _}}, &1))
     assert {:ok, {:error, :approval_required}} in results
-    assert Repo.get!(Approval, plan.approval_id).decision == Atom.to_string(winner)
+    state = Map.fetch!(%{approve: "approved", deny: "denied"}, winner)
+    assert Repo.get!(Approval, plan.approval_id).current_state == state
     assert {:ok, 3} = Journal.verify_chain()
     untouched()
   end

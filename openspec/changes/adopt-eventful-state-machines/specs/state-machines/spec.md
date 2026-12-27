@@ -43,6 +43,11 @@ A transition and its journal entry SHALL commit in one transaction, so that neit
 - **WHEN** a write moves one record and the transition of a second one is refused
 - **THEN** neither record moves and the journal has no entry of either.
 
+#### Scenario: One entry for two records
+
+- **WHEN** an approved execution starts
+- **THEN** one entry records that its approval is consumed and that it runs, and if either cannot change, neither does and there is no entry.
+
 #### Scenario: Journal unavailable
 
 - **WHEN** the journal cannot append
@@ -51,6 +56,11 @@ A transition and its journal entry SHALL commit in one transaction, so that neit
 ### Requirement: One history
 
 The journal SHALL be the only history of a record's transitions. ExOS SHALL NOT keep a second record of them. The entry of a transition SHALL be append-only, enforced by the database, and its metadata SHALL NOT hold secrets, sealed keys, prompts, task content or `execute` inputs and results.
+
+#### Scenario: Rebuild
+
+- **WHEN** the rows of executions and approvals are lost and rebuilt from the journal
+- **THEN** each has the state, version and other values it had before.
 
 #### Scenario: Tamper
 

@@ -155,7 +155,7 @@ defmodule ExOS.Executions.Snapshot do
         join: e in Entry,
         on: fragment("json_extract(?, '$.execution_id')", e.metadata) == x.id,
         where: e.kind == "execution_recorded" and e.sequence <= ^sequence,
-        where: x.stage in @unresolved or x.journal_sequence > ^sequence,
+        where: x.current_state in @unresolved or x.journal_sequence > ^sequence,
         where: x.id > ^last,
         order_by: x.id,
         limit: ^limit,
@@ -166,7 +166,7 @@ defmodule ExOS.Executions.Snapshot do
   defp finished(access, before, limit) do
     Repo.all(
       from x in Visibility.executions(access),
-        where: x.stage not in @unresolved and x.journal_sequence < ^before,
+        where: x.current_state not in @unresolved and x.journal_sequence < ^before,
         order_by: [desc: x.journal_sequence],
         limit: ^limit,
         select: {x.id, x.journal_sequence}

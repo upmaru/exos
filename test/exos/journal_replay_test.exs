@@ -4,7 +4,7 @@ defmodule ExOS.JournalReplayTest do
   alias ExOS.Capability.Approval
   alias ExOS.{Executions, Journal, UUIDv7}
   alias ExOS.Executions.{Events, Execution}
-  alias ExOS.Journal.{Entry, Replay, Writer}
+  alias ExOS.Journal.{Entry, Replay}
 
   @actor %{target: "host", principal: "owner", gateway: "gateway"}
   @digest String.duplicate("a", 64)
@@ -73,18 +73,29 @@ defmodule ExOS.JournalReplayTest do
     {record, approval}
   end
 
-  defp upgrade do
-    Writer.run(fn ->
-      :ok = Replay.upgrade!(&Journal.append_in_transaction(&1, 110))
-      {:ok, :bound}
-    end)
+  # The two entries that the upgrade adds, see `ExOS.Journal.LegacyTest`.
+  defp bind({execution, approval}) do
+    append("receipt_bound", %{
+      "execution_id" => execution.id,
+      "step_id" => "step",
+      "request_sha256" => @digest,
+      "dispatch_id" => "original",
+      "source_sequence" => execution.journal_sequence
+    })
+
+    append("approval_bound", %{
+      "approval_id" => approval.id,
+      "plan_sha256" => @digest,
+      "issued_at" => 98,
+      "source_sequence" => approval.request_sequence
+    })
   end
 
   @tag :tmp_dir
   test "a stream snapshot survives a committed transition between its receipt and history queries",
        %{tmp_dir: dir} do
-    {receipt, _} = legacy()
-    {:ok, :bound} = upgrade()
+    {receipt, _} = records = legacy()
+    bind(records)
     records = Repo.all(from e in Entry, order_by: e.sequence)
 
     transition =
@@ -154,7 +165,11 @@ defmodule ExOS.JournalReplayTest do
         Repo.insert!(transition)
 
         Repo.update_all(Execution,
-          set: [stage: "not_submitted", journal_sequence: transition.sequence]
+          set: [
+            current_state: "not_submitted",
+            lock_version: 2,
+            journal_sequence: transition.sequence
+          ]
         )
       end)
 
@@ -180,20 +195,10 @@ defmodule ExOS.JournalReplayTest do
 
   def pause_read(_, _, _, _), do: :ok
 
-  test "one upgrade binds both missing values without changing any prior bytes" do
+  test "bound records are rebuilt, and without the bindings nothing is" do
     {execution, approval} = legacy()
-    old = Repo.all(from e in Entry, order_by: e.sequence)
     assert {:error, :journal_unavailable} = Replay.rebuild()
-    assert {:ok, :bound} = upgrade()
-    assert {:ok, :bound} = upgrade()
-    assert Repo.all(from e in Entry, where: e.sequence <= 3, order_by: e.sequence) == old
-
-    assert %{"source_sequence" => 2, "dispatch_id" => "original", "request_sha256" => @digest} =
-             Journal.metadata(Repo.get_by!(Entry, kind: "receipt_bound"))
-
-    assert %{"source_sequence" => 3, "issued_at" => 98} =
-             Journal.metadata(Repo.get_by!(Entry, kind: "approval_bound"))
-
+    bind({execution, approval})
     Repo.delete_all(Execution)
     Repo.delete_all(Approval)
     assert {:ok, 5} = Replay.rebuild()
@@ -202,17 +207,9 @@ defmodule ExOS.JournalReplayTest do
     assert {:ok, 5} = Replay.verify()
   end
 
-  test "a mismatched legacy record rolls back even an earlier valid binding" do
-    {record, _} = legacy()
-    Repo.update_all(Approval, set: [plan_sha256: "incorrect"])
-    assert {:error, :journal_unavailable} = upgrade()
-    assert {:ok, 3} = Journal.verify_chain()
-    assert Repo.one!(Execution) == record
-  end
-
   test "a second binding or an unrelated binding cannot redirect a dispatch" do
-    {record, _} = legacy()
-    assert {:ok, :bound} = upgrade()
+    {record, _} = records = legacy()
+    bind(records)
     original = Journal.metadata(Repo.get_by!(Entry, kind: "receipt_bound"))
     append("receipt_bound", %{original | "dispatch_id" => "second"})
     assert {:error, :journal_unavailable} = Replay.rebuild()
@@ -225,8 +222,8 @@ defmodule ExOS.JournalReplayTest do
   end
 
   test "a damaged hash or invalid metadata prevents rebuild without deleting records" do
-    {record, _} = legacy()
-    assert {:ok, :bound} = upgrade()
+    {record, _} = records = legacy()
+    bind(records)
     Repo.query!("DROP TRIGGER journal_entries_no_update")
     Repo.query!("UPDATE journal_entries SET principal = 'someone' WHERE sequence = 1")
     assert {:error, {:broken_at, 1}} = Replay.rebuild()

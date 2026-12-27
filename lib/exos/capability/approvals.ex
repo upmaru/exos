@@ -9,8 +9,6 @@ defmodule ExOS.Capability.Approvals do
   restart no pending decision can match its plan, so request a new preview.
   """
 
-  import Ecto.Query
-
   alias ExOS.{CanonicalJSON, Journal, Repo, UUIDv7}
   alias ExOS.Capability.{Approval, Audit, Budget, Governance, Policy, Registry, Schema}
   alias ExOS.Journal.{Content, Projection}
@@ -149,7 +147,7 @@ defmodule ExOS.Capability.Approvals do
   defp record_decision(approver, binding, input, id, hash, decision, content) do
     {descriptor, module, governed} = binding
 
-    with %Approval{decision: nil, plan_sha256: ^hash} = approval <-
+    with %Approval{current_state: "pending", plan_sha256: ^hash} = approval <-
            Projection.checked(Approval, id),
          {:ok, {^descriptor, ^module}} <-
            Registry.resolve(descriptor.operation_id, approver.target, input),
@@ -168,18 +166,10 @@ defmodule ExOS.Capability.Approvals do
           "plan_sha256" => hash
         })
 
-      with {:ok, entry} <- append(approver, "approval_decided", metadata, content, now) do
-        approval
-        |> Ecto.Changeset.change(
-          decision: Atom.to_string(decision),
-          decision_sequence: entry.sequence,
-          approver_gateway: approver.gateway,
-          approver_principal: approver.principal
-        )
-        |> Repo.update!()
+      append = fn -> append(approver, "approval_decided", metadata, content, now) end
 
-        {:ok, decision}
-      end
+      with {:ok, _} <- Projection.move(approval, "approval_decided", metadata, append),
+           do: {:ok, decision}
     else
       {:ok, :expired} = result -> result
       {:error, _} = error -> error
@@ -208,12 +198,12 @@ defmodule ExOS.Capability.Approvals do
   def consume(_, _, _, _, _, _, _), do: @required
 
   defp admit(context, descriptor, resources, id, hash, content, governed) do
-    with %Approval{intent_sequence: nil} = approval <- Projection.checked(Approval, id),
+    with %Approval{} = approval <- Projection.checked(Approval, id),
          true <- bind_expiry(hash, approval.expires_at) == approval.plan_sha256,
          true <- Policy.requester_granted?(context, descriptor, resources),
          {:active, now} <- check_expiry(approval, context, descriptor),
          true <-
-           approval.decision == "approve" and
+           approval.current_state == "approved" and
              approver_current?(approval, context, descriptor, resources),
          {:ok, evidence} <- Governance.admit(descriptor, governed, approval, now) do
       claim(approval, context, descriptor, content, now, evidence)
@@ -264,11 +254,11 @@ defmodule ExOS.Capability.Approvals do
   end
 
   defp check_expiry(
-         %Approval{expiry_sequence: nil, decision: decision} = approval,
+         %Approval{current_state: state} = approval,
          actor,
          descriptor
        )
-       when decision != "deny" do
+       when state in ["pending", "approved"] do
     with {:ok, latest} <- Journal.latest_recorded_at() do
       now = System.os_time(:millisecond)
       high_water = latest || 0
@@ -292,13 +282,14 @@ defmodule ExOS.Capability.Approvals do
       "request_sequence" => approval.request_sequence
     }
 
-    with {:ok, entry} <- append(actor, "approval_expired", metadata, nil, now) do
-      approval |> Ecto.Changeset.change(expiry_sequence: entry.sequence) |> Repo.update!()
-      {:ok, :expired}
-    end
+    append = fn -> append(actor, "approval_expired", metadata, nil, now) end
+
+    with {:ok, _} <- Projection.move(approval, "approval_expired", metadata, append),
+         do: {:ok, :expired}
   end
 
-  # The journal writer rolls back both the intent and projection on any error.
+  # One intent consumes the approval and starts its execution, if there is one. The journal
+  # writer rolls back the intent and both transitions on any error.
   defp claim(approval, context, descriptor, content, now, evidence) do
     metadata =
       context
@@ -310,24 +301,19 @@ defmodule ExOS.Capability.Approvals do
         "decision_sequence" => approval.decision_sequence
       })
 
-    available =
-      from a in Approval,
-        where:
-          a.id == ^approval.id and is_nil(a.intent_sequence) and is_nil(a.expiry_sequence) and
-            a.expires_at > ^now
-
     attrs =
       context
       |> Map.take([:gateway, :principal, :target])
       |> Map.merge(%{kind: "capability_intent", metadata: metadata, content: content})
 
+    append = fn -> Audit.append_and_project(attrs, now) end
+
     with true <- is_nil(context[:execution_id]) or context.live?.(),
-         {:ok, entry} <- Audit.append_and_project(attrs, now),
-         {1, _} <- Repo.update_all(available, set: [intent_sequence: entry.sequence]) do
-      {:ok, {entry, approval}}
+         {:ok, {used, entry}} <-
+           Projection.move(approval, "capability_intent", metadata, append) do
+      {:ok, {entry, used}}
     else
       false -> @required
-      {0, _} -> @required
       error -> error
     end
   end

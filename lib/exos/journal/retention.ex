@@ -259,7 +259,7 @@ defmodule ExOS.Journal.Retention do
   # because recovery only needs its metadata. Unary + lets SQLite use the index.
   @candidates """
   SELECT c.journal_sequence, octet_length(c.sealed), e.recorded_at,
-    EXISTS (SELECT 1 FROM executions AS x WHERE x.stage IN ('recorded', 'running')
+    EXISTS (SELECT 1 FROM executions AS x WHERE x.current_state IN ('recorded', 'running')
       AND x.id = json_extract(e.metadata, '$.execution_id'))
     OR EXISTS (SELECT 1 FROM capability_approvals AS a WHERE a.request_sequence = e.sequence
       AND a.intent_sequence IS NULL AND a.expires_at > ?1)

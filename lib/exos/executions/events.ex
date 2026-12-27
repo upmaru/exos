@@ -9,7 +9,8 @@ defmodule ExOS.Executions.Events do
   """
   import Ecto.Query
 
-  alias ExOS.{Executions, Journal, Repo, UUIDv7}
+  alias ExOS.Capability.Approval
+  alias ExOS.{Executions, Journal, Lifecycle, Repo, UUIDv7}
   alias ExOS.Executions.Execution
   alias ExOS.Journal.{Cut, Entry, Projection, Visibility}
 
@@ -127,7 +128,7 @@ defmodule ExOS.Executions.Events do
         where: e.sequence > ^from and e.sequence <= ^last and e.kind in @kinds,
         where: e.gateway == x.gateway and e.principal == x.principal and e.target == x.target,
         order_by: e.sequence,
-        select: {e.sequence, x.id, e.kind, fragment("json_extract(?, '$.code')", e.metadata)}
+        select: {e, x.id}
       )
       |> Repo.all()
 
@@ -135,8 +136,8 @@ defmodule ExOS.Executions.Events do
       true = Visibility.execution?(access, Projection.checked(Execution, id))
     end
 
-    for {sequence, id, kind, code} <- rows do
-      {"execution", %{sequence: sequence, execution_id: id, stage: stage(kind, code)}}
+    for {entry, id} <- rows do
+      {"execution", %{sequence: entry.sequence, execution_id: id, stage: stage(entry)}}
     end
   end
 
@@ -162,8 +163,8 @@ defmodule ExOS.Executions.Events do
     m = Journal.metadata(entry)
     approval = %{sequence: entry.sequence, approval_id: m["approval_id"]}
 
-    case {entry.kind, m["decision"]} do
-      {"approval_requested", nil} ->
+    case entry.kind do
+      "approval_requested" ->
         Map.merge(approval, %{
           status: "pending",
           operation_id: m["operation_id"],
@@ -172,20 +173,13 @@ defmodule ExOS.Executions.Events do
           expires_at: m["expires_at"]
         })
 
-      {"approval_decided", "approve"} ->
-        Map.put(approval, :status, "approved")
-
-      {"approval_decided", "deny"} ->
-        Map.put(approval, :status, "denied")
-
-      {"approval_expired", nil} ->
-        Map.put(approval, :status, "expired")
+      kind when kind in @approvals ->
+        Map.put(approval, :status, Lifecycle.state_after(Approval, Approval.event(kind, m)))
     end
   end
 
-  defp stage("execution_recorded", _), do: "recorded"
-  defp stage("execution_not_submitted", _), do: "not_submitted"
-  defp stage("capability_intent", _), do: "running"
-  defp stage("capability_denied", _), do: "denied"
-  defp stage("capability_outcome", code), do: Execution.outcome_stage(code)
+  defp stage(%Entry{kind: "execution_recorded"}), do: "recorded"
+
+  defp stage(%Entry{} = entry),
+    do: Lifecycle.state_after(Execution, Execution.event(entry.kind, Journal.metadata(entry)))
 end

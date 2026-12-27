@@ -26,12 +26,17 @@ defmodule ExOS.Lifecycle do
   @spec transition(struct(), Admitted.t() | :system, String.t()) ::
           {:ok, struct()}
           | {:error, :invalid_actor | :invalid_transition | :state_changed | :journal_unavailable}
-  def transition(record, caller, name) when is_binary(name) do
-    Writer.run(fn ->
-      with {:ok, identity} <- resolve(caller),
-           {:ok, {moved, _}} <- move(record, name, &append(&1, record, name, identity)),
-           do: {:ok, moved}
-    end)
+  def transition(record, caller, name) when is_binary(name),
+    do: Writer.run(fn -> transition_in_transaction(record, caller, name) end)
+
+  @doc "The same inside a larger write of the journal writer."
+  @spec transition_in_transaction(struct(), Admitted.t() | :system, String.t()) ::
+          {:ok, struct()}
+          | {:error, :invalid_actor | :invalid_transition | :state_changed | :journal_unavailable}
+  def transition_in_transaction(record, caller, name) when is_binary(name) do
+    with {:ok, identity} <- resolve(caller),
+         {:ok, {moved, _}} <- move(record, name, &append(&1, record, name, identity)),
+         do: {:ok, moved}
   end
 
   @doc """
@@ -59,9 +64,27 @@ defmodule ExOS.Lifecycle do
     end
   end
 
+  @doc "The state in which `name` puts this record, or nil if its graph does not allow it."
+  @spec next_state(struct(), String.t()) :: String.t() | nil
+  def next_state(%schema{current_state: from}, name) do
+    Enum.find_value(graph(schema), &if(&1.from == from and &1.via == name, do: &1.to))
+  end
+
+  @doc """
+  The state in which `name` puts a record of `schema`, for a reader who has only the entry
+  and not the state before it. No name of such a graph may lead to two states.
+  """
+  @spec state_after(module(), String.t()) :: String.t()
+  def state_after(schema, name) do
+    [state] = for %{via: ^name, to: to} <- graph(schema), uniq: true, do: to
+    state
+  end
+
+  defp graph(schema), do: governor(schema).module.all()
+  defp governor(schema), do: Enum.find(schema.governors(), &(&1.governs == :current_state))
+
   defp checked_update(%schema{} = record, name) do
-    %{via: event, lock: :lock_version} =
-      Enum.find(schema.governors(), &(&1.governs == :current_state))
+    %{via: event, lock: :lock_version} = governor(schema)
 
     case event.multi(record, %Actor{}, %{name: name, domain: schema.__schema__(:source)}) do
       {:ok, multi} ->

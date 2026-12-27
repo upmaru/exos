@@ -3,8 +3,8 @@ defmodule ExOS.Policy.StoreTest do
 
   import ExOS.PolicyFixtures
 
-  alias ExOS.{CanonicalJSON, Policy, PolicyContinuity}
-  alias ExOS.Journal.Writer
+  alias ExOS.{CanonicalJSON, Journal, Policy, PolicyContinuity}
+  alias ExOS.Journal.{Entry, Writer}
   alias ExOS.Policy.{Authority, Installation, Revision, Settings, Store}
   alias Teals.MLDSA65
 
@@ -393,6 +393,47 @@ defmodule ExOS.Policy.StoreTest do
       {other, _} = keypair()
       restart(enrolled(other))
       assert {:error, :policy_untrusted} = Store.current()
+    end
+  end
+
+  describe "another configuration" do
+    test "ends the installation with an entry of ExOS itself" do
+      start(standalone())
+      %{id: id} = installation()
+      restart(standalone())
+      assert Repo.aggregate(Entry, :count) == 0
+
+      restart(Keyword.put(standalone(), :issuer, "other"))
+      assert installation().id != id
+
+      assert %{current_state: "ended", lock_version: 2, ended_at: @now} =
+               Repo.get!(Installation, id)
+
+      assert %{kind: "transition", principal: "system:exos"} = entry = Repo.one!(Entry)
+
+      assert Journal.metadata(entry) == %{
+               "record_type" => "policy_installations",
+               "record_id" => id,
+               "name" => "end",
+               "from" => "active",
+               "to" => "ended"
+             }
+    end
+
+    test "cannot end it without that entry, and then no policy is in force" do
+      start(standalone())
+      before = installation()
+      stop_supervised!(Store)
+
+      Repo.query!("""
+      CREATE TRIGGER full BEFORE INSERT ON journal_entries
+      BEGIN SELECT RAISE(ABORT, 'no space'); END
+      """)
+
+      start(Keyword.put(standalone(), :issuer, "other"))
+      assert {:error, :policy_unavailable} = Store.current()
+      assert installation() == before
+      assert Repo.aggregate(Installation, :count) == 1
     end
   end
 
