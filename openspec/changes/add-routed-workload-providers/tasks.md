@@ -20,6 +20,8 @@ Start after `establish-nixos-vm-mvp` (as rewritten by upmaru/exos#10) qualifies 
 ## 3. Stage 1: agent operations and live data
 
 - [ ] 3.1 Move `exos-incus` from gRPC to the HTTP provider protocol, matching the updated `add-governed-incus-providers`. Verification: its receipt-fence tests pass over HTTP, including a restart after submission.
+  - Done: `exos-incus` speaks only the HTTP protocol, and its [receipt-fence tests](../../../providers/exos-incus/test/receipt_fence_test.exs) call it over the socket, including a restart after submission. They use a scripted Incus.
+  - Open: the requirements of `add-governed-incus-providers` that its tasks 2.1, 2.11 and 2.12 still list.
 - [ ] 3.2 Add the `workloads:{target}` and `workload:{target}:{project}/{name}` Channels with `workloads.read` joins, fed by the Incus event follower. Verification: snapshot, change, refused join and revocation tests.
 - [ ] 3.3 With Macus task 2.6 on isolated Apple Silicon, run search, approved create with start and live Channels through the router. Lose the reply and recover the same execution without resubmission. Record the running container, one native create, workload DNS and outage checks 7.2–7.3.
 

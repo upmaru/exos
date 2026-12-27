@@ -1,0 +1,225 @@
+defmodule ExOS.Incus.ScriptedIncus do
+  @moduledoc """
+  An Incus that only answers. It listens on HTTPS and demands a client certificate, as
+  the real one does, and records every request. Nothing is ever created.
+
+  Its state can be changed while a test runs. `:create` answers a create: a function of
+  the request's body that returns `{status, body}` or `:hang_up`.
+  """
+  @behaviour Plug
+  import Plug.Conn
+  alias ExOS.Provider.Fixture
+
+  @operation "01234567-89ab-cdef-0123-456789abcdef"
+  @image String.duplicate("a", 63) <> "1"
+  @other_image String.duplicate("a", 63) <> "2"
+
+  def operation, do: @operation
+  def image, do: @image
+  def other_image, do: @other_image
+
+  @doc "Starts one. Returns its state and the environment of a provider that uses it."
+  def start(changes \\ %{}) do
+    directory = Fixture.directory()
+    tls = identities(directory)
+    state = Map.merge(state(), changes)
+    {:ok, agent} = Agent.start_link(fn -> Map.put(state, :requests, []) end)
+    ref = make_ref()
+
+    ExUnit.Callbacks.start_supervised!(
+      {Plug.Cowboy,
+       scheme: :https,
+       plug: {__MODULE__, agent},
+       options:
+         [ref: ref, port: 0, ip: {127, 0, 0, 1}, verify: :verify_peer] ++
+           [fail_if_no_peer_cert: true, protocol_options: [idle_timeout: 60_000]] ++ tls.server},
+      id: ref
+    )
+
+    env = %{
+      "CREDENTIALS_DIRECTORY" => directory,
+      "EXOS_INCUS_URL" => "https://localhost:#{:ranch.get_port(ref)}",
+      "EXOS_INCUS_FINGERPRINT" => tls.fingerprint
+    }
+
+    %{agent: agent, env: env}
+  end
+
+  @doc "Changes the state under `path`."
+  def change(%{agent: agent}, path, value), do: Agent.update(agent, &put_in(&1, path, value))
+
+  @doc "What the state has under `path` at first."
+  def default(path), do: get_in(state(), path)
+
+  @doc "Every request so far as `{method, path, query, body}`."
+  def requests(%{agent: agent}), do: Agent.get(agent, &Enum.reverse(&1.requests))
+
+  @doc "The requests that could change something."
+  def writes(incus),
+    do: for({method, _, _, _} = write <- requests(incus), method != "GET", do: write)
+
+  @doc "Incus's answer to a create that it accepted."
+  def accepted(status \\ 103) do
+    operation = operation(status)
+
+    {202,
+     %{
+       "type" => "async",
+       "status" => "Operation created",
+       "status_code" => 100,
+       "operation" => "/1.0/operations/" <> @operation,
+       "metadata" => operation
+     }}
+  end
+
+  def refusal(status, message \\ "refused"),
+    do: {status, %{"type" => "error", "error_code" => status, "error" => message}}
+
+  def operation(status) do
+    %{
+      "id" => @operation,
+      "class" => "task",
+      "description" => "Creating instance",
+      "status" => %{103 => "Running", 200 => "Success", 400 => "Failure"}[status],
+      "status_code" => status,
+      "resources" => %{"instances" => ["/1.0/instances/web"]},
+      "metadata" => %{},
+      "may_cancel" => false,
+      "err" => if(status == 400, do: "no space left", else: ""),
+      "location" => "none"
+    }
+  end
+
+  defp state do
+    %{
+      server: %{"auth_user_method" => "tls", "auth_user_name" => "provider"},
+      certificates: %{
+        "provider" => %{"type" => "client", "restricted" => true, "projects" => ["agents"]}
+      },
+      projects: %{
+        "agents" => %{"config" => %{"restricted" => "true"}},
+        "default" => %{"config" => %{}}
+      },
+      aliases: %{"web" => @image},
+      images: %{@image => %{}, @other_image => %{}},
+      profiles: %{
+        "default" => %{
+          "config" => %{"limits.memory" => "1GiB"},
+          "devices" => %{
+            "root" => %{"type" => "disk", "path" => "/", "pool" => "default"},
+            "eth0" => %{"type" => "nic", "network" => "agents0"}
+          }
+        }
+      },
+      operations: %{@operation => 103},
+      create: fn _ -> accepted() end
+    }
+  end
+
+  @impl Plug
+  def init(agent), do: agent
+
+  @impl Plug
+  def call(conn, agent) do
+    {:ok, body, conn} = read_body(conn)
+    body = if body != "", do: Jason.decode!(body)
+    query = URI.decode_query(conn.query_string)
+    request = {conn.method, conn.request_path, query, body}
+    state = Agent.get_and_update(agent, &{&1, %{&1 | requests: [request | &1.requests]}})
+
+    case answer(conn.method, tl(conn.path_info), query, body, state) do
+      :hang_up ->
+        {_, request} = conn.adapter
+        Process.exit(request.pid, :kill)
+        conn
+
+      {status, body} ->
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(status, Jason.encode!(body))
+    end
+  end
+
+  defp answer("GET", [], _, _, state) do
+    sync(
+      Map.merge(state.server, %{
+        "api_version" => "1.0",
+        "api_status" => "stable",
+        "auth" => "trusted",
+        "api_extensions" => ["projects"],
+        "environment" => %{"server" => "incus"}
+      })
+    )
+  end
+
+  defp answer("GET", ["certificates", id], _, _, state),
+    do: found(state.certificates[id], %{"name" => id, "fingerprint" => id})
+
+  defp answer("GET", ["projects", name], _, _, state),
+    do: found(state.projects[name], %{"name" => name})
+
+  defp answer("GET", ["profiles", name], _, _, state),
+    do: found(state.profiles[name], %{"name" => name})
+
+  defp answer("GET", ["images", "aliases", name], _, _, state) do
+    target = state.aliases[name]
+    found(target && %{"target" => target}, %{"name" => name, "type" => "container"})
+  end
+
+  defp answer("GET", ["images", id], _, _, state) do
+    found(state.images[id], %{
+      "fingerprint" => id,
+      "type" => "container",
+      "profiles" => ["default"],
+      "properties" => %{}
+    })
+  end
+
+  defp answer("GET", ["operations", id, "wait"], query, _, state) do
+    case state.operations[id] do
+      nil -> refusal(404, "Operation not found")
+      # The test says what the operation came to while Incus was asked to wait.
+      {:after_wait, status} -> sync(operation(if(query["timeout"] == "0", do: 103, else: status)))
+      status when is_integer(status) -> sync(operation(status))
+      answer -> answer
+    end
+  end
+
+  defp answer("POST", ["instances"], _, body, state), do: state.create.(body)
+  defp answer(_, _, _, _, _), do: refusal(404, "not found")
+
+  defp found(nil, _), do: refusal(404, "not found")
+  defp found({_, _} = answer, _), do: answer
+  defp found(data, extra), do: sync(Map.merge(extra, data))
+
+  defp sync(metadata) do
+    {200,
+     %{"type" => "sync", "status" => "Success", "status_code" => 200, "metadata" => metadata}}
+  end
+
+  # A self-signed certificate, as Incus has, and the files that systemd would pass to
+  # the provider.
+  defp identities(directory) do
+    key = [key: {:namedCurve, :secp256r1}, digest: :sha256]
+    name = {:Extension, {2, 5, 29, 17}, false, [dNSName: ~c"localhost"]}
+    server = :public_key.pkix_test_root_cert(~c"incus", [extensions: [name]] ++ key)
+
+    %{server_config: trust, client_config: client} =
+      :public_key.pkix_test_data(%{
+        server_chain: %{root: key, intermediates: [], peer: key},
+        client_chain: %{root: key, intermediates: [], peer: key}
+      })
+
+    {type, der} = client[:key]
+    entry = &:public_key.pem_encode([{&1, &2, :not_encrypted}])
+    File.write!(Path.join(directory, "incus-client.crt"), entry.(:Certificate, client[:cert]))
+    File.write!(Path.join(directory, "incus-client.key"), entry.(type, der))
+
+    %{
+      server: [cert: server.cert, key: der(server.key), cacerts: trust[:cacerts]],
+      fingerprint: Base.encode16(:crypto.hash(:sha256, server.cert), case: :lower)
+    }
+  end
+
+  defp der(key), do: {:ECPrivateKey, :public_key.der_encode(:ECPrivateKey, key)}
+end

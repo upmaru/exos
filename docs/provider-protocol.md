@@ -1,8 +1,8 @@
 # Provider protocol
 
-ExOS core talks to a provider, such as the planned `exos-incus`, with HTTP/1.1 and JSON over the provider's private Unix socket. The Mix project in [`providers/sdk`](../providers/sdk) (`exos_provider`) implements the provider's side. Each provider will be a Mix project of its own that uses it.
+ExOS core talks to a provider, such as [`exos-incus`](incus-provider.md), with HTTP/1.1 and JSON over the provider's private Unix socket. The Mix project in [`providers/sdk`](../providers/sdk) (`exos_provider`) implements the provider's side. Each provider is a Mix project of its own that uses it.
 
-Core does not call a provider yet, and there is no provider yet except the one for tests. The requirements are in the [provider protocol spec](../openspec/changes/add-routed-workload-providers/specs/provider-protocol/spec.md).
+Core does not call a provider yet. The requirements are in the [provider protocol spec](../openspec/changes/add-routed-workload-providers/specs/provider-protocol/spec.md).
 
 ## Requests
 
@@ -133,7 +133,7 @@ The [test provider](../nix/tests/provider/lib/test_provider.ex) shows how to pas
 
 ## Manifest and cassette
 
-A provider keeps its operation contracts in code as one Tama operations profile document, with `x-exos-contract-version` on each operation. `ExOS.Provider.Bundle.build/3` writes the cassette and `manifest.json` when the provider is packaged. At start, `load!/3` stops the provider if the packaged files do not match the contracts in the code.
+A provider keeps its operation contracts in code as one Tama operations profile document, with `x-exos-contract-version` on each operation. `ExOS.Provider.Bundle.build/3` writes the cassette and `manifest.json` when the provider is packaged. The cassette is named after the provider unless `:cassette` names it. At start, `load!/3` stops the provider if the packaged files do not match the contracts in the code.
 
 ## Checks
 
