@@ -19,7 +19,7 @@ ExOS requirements in this change describe generic policy modes and a gateway con
 
 - Automatic placement, cross-host migration, workload capability registration, or a second public MCP endpoint.
 - Host VM lifecycle inside the ExOS guest or interposing ExOS on native operator and Docker protocol traffic.
-- Governing Incus operations other than `incus_instance_create` in the first slice. Governed mode closes the other write paths for governed credentials instead.
+- Governing Incus operations other than `incus_instance_create` and the three [instance reads](#9-read-instances-without-a-plan-or-receipt) in the first slice. Governed mode closes the other write paths for governed credentials instead.
 
 ## Operation history and recovery
 
@@ -357,6 +357,23 @@ Start with typed operations to publish, inspect and withdraw a Mac-local preview
 The existing Macus ingress controller applies a whole config, so the governed slice needs one writer to Caddy's private admin socket. Use one guest reconciler to own merged owner routes and governed leases, or qualify a mutually exclusive handover of that route surface. Preserve operator ownership and recovery through the same controller or an explicit handover. Serialize changes against the expected config generation and handle name collisions without replacing an existing route. On a lost reply, read back the observed route generation and reconcile it with the admitted intent. Return a usable preview URL only after the controller verifies the intended route and host access. Withdraw a preview when its verified publication disappears, its grant is revoked, or its lease expires. Bound the lease by the active authority window and enforce expiry while ExOS is unavailable. Withdraw governed routes or their dedicated listener when the controller cannot enforce leases or prove their continuity after restart or rollback. The controller records withdrawals and ExOS recovers their history from attributable evidence. [Caddy admin API](https://caddyserver.com/docs/api)
 
 Browser TLS still travels through the Macus loopback relay to Caddy in the appliance. Caddy proxies the HTTP workload over the verified guest-local publication. Raw ports remain on Incus proxy devices. The current Caddy candidate used `127.0.0.1:8444`, an explicit hostname override and a temporary public CA file. Automatic macOS DNS and owner trust, agent-governed registration, leases, and the final published appliance and package pins remain qualification gates for the preview change. Public exposure and root trust installation are separate decisions.
+
+### 9. Read instances without a plan or receipt
+
+For a governed target ExOS is the only source of agent reads (decision 3). With create alone an agent would see no instance, so Macus switches only once `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get` exist.
+
+A read goes through the same intake, policy and journal as any other step. Core sends it to the provider on [`POST /provider/reads`](../add-routed-workload-providers/design.md). Core builds the policy request itself from the operation and the project, with everything else empty. The policy decides alone. Today a host lists each operation in its own configuration too, with exact inputs and per principal, which cannot hold instance names or agents that connect later. A grant with limits never covers a read, so reads need a grant of their own, as [deployment policy](../../../docs/deployment-policy.md) already says. A contract that acts in a project names it in the input as `project`, which keeps core free of Incus knowledge.
+
+The contracts are those of `:opsmaru_incus`, except that `incus_instance_get` has no `etag` and instances have `omitted`. A list keeps the library's `limit`, native total and `truncated`.
+
+**Choices for the owner.** Merging this plan accepts them.
+
+- *A list without a project uses the one project that the caller may read.* Incus would use `default`, which agents on Macus will not have, so their first request would fail. If there are several, the refusal names them. Rejected: merging the lists of all allowed projects, because one read would then need several decisions and could succeed in part.
+- *Values of configuration are left out unless their key is known to be harmless.* An agent passes what it reads to its model, and passwords in `environment.*` are common. Names stay visible, so an agent can tell that a setting exists. Rejected: returning everything, as Macus does today, and hiding a list of known secret keys, because a new key would then be shown. The cost is that an agent cannot check a value such as a disk's `source`. The owner still sees everything with the native client.
+
+An instance's name, description, addresses and image properties are returned. Do not put secrets there.
+
+The journal keeps every read with its sealed result, up to 256 KiB each. An agent that polls uses up the content budget sooner, and retention then removes older content first.
 
 ## Risks / Trade-offs
 

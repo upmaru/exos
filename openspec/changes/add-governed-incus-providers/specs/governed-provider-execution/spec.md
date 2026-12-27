@@ -336,6 +336,75 @@ A feed cursor below the latest journal cut SHALL yield an `activity_gap` error i
 - **WHEN** a gateway serves two targets
 - **THEN** each target's feed and snapshot contain only that target's executions and generation
 
+### Requirement: Governed instance reads
+
+ExOS SHALL offer `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get` as governed reads through the Incus provider. Agents SHALL submit them like any other step at `POST /executions`, without an idempotency key. The caller SHALL need the signed scope `incus.read`, which the contracts declare, and a policy grant that covers the operation, target and project. The deployment policy SHALL take the place of the host's exact-input `submit` list and of its grant for the operation, so neither is needed for a governed read. The intake's own scopes and own-history grant SHALL still apply.
+
+ExOS SHALL decide before it contacts the provider. It SHALL commit the request, the project and the policy identity to the journal before the provider is asked, and the outcome before the result is released. The input and the result SHALL be journaled as sealed content only. Events, the activity feed, logs and journal metadata SHALL NOT contain an instance name, any other part of the input except the project, or any part of the result. A read has no approval, so ExOS SHALL refuse one that the policy allows only with an approval.
+
+#### Scenario: Look-only agent lists instances
+
+- **WHEN** a caller with `incus.read` and a grant for `incus_instance_list` in one project submits the list
+- **THEN** it receives that project's instances, and the journal holds the request and the sealed result
+- **AND** the provider made no write to Incus
+
+#### Scenario: Project outside the policy
+
+- **WHEN** the input names a project that no grant for this caller and operation covers
+- **THEN** ExOS refuses and journals the denial, without contacting the provider and without saying whether the project exists
+
+#### Scenario: Feed after a read
+
+- **WHEN** an operator reader follows the activity feed while an agent reads an instance
+- **THEN** the feed shows an execution of `incus_instance_get` and its stages, and neither the instance's name nor its data
+
+#### Scenario: Read needs an approval
+
+- **WHEN** the only grant that covers a read has `approval: "always"`
+- **THEN** ExOS refuses the read and creates no approval request
+
+#### Scenario: Journal cannot append
+
+- **WHEN** the journal cannot store the request
+- **THEN** ExOS refuses the read and does not contact the provider
+
+### Requirement: One project per read
+
+Every governed instance read SHALL act in exactly one project. If the input names none, ExOS SHALL use the project for which the policy allows this caller this read, provided there is exactly one, and SHALL record it. If there are several, ExOS SHALL refuse with `project_required` and name them. It SHALL NOT fall back to Incus's `default` project, and the provider SHALL refuse a read without a project. ExOS SHALL NOT offer a list across projects.
+
+#### Scenario: One project granted
+
+- **WHEN** an agent whose grants cover one project lists instances without naming a project
+- **THEN** it receives the instances of that project, and the journal names the project
+
+#### Scenario: Several projects granted
+
+- **WHEN** the agent's grants cover two projects and it names none
+- **THEN** ExOS answers `project_required` with the names of the two, and the provider is not contacted
+
+### Requirement: Authority behind reads
+
+Before every read the Incus provider SHALL make the same check as before a plan: its certificate is restricted, the certificate covers the project, and the project is a restricted project. Otherwise it SHALL refuse without reading any instance.
+
+#### Scenario: Restriction removed
+
+- **WHEN** the project or the certificate is no longer restricted
+- **THEN** the provider refuses the read with the reason and requests no instance data
+
+### Requirement: Configuration values in reads
+
+An instance's configuration can hold passwords, such as in `environment.*`, `user.*` and `cloud-init.*`. In `config` and `expanded_config` the provider SHALL return only the values of `boot.*`, `image.*`, `limits.*` and `security.*`. In `devices` and `expanded_devices` it SHALL return only `type`, `name`, `path`, `pool`, `size`, `readonly`, `network`, `nictype`, `parent`, `hwaddr`, `ipv4.address`, `ipv6.address`, `listen` and `connect`. It SHALL list every other key by name, without its value, in `omitted` on the same instance. It SHALL NOT return the native ETag, a hash that covers the omitted values and serves only updates. The operations' descriptions SHALL say this. No scope or grant SHALL turn it off.
+
+#### Scenario: Password in the environment
+
+- **WHEN** an agent reads an instance whose configuration, or that of its profile, has `environment.DB_PASSWORD`
+- **THEN** `omitted` names the key, and its value appears neither in the answer nor in the journaled result
+
+#### Scenario: Unknown key
+
+- **WHEN** a later Incus version adds a configuration key or device option that is not listed here
+- **THEN** its name appears in `omitted` and its value does not
+
 ### Requirement: Exact native plan
 
 Before deciding a governed create, ExOS SHALL obtain from the provider a read-only, canonical plan that resolves the project, instance name, type, full image fingerprint and remote, ordered profiles with the config and devices they expand to, explicit config and devices, and start flag. ExOS SHALL evaluate policy against the plan, including expanded profile contents. The provider SHALL submit exactly the admitted plan, identified by the full image fingerprint, and SHALL refuse submission when the plan digest differs from the admitted one.
