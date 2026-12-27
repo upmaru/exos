@@ -65,10 +65,9 @@ Console and MCP reads derive a record's history (name, actor key, from, to, time
 
 ## Migration
 
-The migration drops `lifecycle_events` and `principals`. Existing journal entries and projections stay as they are.
+ExOS has not launched, so no database from before this change needs an upgrade. The two migrations that created and dropped `lifecycle_events` and `principals` never become part of a release: neither table is ever created.
 
-- It stops, and keeps both tables, if `lifecycle_events` holds any event, or if `principals` names someone whom no journal entry names. After a cut the second check does not apply, because the cut can have removed the entry.
-- Admission added every admitted principal, so a host in use has more than the seeded row. The journal names the same principals. What is lost is the row's own ID, its time and the descriptive kind, which nothing reads.
-- An ExOS from before this change needs `principals` to admit a request. On a migrated database it refuses every request with `journal_unavailable` until the newer version runs again or the migration is reversed. Nothing is lost meanwhile.
+- A database from before this change is not upgraded. It is deleted and made new.
+- ExOS refuses to start on it and changes nothing in it. At start it compares the migrations that the database has applied with its own. One that is missing between its own means an earlier implementation. One after its newest means a later version, and does not stop the start.
 
 Record-specific graphs and their migrations land with their owning features under task 2.1.
