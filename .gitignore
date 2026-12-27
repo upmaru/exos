@@ -1,6 +1,8 @@
 /_build/
 /priv/workspace
 /deps/
+/providers/*/_build/
+/providers/*/deps/
 /erl_crash.dump
 /result
 /result-*

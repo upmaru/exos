@@ -1,0 +1,73 @@
+defmodule ExOS.Provider.Server do
+  @moduledoc """
+  Everything a provider runs, as one supervisor for the provider's own tree.
+
+  Options:
+
+    * `:bundle` (required) - from `ExOS.Provider.Bundle.load!/3` or `routed/1`.
+    * `:target` and `:generation` (required) - the binding that the operator enabled.
+      A submission for another one is refused.
+    * `:state_directory` (required) - an existing directory that only the provider can
+      reach. It holds the replay guard and the outcomes that ExOS does not have yet.
+    * `:socket`, `:peers`, `:routed`, `:mode` - see `ExOS.Provider.Listener`.
+    * `:handler` - the `ExOS.Provider.Handler`, for a provider with operations.
+    * `:options` - a term for the handler's context.
+    * `:concurrency` - how many plans, submissions and lookups run at once, 32 by
+      default. More are refused, not queued.
+    * `:outcome_limit` - see `ExOS.Provider.Outcomes`.
+    * `:name` - the prefix of the registered names, this module by default.
+  """
+  use Supervisor
+  alias ExOS.Provider.{Listener, Outcomes, Receipts}
+
+  def start_link(opts) do
+    Supervisor.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+  end
+
+  @doc "The name of a provider's `ExOS.Provider.Outcomes`, for its routed handler."
+  def outcomes(name \\ __MODULE__), do: Module.concat(name, Outcomes)
+
+  @impl true
+  def init(opts) do
+    name = Keyword.get(opts, :name, __MODULE__)
+    bundle = Keyword.fetch!(opts, :bundle)
+    directory = Keyword.fetch!(opts, :state_directory)
+    [observers, work, receipts] = Enum.map([Observers, Work, Receipts], &Module.concat(name, &1))
+
+    config = %{
+      bundle: bundle,
+      binding: %{
+        "provider" => bundle.manifest["provider"],
+        "target" => Keyword.fetch!(opts, :target),
+        "generation" => Keyword.fetch!(opts, :generation)
+      },
+      handler: opts[:handler],
+      options: opts[:options],
+      observers: observers,
+      work: work,
+      receipts: receipts,
+      outcomes: outcomes(name)
+    }
+
+    listener =
+      opts
+      |> Keyword.take([:socket, :peers, :routed, :mode])
+      |> Keyword.merge(name: Module.concat(name, Listener), provider: config)
+
+    outcomes =
+      [name: config.outcomes, directory: directory, observers: observers] ++
+        if(limit = opts[:outcome_limit], do: [limit: limit], else: [])
+
+    Supervisor.init(
+      [
+        {Registry, keys: :duplicate, name: observers},
+        {Receipts, name: receipts, directory: directory, observers: observers},
+        {Outcomes, outcomes},
+        {Task.Supervisor, name: work, max_children: Keyword.get(opts, :concurrency, 32)},
+        {Listener, listener}
+      ],
+      # A new replay guard must not serve work that the old one claimed.
+      strategy: :rest_for_one
+    )
+  end
+end

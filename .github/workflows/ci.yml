@@ -39,6 +39,31 @@ jobs:
       - run: mix test --warnings-as-errors
       - run: MIX_ENV=prod mix release
 
+  provider-sdk:
+    name: Provider SDK (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: providers/sdk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: '28.5.0.10'
+          elixir-version: '1.19.7'
+      - run: mix deps.get --check-locked
+      - run: mix format --check-formatted
+      - run: mix compile --warnings-as-errors
+        env:
+          MIX_ENV: test
+      - run: mix credo --strict --config-file ../../.credo.exs
+      - run: mix test --warnings-as-errors
+
   openspec:
     name: OpenSpec
     runs-on: ubuntu-24.04

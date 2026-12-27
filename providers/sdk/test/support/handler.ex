@@ -1,0 +1,80 @@
+defmodule ExOS.Provider.TestHandler do
+  @moduledoc """
+  A provider with one operation. The test gives the answer of each callback, and
+  every call to the pretended backend is reported to it, so that it can count them.
+  """
+  @behaviour ExOS.Provider.Handler
+  alias ExOS.Provider.Digest
+
+  @doc "The operation contracts, as a provider keeps them in code."
+  def contracts do
+    object = fn properties, required ->
+      %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => required,
+        "properties" => Map.new(properties, &{&1, %{"type" => "string", "maxLength" => 64}})
+      }
+    end
+
+    content = &%{"application/json" => %{"schema" => &1}}
+
+    %{
+      "openapi" => "3.1.1",
+      "info" => %{"title" => "Test operations", "version" => "1"},
+      "x-tama-profile" => "tama-operations/1",
+      "x-tama-source" => "test_provider",
+      "paths" => %{
+        "/operations/thing_create" => %{
+          "post" => %{
+            "operationId" => "thing_create",
+            "summary" => "Create a thing",
+            "description" => "Create one thing.",
+            "x-tama-scopes" => ["things.write"],
+            "x-tama-destructive" => false,
+            "x-exos-contract-version" => "2",
+            "requestBody" => %{
+              "required" => true,
+              "content" => content.(object.(["name"], ["name"]))
+            },
+            "responses" => %{
+              "200" => %{
+                "description" => "Result",
+                "content" => content.(object.(["status"], ["status"]))
+              }
+            }
+          }
+        }
+      }
+    }
+  end
+
+  @impl true
+  def prepare("thing_create", input, context), do: call(context, :prepare, [input, context])
+
+  @impl true
+  def digest("thing_create", plan), do: Digest.of(plan)
+
+  @impl true
+  def submit("thing_create", plan, digest, context),
+    do: call(context, :submit, [plan, digest, context])
+
+  @impl true
+  def lookup("thing_create", ref, context), do: call(context, :lookup, [ref, context])
+
+  defp call(%{options: options} = context, name, args) do
+    send(options.observer, {name, args})
+    callback = Map.get(options, name, &default(name, &1, &2))
+    callback.(hd(args), context)
+  end
+
+  defp default(:prepare, input, _) do
+    plan = Map.put(input, "resolved", true)
+    {:ok, %{plan: plan, digest: Digest.of(plan), effects: %{"creates" => 1}}}
+  end
+
+  defp default(:submit, _, _),
+    do: {:completed, %{"operation_id" => "op-1"}, %{"status" => "created"}}
+
+  defp default(:lookup, _, _), do: :unavailable
+end
