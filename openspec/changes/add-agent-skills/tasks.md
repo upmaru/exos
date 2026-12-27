@@ -28,7 +28,7 @@ Start after upmaru/exos#11, #12, #5, #9, #13, #7 and #22 supply provider project
 ## 4. exos-incus delivery
 
 - [ ] 4.1 Staged, verified write and no-replace rename through the confined launcher, the marker, serialization per folder, the deadline and staging cleanup. Verification: VM tests for `installed`, `unchanged`, all three conflicts, independent integrity and source states, denied verification, `invalid_target`, `denied_by_file_rule`, `store_corrupt`, a VM refused, a container stopped mid-write and `outcome_unknown` after a dropped reply with no second rename.
-- [ ] 4.2 Isolate #13 subscription skill roots by instance UUID. Verification: VM tests of attach order, zero skills, sign-in, mount loss, restart, revocation, deletion, slot reuse by a different holder, copy and restore. Confirm no marker or staging data reaches the slot.
+- [ ] 4.2 Isolate #13 subscription skill roots by instance UUID. Verification: VM tests of attach order, non-root UID/GID ownership, zero skills, sign-in, mount loss, container restart mount ordering, revocation (`EBUSY` cleanup + non-credential slot scrub), out-of-band deletion, slot reuse by a different holder, `slot_attached` refusal on copy/snapshot, and stripped copy/restore. Confirm no marker, staging data, hook or transcript reaches or survives on the slot.
 
 - [ ] 4.3 Test #13’s combined plan with a profile and skills, changed resolution before dispatch, a mismatched active view, successful live install without a view change and a failed install before runner start. Verify no replay and task `not_run` on failure.
 

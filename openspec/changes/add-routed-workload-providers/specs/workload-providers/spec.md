@@ -8,7 +8,12 @@ Defines the native Incus and Docker providers, how routed traffic is journaled, 
 
 ### Requirement: Native Incus provider
 
-`exos-incus-gateway` SHALL serve native Incus `/1.0` using the `:opsmaru_incus` native gateway and SHALL preserve routes, queries, ETags, errors, operation identity, streaming and upgrade semantics. It SHALL run under its own user with access to `incus.sock` and no TLS client credential. Its trust store, enrollment tokens and trusted certificates SHALL be held in ExOS core's repository and keyed by the TLS client-certificate fingerprint carried in the admitted assertion. An untrusted fingerprint SHALL receive Incus's own untrusted response.
+`exos-incus-gateway` SHALL serve native Incus `/1.0` using the `:opsmaru_incus` native gateway and SHALL preserve routes, queries, ETags, errors, operation identity, streaming and upgrade semantics, subject to slot custody reservations when `add-agent-gateway` subscription sign-in slots are enabled: `exos-incus-gateway` SHALL refuse every direct operation on any `agent-auth-slot-*` custom storage volume by default (including `/files`, `/sftp`, `/nbd`, direct or profile-derived attachment, rename, copy, snapshot, backup, export and delete) with `slot_volume_reserved`; SHALL begin refusing all native HTTP `/1.0/instances/{name}/files` requests and all new `/1.0/instances/{name}/sftp` upgrades on a container with `slot_attached` **before** closing pre-existing instance SFTP sessions and attaching a slot, and SHALL continue refusing them while the slot is held (eliminating symlink bypasses on `/files` and pre-attach SFTP races); SHALL refuse instance `copy` and `snapshot create` on a slot holder with `slot_attached`; and SHALL strip any `agent-auth-slot-*` disk device and UUID-private skill overlay on copy or snapshot restore. Owner-initiated native `/1.0/instances/{name}/exec` remains permitted and its ordinary terminal stream stays sealed under `Routed traffic journaled` (an accepted risk documented in `add-agent-gateway`; only sensitive sign-in PTY sessions on `GET /agents/sign-in/{session_id}/pty` are exempt from sealing). It SHALL run under its own user with access to `incus.sock` and no TLS client credential. Its trust store, enrollment tokens and trusted certificates SHALL be held in ExOS core's repository and keyed by the TLS client-certificate fingerprint carried in the admitted assertion. An untrusted fingerprint SHALL receive Incus's own untrusted response.
+
+#### Scenario: Slot volume, holder `/files`, and instance SFTP refused on native `/1.0`
+
+- **WHEN** an owner native `/1.0` client requests `/files`, `/sftp`, `/nbd`, backup, export or profile attachment on `agent-auth-slot-*`, requests `/1.0/instances/codex-1/files` (including via a symlinked parent path) while slot 1 is attaching or held, or opens `/1.0/instances/codex-1/sftp` while slot 1 is attaching or held (or had an SFTP session open prior to attach)
+- **THEN** `exos-incus-gateway` begins refusing new `/files` and `/sftp` requests first, closes pre-existing SFTP sessions before slot attach, and refuses with `slot_volume_reserved` or `slot_attached` so no credential bytes are read or sealed via those routes.
 
 #### Scenario: Owner enrolls the Incus CLI
 
@@ -63,7 +68,13 @@ Defines the native Incus and Docker providers, how routed traffic is journaled, 
 
 ### Requirement: Routed traffic journaled
 
-ExOS SHALL journal every routed request, outcome and upgraded connection as `routed_request`, `routed_outcome` and `routed_stream` entries. Request and response bodies up to the content limit and interactive terminal streams SHALL be stored as sealed content. Larger bodies and binary transfers SHALL be recorded as SHA-256 digest and size. No routed content SHALL appear in events, the feed, journal metadata, logs or telemetry.
+ExOS SHALL journal every routed request, outcome and upgraded connection as `routed_request`, `routed_outcome` and `routed_stream` entries. Request and response bodies up to the content limit and ordinary interactive terminal streams SHALL be stored as sealed content. Larger bodies and binary transfers SHALL be recorded as SHA-256 digest and size. Sensitive sign-in PTY streams (`GET /agents/sign-in/{session_id}/pty`, `add-agent-gateway`) SHALL be exempt from stream sealing: ExOS SHALL record metadata only (open, close, owner principal, slot ID, holder UUID, exit status and byte counts) and SHALL NOT seal, store, parse, log or broadcast any PTY frame bytes. No routed content SHALL appear in events, the feed, journal metadata, logs or telemetry.
+
+#### Scenario: Sensitive sign-in PTY records metadata only while ordinary terminal seals
+
+- **WHEN** the owner completes a sensitive sign-in session over `GET /agents/sign-in/{session_id}/pty` and separately runs an ordinary interactive `incus exec` session
+- **THEN** the `incus exec` stream is stored as sealed content
+- **AND** the sign-in PTY stream records open, close, exit status and byte counts only, with zero PTY bytes in sealed content, logs or events.
 
 #### Scenario: Image pull
 

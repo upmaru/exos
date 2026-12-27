@@ -5,7 +5,7 @@ Direct orchestration depends on governed Incus create and access. Runner and mod
 ## 1. Qualification
 
 - [ ] 1.1 Qualify share mounts: an Incus disk device from `/mnt/tama-shares/<name>/<folder>` with `shift` into a container, ownership, live changes both ways, a read-only share, and a symbolic link leaving the share. Verification: VM test record with a VirtioFS stand-in.
-- [ ] 1.2 Qualify the program adapters against #24’s pinned view versions and the ACP-shaped contract (design decision 3a): pi `--mode rpc` (`prompt`, `steer`, `follow_up`, `abort`, `agent_settled`), Codex through both `codex-acp` and native `codex app-server`, and Claude Code stream-json. Verification: fixture transcripts per program, mapped to the contract's updates and stop reasons.
+- [ ] 1.2 Qualify the program adapters against #24’s pinned view versions and the ACP-shaped contract (design decision 3a): pi `--mode rpc` (`prompt`, `steer`, `follow_up`, `abort`, `agent_settled`), Codex through both `codex-acp` and native `codex app-server`, and Claude Code stream-json (verifying the exact CLI flag vector, including `--verbose`, against the pinned binary). Verification: fixture transcripts per program, mapped to the contract's updates and stop reasons.
 
 ## 2. Mounts
 
@@ -13,7 +13,7 @@ Direct orchestration depends on governed Incus create and access. Runner and mod
 
 ## 3. Runner and tasks
 
-- [ ] 3.1 Build `exos-agent-runner` with the adapter contract, the three adapters and the outbound WebSocket. Verification: tests that boot holds the runner until the approved view and provisioning prerequisites are verified, it opens no listener, reconnects without replaying commands, maps each stop reason to its task state, allows in-container tool permissions, refuses unclassified ones with `permission_unclassified`, and cancels a request open after 60 seconds.
+- [ ] 3.1 Build `exos-agent-runner` with the adapter contract, the three adapters and the outbound WebSocket. Verification: tests that boot holds the runner until the approved view and provisioning prerequisites are verified, it opens no listener, reconnects without replaying commands, maps each stop reason to its task state, handles subscription-mode invocation without relay URLs or placeholder keys and maps subscription auth errors to `auth_failed` with status re-check, allows in-container tool permissions, refuses unclassified ones with `permission_unclassified`, and cancels a request open after 60 seconds.
 - [ ] 3.2 Add the task operations, long-poll, `requested_by` checks and `agent_busy`. Verification: tests for steering, follow-up, interrupt, `runner_disconnected` and a foreign principal. Disconnect with a live child, restart core, reconnect and verify `agent_busy` until confirmed tree exit, stale event rejection and no replay.
 - [ ] 3.3 Add sealed task content with the 1 MiB cap and 24-hour deletion. Verification: tests that content expires 24 hours from each of `settled`, `failed` and `interrupted`, including across restart and delayed cleanup, and the journal holds metadata only.
 - [ ] 3.4 Add `models.providers.list`. Verification: tests that it omits keys, URLs and addresses, reports queue depth and remaining budget, and refuses without `models.read`.

@@ -137,12 +137,12 @@ ExOS SHALL implement the following inventory contract under `skills.read`. `skil
 
 ### Requirement: Skills stay with the instance
 
-Where a #13 subscription slot covers a skill directory, ExOS SHALL attach the slot first and overlay an instance-private skill root bound to the holder UUID before any program launch, even with zero requested skills. ExOS SHALL verify that binding on every skill read and write, including staging. Failure SHALL block activation with `invalid_target`. Release SHALL stop the program before detaching the private root and then the slot. No skill content or marker SHALL be stored on the slot.
+Where a #13 subscription slot covers a skill directory, ExOS SHALL scrub non-credential entries from the slot before attach, attach the slot first and overlay an instance-private skill root bound to the holder UUID before any program launch, even with zero requested skills, and verify that mount order survives container restarts. ExOS SHALL verify that binding on every skill read and write, including staging. Failure SHALL block activation with `invalid_target`. Release SHALL stop the program and task process tree before detaching the private root and then the slot, and SHALL scrub non-credential entries from the slot before marking it free. No skill content or marker SHALL be stored on the slot.
 
 #### Scenario: Slot changes hands
 
-- **WHEN** a Claude Code or Codex agent installs a skill, is revoked and another container borrows its slot with no skills requested
-- **THEN** the second agent discovers none of the first agent’s skills and the first agent’s private files remain isolated
+- **WHEN** a Claude Code or Codex agent installs a skill (and writes hooks or transcripts to its config directory), is revoked and another container borrows its slot with no skills requested
+- **THEN** the second agent discovers none of the first agent's skills, hooks or transcripts and the first agent's private skill files remain isolated
 
 #### Scenario: Missing private mount
 

@@ -100,7 +100,12 @@ ExOS SHALL enforce the effective file rules in the kernel for the whole process 
 
 ### Requirement: One enforcement point for file operations
 
-Governed file reads and writes SHALL run through the same confined launcher and rules as governed commands and SHALL NOT use the Incus file API. A read SHALL return a bounded byte range of one regular file. A write SHALL create or replace one regular file with bounded content and mode, and SHALL honor an optional expected digest of the current content.
+Governed file reads and writes SHALL run through the same confined launcher and rules as governed commands and SHALL NOT use the Incus file API. A read SHALL return a bounded byte range of one regular file. A write SHALL create or replace one regular file with bounded content and mode, and SHALL honor an optional expected digest of the current content. On any container holding an active `add-agent-gateway` subscription sign-in slot, the active slot mount path (`CODEX_HOME` or `CLAUDE_CONFIG_DIR`) SHALL be a mandatory kernel-enforced `no_access` exclusion in the confined launcher regardless of any broader file grant, returning zero credential bytes and journaling no credential content.
+
+#### Scenario: Broad file grant cannot read active subscription slot
+
+- **WHEN** an external agent holds a broad `read_write` file grant (such as `/**` or `/home/**`) on a container holding an active subscription slot and calls `incus_instance_file_read` or a governed command targeting `~/.codex/auth.json` or `~/.claude/.credentials.json`
+- **THEN** the confined launcher refuses access with zero credential bytes returned or journaled.
 
 #### Scenario: Read of a protected file through the file operation
 
