@@ -159,8 +159,12 @@ defmodule ExOS.JournalReplayTest do
       end)
 
     send(reader.pid, :resume)
-    assert {:ok, [%{stage: "recorded"}], 5, false} = Task.await(reader)
-    assert {:ok, [%{stage: "not_submitted"}], 6, false} = Events.page(a, topic, 5)
+
+    assert {:ok, %{events: [{"execution", %{stage: "recorded"}}], after: 5, more: false}} =
+             Task.await(reader)
+
+    assert {:ok, %{events: [{"execution", %{stage: "not_submitted"}}], after: 6, more: false}} =
+             Events.page(a, topic, 5)
   end
 
   def pause_read(_, _, %{source: "executions"}, {pid, parent}) when pid == self() do

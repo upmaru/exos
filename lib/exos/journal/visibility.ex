@@ -16,6 +16,8 @@ defmodule ExOS.Journal.Visibility do
   configuration, which no route can change, so an agent cannot grant it.
   """
 
+  import Ecto.Query, only: [from: 2, where: 3]
+
   alias ExOS.Capability.{Approval, Approvals, Audit, Governance, Policy, Registry}
   alias ExOS.{Executions, Journal}
   alias ExOS.Executions.Execution
@@ -44,6 +46,41 @@ defmodule ExOS.Journal.Visibility do
     if access.operator or access.own or access.approver,
       do: {:ok, access},
       else: {:error, :forbidden}
+  end
+
+  @doc """
+  What a caller could read when this was taken, to notice a later change of grants. It
+  does not cover the state of single approvals, which `entry?/2` checks.
+  """
+  @spec rights(t()) :: term()
+  def rights(%__MODULE__{operator: true}), do: :operator
+
+  def rights(%__MODULE__{caller: a} = access) do
+    grants = if access.approver, do: approvals(a), else: %{}
+    digest = :crypto.hash(:sha256, :erlang.term_to_binary(grants, [:deterministic]))
+    {access.own, access.approver, digest}
+  end
+
+  @doc "Whether the caller may read this execution, its status and all of its events."
+  @spec execution?(t(), Execution.t() | nil) :: boolean()
+  def execution?(%__MODULE__{caller: a} = access, %Execution{} = record) do
+    record.target == a.target and
+      (access.operator or
+         (access.own and record.gateway == a.gateway and record.principal == a.principal))
+  end
+
+  def execution?(_, nil), do: false
+
+  @doc "A query for the executions that `execution?/2` allows."
+  @spec executions(t()) :: Ecto.Query.t()
+  def executions(%__MODULE__{caller: a} = access) do
+    target = from x in Execution, where: x.target == ^a.target
+
+    cond do
+      access.operator -> target
+      access.own -> where(target, [x], x.gateway == ^a.gateway and x.principal == ^a.principal)
+      true -> where(target, [x], false)
+    end
   end
 
   @doc "Whether the caller may read the entry's metadata."
@@ -138,14 +175,20 @@ defmodule ExOS.Journal.Visibility do
     end
   end
 
-  defp approver?(a) do
-    grants = Application.get_env(:exos, Approvals)
+  defp approver?(a), do: "approvals.decide" in a.scopes and approvals(a) != %{}
 
-    "approvals.decide" in a.scopes and is_map(grants) and
-      Enum.any?(Map.keys(grants), fn key ->
-        match?({_, _, _, _, _}, key) and
-          Enum.take(Tuple.to_list(key), 3) == [a.gateway, a.principal, a.target]
-      end)
+  # The approval grants of this caller on the target, by operation.
+  defp approvals(a) do
+    case Application.get_env(:exos, Approvals) do
+      %{} = grants ->
+        Map.filter(grants, fn {key, _} ->
+          match?({_, _, _, _, _}, key) and
+            Enum.take(Tuple.to_list(key), 3) == [a.gateway, a.principal, a.target]
+        end)
+
+      _ ->
+        %{}
+    end
   end
 
   defp content_granted?(a) do

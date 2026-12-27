@@ -5,6 +5,7 @@ defmodule ExOS.Application do
 
   alias ExOS.Capability.Approvals
   alias ExOS.{Crypto, StateDirectory}
+  alias ExOS.Executions.Snapshot
   alias ExOS.Web.Endpoint
 
   @impl true
@@ -18,6 +19,7 @@ defmodule ExOS.Application do
 
     :ok = prepare!()
     :ok = Approvals.create_plan_key()
+    :ok = Snapshot.create_key()
 
     children = [
       ExOS.Repo,

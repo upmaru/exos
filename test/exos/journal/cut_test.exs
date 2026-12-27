@@ -200,13 +200,13 @@ defmodule ExOS.Journal.CutTest do
             {"activity:" <> host_id(), through + 1},
             {"executions:" <> kept, 0}
           ] do
-        assert {:ok, events, ^last, false} = Events.page(a, topic, cursor)
+        assert {:ok, %{events: events, after: ^last, more: false}} = Events.page(a, topic, cursor)
 
-        assert Enum.map(events, &{&1.execution_id, &1.stage}) ==
+        assert Enum.map(events, fn {"execution", e} -> {e.execution_id, e.stage} end) ==
                  [{kept, "recorded"}, {kept, "not_submitted"}]
       end
 
-      assert Events.page(a, "executions:" <> id, 0) == :error
+      assert Events.page(a, "executions:" <> id, 0) == {:error, :execution_not_found}
     end
 
     test "is unverifiable history for a reader without the bridge", %{

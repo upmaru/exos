@@ -262,12 +262,27 @@ ExOS SHALL assign each committed execution event a monotonically increasing sequ
 
 Every page SHALL use the same target feed sequence. Opaque continuation tokens SHALL bind the snapshot, caller, target and generation. ExOS SHALL recheck visibility on each page. The gateway SHALL replace its view and advance the feed cursor only after reading the final page. On expiration, a visibility change or an unavailable snapshot it SHALL discard partial results and restart with fresh authorization.
 
+Each page SHALL show the state at the snapshot's sequence, whatever was committed since. The snapshot SHALL count an indeterminate execution as unfinished. ExOS SHALL refuse a continuation with `snapshot_expired` once its term from the first page has passed, the caller's read grants differ from those of the first page, a journal cut happened since, or the token was issued to another caller, target or generation. It SHALL answer a caller without any read grant as unauthorized. A later page MAY leave out a request that has expired or that the approver can no longer decide.
+
+The feed and the snapshot SHALL show an approval request by its sequence, operation, contract version, plan digest and expiry, and SHALL NOT carry its preview. The preview is content. An authorized reader obtains it sealed from the journal at that sequence. An operator reader SHALL also receive the recorded decision or expiry.
+
 A feed cursor below the latest journal cut SHALL yield an `activity_gap` error instead of events. The error SHALL carry `pruned_through`, the last removed sequence, with the same meaning as on `GET /journal`. A cursor at or above the cut SHALL NOT yield it. ExOS SHALL compare the cursor and read the events in one database snapshot. It SHALL refuse a join with this error. If a cut overtakes a joined channel, ExOS SHALL push the same error as a `gap` event and close the channel without delivering a later event. ExOS SHALL authorize the caller first and SHALL decide from the cursor and the cut alone, never from the caller's or anyone else's removed or filtered entries. After a gap the gateway SHALL replace its view from an authorized snapshot, rejoin after the snapshot's sequence and submit nothing. If the rejoin yields another gap, it SHALL start over with a new snapshot.
 
 #### Scenario: Outstanding approvals span multiple pages
 
 - **WHEN** the cursor expires with more outstanding approval prompts than fit on one page and another approval arrives during pagination
 - **THEN** the gateway recovers every visible prompt at the snapshot sequence and replays the newer event after the final page without losing a prompt
+
+#### Scenario: Execution moves on during pagination
+
+- **WHEN** an execution that a later page will show ends after the first page was read
+- **THEN** the later page shows it as it was at the snapshot's sequence, and the feed after that sequence delivers the transition
+
+#### Scenario: Continuation no longer valid
+
+- **WHEN** the caller loses one of several read grants, a cut removes entries, or the term passes between two pages
+- **THEN** ExOS refuses the continuation with `snapshot_expired` and returns no item
+- **AND** a new first page shows only what the remaining grants allow
 
 #### Scenario: Owner follows every agent
 
@@ -282,7 +297,7 @@ A feed cursor below the latest journal cut SHALL yield an `activity_gap` error i
 #### Scenario: Approver sees a pending request
 
 - **WHEN** an assigned approver without an operator read grant subscribes and another caller's step needs approval
-- **THEN** the approver receives the approval request with its preview, plan digest and expiry, and no other events from that execution
+- **THEN** the approver receives the approval request with its plan digest and expiry and the sequence at which its preview can be read, and no other events from that execution
 
 #### Scenario: Gateway resumes the feed
 

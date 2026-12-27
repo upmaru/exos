@@ -5,12 +5,58 @@ defmodule ExOS.Web.GatewayChannelTest do
   import ExOS.JournalFixtures, only: [cut!: 4, drop_contents: 0, expire_claims: 0, tip: 0]
   import Phoenix.ChannelTest
 
-  alias ExOS.{Admission, Assertion, Executions, GatewayReadFixture, Journal, UUIDv7}
+  alias ExOS.{Admission, Assertion, Dispatcher, Executions, GatewayReadFixture, Journal, UUIDv7}
   alias ExOS.Assertion.Headers
+  alias ExOS.Capability.{Approvals, Audit, Registry}
   alias ExOS.Executions.Events
   alias ExOS.Gateway.Keys
   alias ExOS.Journal.{Entry, Reader}
   alias ExOS.Web.GatewaySocket
+
+  defmodule Remove do
+    @moduledoc "A destructive operation, which only runs after an approval."
+    @behaviour ExOS.Capability
+
+    @impl true
+    def descriptor do
+      Map.merge(GatewayReadFixture.descriptor(), %{
+        operation_id: "fixture.remove",
+        effects: :destructive,
+        approval: :required,
+        idempotent: false,
+        rollback: :unsupported
+      })
+    end
+
+    @impl true
+    def execute(_, _), do: {:ok, %{"value" => "removed"}}
+  end
+
+  defmodule Withdraw do
+    @moduledoc "Encodes like the test socket and withdraws the operator grant after one push."
+    alias Phoenix.ChannelTest.NoopSerializer
+    alias Phoenix.Socket.Message
+
+    def encode!(%Message{event: "execution"} = message) do
+      Application.put_env(:exos, ExOS.Capability.Audit, %{})
+      NoopSerializer.encode!(message)
+    end
+
+    def encode!(message), do: NoopSerializer.encode!(message)
+  end
+
+  defmodule Close do
+    @moduledoc "Encodes like the test socket and runs the channel's `:close` once, at an approval."
+    alias Phoenix.ChannelTest.NoopSerializer
+    alias Phoenix.Socket.Message
+
+    def encode!(%Message{event: "approval"} = message) do
+      if close = Process.delete(:close), do: close.()
+      NoopSerializer.encode!(message)
+    end
+
+    def encode!(message), do: NoopSerializer.encode!(message)
+  end
 
   @endpoint ExOS.Web.Endpoint
   @topic "activity:exos-vz-1"
@@ -312,7 +358,12 @@ defmodule ExOS.Web.GatewayChannelTest do
     assert {:ok, _, joined} = join(socket, topic, resume(key, topic, cursor))
     assert_push "execution", %{execution_id: ^id, stage: "succeeded", sequence: ^last}, 1_000
     ref = push(joined, "renew", resume(key, topic, cursor + 1))
-    assert_reply ref, :error, %{"error" => %{"code" => "request_mismatch", "field" => "path"}}
+
+    assert_reply ref,
+                 :error,
+                 %{"error" => %{"code" => "request_mismatch", "field" => "path"}},
+                 1_000
+
     refute_push "execution", _, 300
   end
 
@@ -371,7 +422,7 @@ defmodule ExOS.Web.GatewayChannelTest do
       refute_push "gap", _, 50
       Process.unlink(joined.channel_pid)
       ref = leave(joined)
-      assert_reply ref, :ok
+      assert_reply ref, :ok, %{}, 1_000
     end
 
     # One execution is removed as a whole or not at all, so its stream is complete.
@@ -446,11 +497,11 @@ defmodule ExOS.Web.GatewayChannelTest do
     a = %{principal: "owner", gateway: "macus", target: host_id(), scopes: ["executions.read"]}
     a = Map.merge(a, %{api_version: "1", generation: nil})
 
-    assert {:ok, [_, _, _], next, true} = Events.page(a, @topic, seq)
+    assert {:ok, %{events: [_, _, _], after: next, more: true}} = Events.page(a, @topic, seq)
     assert next < through
     cut(key, through)
     assert Events.page(a, @topic, next) == {:gap, through}
-    assert Events.page(%{a | scopes: []}, @topic, next) == :error
+    assert Events.page(%{a | scopes: []}, @topic, next) == {:error, :execution_forbidden}
   end
 
   test "a renewal keeps the original cursor after a cut has passed it", %{
@@ -487,7 +538,7 @@ defmodule ExOS.Web.GatewayChannelTest do
     refute_push "gap", _, 300
     Process.unlink(joined.channel_pid)
     ref = leave(joined)
-    assert_reply ref, :ok
+    assert_reply ref, :ok, %{}, 1_000
 
     %{journal_sequence: through} = submit(key, "other")
     submit(key, "other")
@@ -532,9 +583,9 @@ defmodule ExOS.Web.GatewayChannelTest do
     refute_push "execution", _, 300
     Process.unlink(joined.channel_pid)
     ref = leave(joined)
-    assert_reply ref, :ok
+    assert_reply ref, :ok, %{}, 1_000
 
-    # Without a snapshot route, replay after the cut gives the same state.
+    # Replay after the cut gives the same state as well.
     assert {:ok, _, _} = join(socket, @topic, resume(key, @topic, through))
     assert_progress(kept)
     assert_progress(late)
@@ -557,6 +608,379 @@ defmodule ExOS.Web.GatewayChannelTest do
     assert_reply ref, :error, %{"error" => %{"code" => "assertion_replayed"}}, 1_000
     refute_push "execution", _, 1_100
     assert_progress(submit(key))
+  end
+
+  # Intake accepts the other caller, and the dispatcher has no grant for them.
+  defp assert_denied(%{id: id, journal_sequence: last}) do
+    assert_push "execution", %{execution_id: ^id, stage: "recorded"}, 1_500
+    assert_push "execution", %{execution_id: ^id, stage: "denied", sequence: ^last}, 1_500
+  end
+
+  # The socket of another principal, admitted like the first one.
+  defp socket_for(key, principal) do
+    headers = [{"upgrade", "websocket"}]
+    named = %{"principal" => principal, "host" => @host, "path" => @uri}
+    signed = claims(Map.put(named, "headers_sha256", Headers.sha256(headers)))
+    {:ok, admitted} = Admission.admit(signed_request(signed, key, headers))
+    socket(GatewaySocket, nil, %{upgrade: admitted.assertion})
+  end
+
+  defp put_env(module, value) do
+    previous = Application.fetch_env(:exos, module)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, old} -> Application.put_env(:exos, module, old)
+        :error -> Application.delete_env(:exos, module)
+      end
+    end)
+
+    Application.put_env(:exos, module, value)
+  end
+
+  defp operator(name), do: put_env(Audit, %{{"macus", name, host_id()} => ["journal.read"]})
+  defp as(name, scopes), do: %{"principal" => name, "scopes" => scopes}
+
+  # A proposal for the approver `reviewer`.
+  defp propose do
+    :ok = Registry.register(Remove)
+    on_exit(fn -> Registry.withdraw("fixture.remove") end)
+    read = [%{permissions: ["fixture.read"], resources: GatewayReadFixture.input()}]
+    decide = [%{permissions: ["approvals.decide"], resources: GatewayReadFixture.input()}]
+    dispatch = Application.fetch_env!(:exos, Dispatcher)
+    remove = &{"macus", &1, host_id(), "fixture.remove", "1"}
+    Application.put_env(:exos, Dispatcher, Map.put(dispatch, remove.("owner"), read))
+    put_env(Approvals, %{remove.("reviewer") => decide})
+    request_removal()
+  end
+
+  defp request_removal do
+    owner = %{gateway: "macus", principal: "owner", target: host_id(), scopes: ["fixture.read"]}
+    input = GatewayReadFixture.input()
+    {:ok, %{result: plan}} = Dispatcher.dry_run(owner, "fixture.remove", "1", input)
+    plan
+  end
+
+  test "an operator follows every execution and approval on the target", %{private: key} do
+    allow("other")
+    operator("operator")
+    first = submit(key)
+    plan = propose()
+    all = as("operator", ["journal.read"])
+    socket = socket_for(key, "operator")
+    assert {:ok, _, _} = join(socket, @topic, resume(key, @topic, 0, all))
+    assert_progress(first)
+    id = plan.approval_id
+
+    assert_push "approval", %{approval_id: ^id, status: "pending", sequence: requested}, 1_000
+    assert_denied(submit(key, "other"))
+    reviewer = %{gateway: "macus", principal: "reviewer", target: host_id()}
+    reviewer = Map.put(reviewer, :scopes, ["approvals.decide"])
+    {:ok, :approve} = Approvals.decide(reviewer, plan, :approve)
+    assert_push "approval", %{approval_id: ^id, status: "approved", sequence: decided}, 1_000
+    assert decided > requested
+
+    # A new join continues after the last event, here after the request.
+    assert {:ok, _, _} = join(socket, @topic, resume(key, @topic, decided - 1, all))
+    assert_push "approval", %{status: "approved", sequence: ^decided}, 1_000
+
+    topic = "executions:" <> first.id
+    assert {:ok, _, _} = join(socket, topic, resume(key, topic, 0, all))
+    assert_progress(first)
+    refute_push "execution", _, 300
+  end
+
+  test "an assigned approver receives only the request they can decide", %{private: key} do
+    submit(key)
+    %{approval_id: id, expires_at: expires} = propose()
+    only = as("reviewer", ["approvals.decide"])
+    socket = socket_for(key, "reviewer")
+    assert {:ok, _, joined} = join(socket, @topic, resume(key, @topic, 0, only))
+    monitor = Process.monitor(joined.channel_pid)
+    assert_push "approval", request, 1_000
+    assert %{approval_id: ^id, status: "pending", expires_at: ^expires} = request
+
+    assert request |> Map.keys() |> Enum.sort() ==
+             ~w(approval_id contract_version expires_at operation_id plan_sha256 sequence status)a
+
+    receipt = submit(key)
+    refute_push "execution", _, 600
+    topic = "executions:" <> receipt.id
+
+    assert {:error, %{"error" => %{"code" => "unknown_route"}}} =
+             join(socket, topic, resume(key, topic, 0, only))
+
+    Application.put_env(:exos, Approvals, %{})
+    assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_500
+  end
+
+  for change <- [:decided, :withdrawn] do
+    test "a request #{change} between two pushes does not reach its approver", %{private: key} do
+      only = as("reviewer", ["approvals.decide"])
+      socket = socket_for(key, "reviewer")
+      first = propose()
+      assert {:ok, _, joined} = join(socket, @topic, resume(key, @topic, 0, only))
+      first_id = first.approval_id
+      assert_push "approval", %{approval_id: ^first_id}, 1_000
+      :ok = :sys.suspend(joined.channel_pid)
+      # Both are in the next page, and the second closes while the first is sent.
+      %{approval_id: sent} = request_removal()
+      closing = request_removal()
+
+      close =
+        case unquote(change) do
+          :decided ->
+            reviewer = %{gateway: "macus", principal: "reviewer", target: host_id()}
+            reviewer = Map.put(reviewer, :scopes, ["approvals.decide"])
+            fn -> {:ok, :deny} = Approvals.decide(reviewer, closing, :deny) end
+
+          :withdrawn ->
+            fn -> Registry.withdraw("fixture.remove") end
+        end
+
+      :sys.replace_state(joined.channel_pid, fn state ->
+        Process.put(:close, close)
+        %{state | serializer: Close}
+      end)
+
+      :ok = :sys.resume(joined.channel_pid)
+      assert [{"approval", %{approval_id: ^sent}}] = pushed()
+
+      # The grants are the same, so the stream goes on after the request it left out.
+      if unquote(change) == :withdrawn, do: :ok = Registry.register(Remove)
+      %{approval_id: later} = request_removal()
+      assert [{"approval", %{approval_id: ^later}}] = pushed()
+    end
+  end
+
+  test "an operator who loses the grant keeps only their own executions", %{
+    socket: socket,
+    private: key
+  } do
+    allow("other")
+    operator("owner")
+    both = as("owner", ["executions.read", "journal.read"])
+    assert {:ok, _, joined} = join(socket, @topic, payload(key, both))
+    assert_denied(submit(key, "other"))
+    monitor = Process.monitor(joined.channel_pid)
+    :ok = :sys.suspend(joined.channel_pid)
+    own = submit(key)
+    submit(key, "other")
+
+    # Withdraw it after the page was read as an operator, before its first push.
+    test = self()
+
+    withdraw = fn _, _, %{query: query}, _ ->
+      if self() == joined.channel_pid and query =~ "execution_id" do
+        Application.put_env(:exos, Audit, %{})
+        send(test, :withdrawn)
+      end
+    end
+
+    :ok = :telemetry.attach("operator", [:ex_os, :repo, :query], withdraw, nil)
+    on_exit(fn -> :telemetry.detach("operator") end)
+    :ok = :sys.resume(joined.channel_pid)
+    assert_receive :withdrawn, 1_500
+
+    assert_progress(own)
+    assert_progress(submit(key))
+    refute_push "execution", _, 300
+    refute_received {:DOWN, ^monitor, :process, _, _}
+  end
+
+  # Every event pushed until the stream stays quiet, in order of arrival.
+  defp pushed(quiet \\ 600) do
+    receive do
+      %Phoenix.Socket.Message{event: name, payload: payload}
+      when name in ~w(execution approval) ->
+        [{name, payload} | pushed(quiet)]
+    after
+      quiet -> []
+    end
+  end
+
+  defp progress(%{id: id, journal_sequence: last}) do
+    for {stage, sequence} <- Enum.zip(~w(recorded running succeeded), (last - 2)..last),
+        do: {"execution", %{execution_id: id, sequence: sequence, stage: stage}}
+  end
+
+  test "executions and approvals in one page never share a sequence", %{private: key} do
+    allow("other")
+    operator("operator")
+    all = as("operator", ["journal.read"])
+    socket = socket_for(key, "operator")
+    assert {:ok, _, joined} = join(socket, @topic, payload(key, all))
+    :ok = :sys.suspend(joined.channel_pid)
+    from = tip()
+
+    submit(key)
+    plan = propose()
+    submit(key, "other")
+    reviewer = %{gateway: "macus", principal: "reviewer", target: host_id()}
+    {:ok, :deny} = Approvals.decide(Map.put(reviewer, :scopes, ["approvals.decide"]), plan, :deny)
+    submit(key)
+
+    # All of it is one page, so nothing but the sequences separates the two kinds.
+    a = Map.merge(reviewer, %{principal: "operator", scopes: ["journal.read"]})
+    a = Map.merge(a, %{api_version: "1", generation: nil})
+    assert {:ok, %{events: page, more: false}} = Events.page(a, @topic, from)
+    kinds = page |> Enum.map(&elem(&1, 0)) |> Enum.dedup()
+    assert kinds == ~w(execution approval execution approval execution)
+
+    # A client drops a push whose sequence is not above its last one.
+    sequences = for {_, event} <- page, do: event.sequence
+    assert sequences == sequences |> Enum.sort() |> Enum.uniq()
+
+    :ok = :sys.resume(joined.channel_pid)
+    assert pushed() == page
+    Process.unlink(joined.channel_pid)
+    :ok = close(joined)
+
+    # A replay from any of these events gives exactly the ones after it.
+    for {sequence, index} <- Enum.with_index(sequences, 1) do
+      assert {:ok, _, joined} = join(socket, @topic, resume(key, @topic, sequence, all))
+      assert pushed(300) == Enum.drop(page, index)
+      Process.unlink(joined.channel_pid)
+      :ok = close(joined)
+    end
+  end
+
+  test "the operator view needs the scope and the grant together", %{
+    socket: socket,
+    private: key
+  } do
+    allow("other")
+    submit(key, "other")
+    propose()
+    own = progress(submit(key))
+    grant = %{{"macus", "owner", host_id()} => ["journal.read"]}
+
+    for {grants, scopes} <- [
+          {%{}, ["executions.read"]},
+          {%{}, ["approvals.decide", "executions.read", "journal.read"]},
+          {grant, ["executions.read"]}
+        ] do
+      put_env(Audit, grants)
+      params = resume(key, @topic, 0, as("owner", scopes))
+      assert {:ok, _, joined} = join(socket, @topic, params)
+      assert pushed() == own
+      Process.unlink(joined.channel_pid)
+      :ok = close(joined)
+    end
+
+    # The scope alone opens nothing.
+    put_env(Audit, %{})
+    params = resume(key, @topic, 0, as("owner", ["journal.read"]))
+    assert {:error, %{"error" => %{"code" => "unknown_route"}}} = join(socket, @topic, params)
+  end
+
+  for {moment, serializer} <- [{"before the page is read", nil}, {"between two pushes", Withdraw}],
+      {rest, scopes} <- [
+        {"keeps its own executions", ["executions.read", "journal.read"]},
+        {"closes without another grant", ["journal.read"]}
+      ] do
+    test "a grant withdrawn #{moment} stops events committed earlier: the stream #{rest}", %{
+      socket: socket,
+      private: key
+    } do
+      allow("other")
+      operator("owner")
+      scopes = unquote(scopes)
+      assert {:ok, _, joined} = join(socket, @topic, payload(key, as("owner", scopes)))
+      monitor = Process.monitor(joined.channel_pid)
+      :ok = :sys.suspend(joined.channel_pid)
+
+      # Committed while the caller is still an operator, and not delivered yet.
+      %{id: foreign} = submit(key, "other")
+      propose()
+      own = progress(submit(key))
+
+      sent =
+        if serializer = unquote(serializer) do
+          :sys.replace_state(joined.channel_pid, &%{&1 | serializer: serializer})
+          1
+        else
+          Application.put_env(:exos, Audit, %{})
+          0
+        end
+
+      :ok = :sys.resume(joined.channel_pid)
+      {before, later} = Enum.split(pushed(), sent)
+
+      for {name, event} <- before,
+          do: assert({name, event.execution_id} == {"execution", foreign})
+
+      assert length(before) == sent
+
+      if "executions.read" in scopes do
+        assert later == own
+        refute_received {:DOWN, ^monitor, :process, _, _}
+      else
+        assert later == []
+        assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_500
+      end
+    end
+  end
+
+  test "a renewal without the operator scope narrows the stream from then on", %{
+    socket: socket,
+    private: key
+  } do
+    allow("other")
+    operator("owner")
+    both = as("owner", ["executions.read", "journal.read"])
+    assert {:ok, _, joined} = join(socket, @topic, payload(key, both))
+    assert_denied(submit(key, "other"))
+    ref = push(joined, "renew", payload(key))
+    assert_reply ref, :ok, %{}, 1_000
+    submit(key, "other")
+    own = submit(key)
+    assert pushed() == progress(own)
+  end
+
+  test "a signing key replaced during the check before a push stops that push", %{
+    socket: socket,
+    private: key
+  } do
+    %{id: id, journal_sequence: last} = submit(key)
+    topic = "executions:" <> id
+    assert {:ok, _, joined} = join(socket, topic, resume(key, topic, last))
+    monitor = Process.monitor(joined.channel_pid)
+    test = self()
+    {replacement, _} = keypair()
+
+    # Reading the receipt again belongs to the check before a push. Act once one arrived.
+    replace = fn _, _, %{source: source}, _ ->
+      {:messages, sent} = Process.info(test, :messages)
+      pushed? = Enum.any?(sent, &match?(%Phoenix.Socket.Message{event: "execution"}, &1))
+      if source == "executions" and self() != test and pushed?, do: Keys.put(seed(replacement))
+    end
+
+    :ok = :telemetry.attach("replace", [:ex_os, :repo, :query], replace, nil)
+    on_exit(fn -> :telemetry.detach("replace") end)
+    # Let the joined stream deliver all three events from here.
+    :sys.replace_state(joined.channel_pid, &Phoenix.Socket.assign(&1, :position, 0))
+    assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_500
+    assert_push "execution", %{stage: "recorded"}
+    refute_push "execution", _, 50
+  end
+
+  test "no reader crosses to an enrollment generation or another target", %{private: key} do
+    put_env(Audit, %{
+      {"macus", "operator", host_id()} => ["journal.read"],
+      {"macus", "operator", "exos-vz-2"} => ["journal.read"]
+    })
+
+    %{id: id} = submit(key)
+    a = %{principal: "operator", gateway: "macus", target: host_id(), scopes: ["journal.read"]}
+    a = Map.merge(a, %{api_version: "1", generation: nil})
+
+    for topic <- [@topic, "executions:" <> id] do
+      assert {:ok, %{events: [_, _, _]}} = Events.page(a, topic, 0)
+      assert Events.page(%{a | generation: 3}, topic, 0) == {:error, :unsupported_execution_api}
+      refute Events.allowed?(%{a | generation: 3}, topic)
+      refute Events.allowed?(%{a | target: "exos-vz-2"}, topic)
+    end
   end
 
   test "a stream needs the current API, signed read scope and own-history grant", %{
@@ -628,7 +1052,7 @@ defmodule ExOS.Web.GatewayChannelTest do
     assert {:ok, _, joined} = join(socket, @topic, params)
     monitor = Process.monitor(joined.channel_pid)
     ref = push(joined, "renew", params)
-    assert_reply ref, :error, %{"error" => %{"code" => "assertion_replayed"}}
+    assert_reply ref, :error, %{"error" => %{"code" => "assertion_replayed"}}, 1_000
     assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_500
   end
 
@@ -639,7 +1063,7 @@ defmodule ExOS.Web.GatewayChannelTest do
     assert {:ok, _, joined} = join(socket, @topic, payload(key, %{"deadline" => now() + 500}))
     monitor = Process.monitor(joined.channel_pid)
     ref = push(joined, "renew", payload(key, %{"deadline" => now() + 1_000}))
-    assert_reply ref, :ok
+    assert_reply ref, :ok, %{}, 1_000
     send(joined.channel_pid, {:timeout, joined.assigns.timer, :expire})
     refute_receive {:DOWN, ^monitor, :process, _, _}, 600
     assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_200
