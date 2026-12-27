@@ -262,12 +262,27 @@ ExOS SHALL assign each committed execution event a monotonically increasing sequ
 
 Every page SHALL use the same target feed sequence. Opaque continuation tokens SHALL bind the snapshot, caller, target and generation. ExOS SHALL recheck visibility on each page. The gateway SHALL replace its view and advance the feed cursor only after reading the final page. On expiration, a visibility change or an unavailable snapshot it SHALL discard partial results and restart with fresh authorization.
 
+Each page SHALL show the state at the snapshot's sequence, whatever was committed since. The snapshot SHALL count an indeterminate execution as unfinished. ExOS SHALL refuse a continuation with `snapshot_expired` once its term from the first page has passed, the caller's read grants differ from those of the first page, a journal cut happened since, or the token was issued to another caller, target or generation. It SHALL answer a caller without any read grant as unauthorized. A later page MAY leave out a request that has expired or that the approver can no longer decide.
+
+The feed and the snapshot SHALL show an approval request by its sequence, operation, contract version, plan digest and expiry, and SHALL NOT carry its preview. The preview is content. An authorized reader obtains it sealed from the journal at that sequence. An operator reader SHALL also receive the recorded decision or expiry.
+
 A feed cursor below the latest journal cut SHALL yield an `activity_gap` error instead of events. The error SHALL carry `pruned_through`, the last removed sequence, with the same meaning as on `GET /journal`. A cursor at or above the cut SHALL NOT yield it. ExOS SHALL compare the cursor and read the events in one database snapshot. It SHALL refuse a join with this error. If a cut overtakes a joined channel, ExOS SHALL push the same error as a `gap` event and close the channel without delivering a later event. ExOS SHALL authorize the caller first and SHALL decide from the cursor and the cut alone, never from the caller's or anyone else's removed or filtered entries. After a gap the gateway SHALL replace its view from an authorized snapshot, rejoin after the snapshot's sequence and submit nothing. If the rejoin yields another gap, it SHALL start over with a new snapshot.
 
 #### Scenario: Outstanding approvals span multiple pages
 
 - **WHEN** the cursor expires with more outstanding approval prompts than fit on one page and another approval arrives during pagination
 - **THEN** the gateway recovers every visible prompt at the snapshot sequence and replays the newer event after the final page without losing a prompt
+
+#### Scenario: Execution moves on during pagination
+
+- **WHEN** an execution that a later page will show ends after the first page was read
+- **THEN** the later page shows it as it was at the snapshot's sequence, and the feed after that sequence delivers the transition
+
+#### Scenario: Continuation no longer valid
+
+- **WHEN** the caller loses one of several read grants, a cut removes entries, or the term passes between two pages
+- **THEN** ExOS refuses the continuation with `snapshot_expired` and returns no item
+- **AND** a new first page shows only what the remaining grants allow
 
 #### Scenario: Owner follows every agent
 
@@ -282,7 +297,7 @@ A feed cursor below the latest journal cut SHALL yield an `activity_gap` error i
 #### Scenario: Approver sees a pending request
 
 - **WHEN** an assigned approver without an operator read grant subscribes and another caller's step needs approval
-- **THEN** the approver receives the approval request with its preview, plan digest and expiry, and no other events from that execution
+- **THEN** the approver receives the approval request with its plan digest and expiry and the sequence at which its preview can be read, and no other events from that execution
 
 #### Scenario: Gateway resumes the feed
 
@@ -320,6 +335,85 @@ A feed cursor below the latest journal cut SHALL yield an `activity_gap` error i
 
 - **WHEN** a gateway serves two targets
 - **THEN** each target's feed and snapshot contain only that target's executions and generation
+
+### Requirement: Governed instance reads
+
+ExOS SHALL offer `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get` as governed reads through the Incus provider. Agents SHALL submit them like any other step at `POST /executions`, without an idempotency key. The caller SHALL need the signed scope `incus.read`, which the contracts declare, and a policy grant that covers the operation, target and project. The deployment policy SHALL take the place of the host's exact-input `submit` list and of its grant for the operation, so neither is needed for a governed read. The intake SHALL still require its own scopes, `executions.submit` and `executions.read`, and the caller's own-history grant.
+
+ExOS SHALL decide before it contacts the provider. It SHALL check the input against the contract before it records an execution. It SHALL commit the request with its sealed input, the project and the policy identity to the journal before the provider is asked. ExOS SHALL NOT keep the result. Before it releases the result, it SHALL commit the outcome with the result's size and a digest over the request's nonce and the result, so that the digest confirms no guess. A caller that lost the answer SHALL read again under a new dispatch ID. Events, the activity feed, logs and journal metadata SHALL NOT contain an instance name, any other part of the input except the project, or any part of the result. A read has no approval, so ExOS SHALL refuse one that the policy allows only with an approval.
+
+#### Scenario: Look-only agent lists instances
+
+- **WHEN** a caller with `incus.read` and a grant for `incus_instance_list` in one project submits the list
+- **THEN** it receives that project's instances, and the journal holds the sealed request and the size and digest of the result, but not the result
+- **AND** the provider made no write to Incus
+
+#### Scenario: Project outside the policy
+
+- **WHEN** the input names a project that no grant for this caller and operation covers
+- **THEN** ExOS refuses and journals the denial, without contacting the provider and without saying whether the project exists
+
+#### Scenario: Feed after a read
+
+- **WHEN** an operator reader follows the activity feed while an agent reads an instance
+- **THEN** the feed shows an execution of `incus_instance_get` and its stages, and neither the instance's name nor its data
+
+#### Scenario: Read needs an approval
+
+- **WHEN** the only grant that covers a read has `approval: "always"`
+- **THEN** ExOS refuses the read and creates no approval request
+
+#### Scenario: Journal cannot append
+
+- **WHEN** the journal cannot store the request
+- **THEN** ExOS refuses the read and does not contact the provider
+
+#### Scenario: Many reads after a create
+
+- **WHEN** an agent makes 4,000 reads with results of 256 KiB each after a governed create, on a host with a content budget of 256 MiB
+- **THEN** the create's sealed request, plan, approval preview and result are still in the journal
+
+#### Scenario: Discovery and execution agree
+
+- **WHEN** the policy grants a caller with `incus.read` one of the three reads and the host configuration has no entry for it
+- **THEN** search returns that operation and ExOS runs it, and the other two are neither found nor run
+
+### Requirement: One project per read
+
+Every governed instance read SHALL act in exactly one project. If the input names none, ExOS SHALL use the project for which the policy allows this caller this read, provided there is exactly one, and SHALL record it. If there are several, ExOS SHALL refuse with `project_required` and name them. It SHALL NOT fall back to Incus's `default` project, and the provider SHALL refuse a read without a project. ExOS SHALL NOT offer a list across projects.
+
+#### Scenario: One project granted
+
+- **WHEN** an agent whose grants cover one project lists instances without naming a project
+- **THEN** it receives the instances of that project, and the journal names the project
+
+#### Scenario: Several projects granted
+
+- **WHEN** the agent's grants cover two projects and it names none
+- **THEN** ExOS answers `project_required` with the names of the two, and the provider is not contacted
+
+### Requirement: Authority behind reads
+
+Before every read the Incus provider SHALL make the same check as before a plan: its certificate is restricted, the certificate covers the project, and the project is a restricted project. Otherwise it SHALL refuse without reading any instance.
+
+#### Scenario: Restriction removed
+
+- **WHEN** the project or the certificate is no longer restricted
+- **THEN** the provider refuses the read with the reason and requests no instance data
+
+### Requirement: Configuration values in reads
+
+An instance's configuration can hold passwords, such as in `environment.*`, `user.*` and `cloud-init.*`. In `config` and `expanded_config` the provider SHALL return only the values of `boot.*`, `image.*`, `limits.*` and `security.*`. In `devices` and `expanded_devices` it SHALL return only `type`, `name`, `path`, `pool`, `size`, `readonly`, `network`, `nictype`, `parent`, `hwaddr`, `ipv4.address`, `ipv6.address`, `listen` and `connect`. It SHALL list every other key by name, without its value, in `omitted` on the same instance. It SHALL NOT return the native ETag, a hash that covers the omitted values and serves only updates. The operations' descriptions SHALL say this. No scope or grant SHALL turn it off.
+
+#### Scenario: Password in the environment
+
+- **WHEN** an agent reads an instance whose configuration, or that of its profile, has `environment.DB_PASSWORD`
+- **THEN** `omitted` names the key, and its value appears neither in the answer nor in the journal
+
+#### Scenario: Unknown key
+
+- **WHEN** a later Incus version adds a configuration key or device option that is not listed here
+- **THEN** its name appears in `omitted` and its value does not
 
 ### Requirement: Exact native plan
 

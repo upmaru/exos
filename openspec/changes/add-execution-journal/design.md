@@ -46,7 +46,7 @@ Execution, step, approval and receipt tables are projections that ExOS updates i
 | `stage` | A step changes stage | None. Metadata carries native operation IDs |
 | `result` | A step finishes or becomes indeterminate | Complete response, including output, file contents and error bodies |
 | `capability_intent` | A registered read or approved mutation is admitted | None for a gateway submission, whose `request` holds the input. The complete input for a trusted local caller |
-| `capability_outcome` | That read or mutation ends | Complete response. None when the handler returned only an error code, which metadata holds |
+| `capability_outcome` | That read or mutation ends | Complete response. None for a [read through a provider](../add-governed-incus-providers/design.md#9-read-instances-without-a-plan-or-receipt), whose size and keyed digest are in metadata. None when the handler returned only an error code, which metadata holds |
 | `capability_denied` | A registered operation is refused before its handler runs | As for `capability_intent` |
 | `search` | ExOS answers `POST /catalog/search` for a gateway | The query and the returned operation IDs |
 | `refusal` | A request is refused, a kernel rule refuses a file access, or egress is refused | None. Metadata carries the reason |
@@ -119,6 +119,8 @@ Retention is set in the deployment configuration and can be narrowed by owner gr
 ### 8. Fail closed
 
 When SQLite cannot append, refuse new submissions with a retryable error and start no work. Prune eligible content first when storage is low. Never reclaim uncommitted output. Report storage exhaustion to the gateway and owner.
+
+A [read through a provider](../add-governed-incus-providers/design.md#9-read-instances-without-a-plan-or-receipt) has no output to keep, so this and the next paragraph do not apply to it. If its outcome cannot be committed, the response is withheld and the caller reads again.
 
 Before admitting a step, reserve durable capacity for its bounded output, completion record and sealing overhead in a protected provider spool independent of the SQLite transaction. Require a producer that can keep unacknowledged output recoverable across restart or refuse the step. Seal each output chunk to the provisioned reader key before persisting it. Persist its execution ID, step ID, attempt ID, ordinal, reader key ID, digest and length with the sealed bytes. Flush the record and its directory entry before acknowledging it to the producer. Pause the producer if the spool cannot persist another record. An in-memory queue alone cannot satisfy this contract.
 

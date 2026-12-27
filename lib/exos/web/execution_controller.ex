@@ -1,18 +1,24 @@
 defmodule ExOS.Web.ExecutionController do
-  @moduledoc "Single-step submissions and own-execution receipts for admitted gateway calls."
+  @moduledoc """
+  Single-step submissions, receipts, the target snapshot and replay of committed events
+  for admitted gateway calls.
+  """
   use Phoenix.Controller, formats: [:json], log: false
 
   alias ExOS.Admission
   alias ExOS.Admission.Error
   alias ExOS.Executions
-  alias ExOS.Web.AdmissionController
+  alias ExOS.Executions.{Events, Snapshot}
+  alias ExOS.Web.{AdmissionController, Cursor}
 
   @errors %{
     invalid_submission: {400, "expected one execution step"},
     unsupported_execution_api: {400, "unsupported version or enrollment mode"},
     execution_forbidden: {403, "execution access denied"},
     execution_not_found: {404, "execution not found"},
-    dispatch_conflict: {409, "dispatch ID is unavailable"}
+    dispatch_conflict: {409, "dispatch ID is unavailable"},
+    invalid_cursor: {400, "the query does not hold a valid cursor"},
+    snapshot_expired: {410, "start again from the first page"}
   }
 
   def create(%{assigns: %{admitted: admission}} = conn, _) do
@@ -42,6 +48,52 @@ defmodule ExOS.Web.ExecutionController do
   end
 
   def show(conn, _), do: refuse(conn, :forwarded_request_invalid)
+
+  def index(%{assigns: %{admitted: %{assertion: a}}} = conn, _) do
+    result =
+      case conn.query_string do
+        "" -> Snapshot.page(a, nil)
+        "next=" <> next when byte_size(next) in 1..4_096 -> Snapshot.page(a, next)
+        _ -> {:error, :invalid_cursor}
+      end
+
+    case result do
+      {:ok, page} ->
+        reply({:ok, %{page | executions: Enum.map(page.executions, &receipt/1)}}, conn)
+
+      error ->
+        reply(error, conn)
+    end
+  end
+
+  def events(conn, _), do: replay(conn, "executions:" <> conn.path_params["id"])
+
+  def activity(%{assigns: %{admitted: %{assertion: a}}} = conn, _),
+    do: replay(conn, "activity:" <> a.target)
+
+  # The names and payloads are those of the channel's pushes.
+  defp replay(%{assigns: %{admitted: %{assertion: a}}} = conn, topic) do
+    with {:ok, cursor} <- Cursor.parse(conn.query_string),
+         {:ok, page} <- Events.page(a, topic, cursor) do
+      events = for {name, payload} <- page.events, do: %{event: name, payload: payload}
+      {:ok, %{events: events, after: page.after, more: page.more}}
+    end
+    |> reply(conn)
+  end
+
+  # The read may have waited for the database until after the deadline.
+  defp reply({:ok, body}, conn) do
+    if conn.assigns.admitted.assertion.deadline > System.os_time(:millisecond),
+      do: conn |> put_resp_header("cache-control", "no-store") |> json(body),
+      else: refuse(conn, :assertion_expired)
+  end
+
+  defp reply({:gap, through}, conn) do
+    Admission.refused(conn.assigns.admitted, :activity_gap)
+    AdmissionController.refused(conn, Error.new(:activity_gap, pruned_through: through))
+  end
+
+  defp reply({:error, code}, conn), do: refuse(conn, code)
 
   defp submission_status(code) when code in [nil, "ok"], do: 202
   defp submission_status("invalid_input"), do: 400

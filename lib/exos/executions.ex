@@ -9,7 +9,7 @@ defmodule ExOS.Executions do
   alias ExOS.Admission.Admitted
   alias ExOS.{Capability, Dispatcher, Journal, Repo, UUIDv7}
   alias ExOS.Executions.{Execution, Submission}
-  alias ExOS.Journal.{Content, Projection, Retention}
+  alias ExOS.Journal.{Content, Projection, Retention, Visibility}
 
   def submit(%Admitted{assertion: assertion} = admission, body) do
     with {:ok, step} <- Submission.parse(body),
@@ -78,13 +78,11 @@ defmodule ExOS.Executions do
   defp lookup(assertion, id) do
     now = System.os_time(:millisecond)
 
-    with :ok <- can_read(assertion, grants(assertion)),
+    with {:ok, access} <- history(assertion),
          :ok <- check_clock(now),
          %Execution{} = execution <-
            Projection.checked(Execution, id),
-         true <-
-           execution.gateway == assertion.gateway and execution.target == assertion.target and
-             execution.principal == assertion.principal do
+         true <- Visibility.execution?(access, execution) do
       current(execution, now)
     else
       {:error, _} = error -> error
@@ -95,6 +93,23 @@ defmodule ExOS.Executions do
   @doc "Whether the signed caller can currently read its own execution history."
   def readable?(assertion) do
     protocol(assertion) == :ok and can_read(assertion, grants(assertion)) == :ok
+  end
+
+  @doc "What the signed caller may read at this moment: executions, approvals or both."
+  @spec access(map()) ::
+          {:ok, Visibility.t()} | {:error, :unsupported_execution_api | :execution_forbidden}
+  def access(assertion) do
+    with :ok <- protocol(assertion),
+         {:error, :forbidden} <- Visibility.new(assertion),
+         do: {:error, :execution_forbidden}
+  end
+
+  @doc "The same for a caller who may read executions. An approver alone may not."
+  def history(assertion) do
+    case access(assertion) do
+      {:ok, %{operator: false, own: false}} -> {:error, :execution_forbidden}
+      result -> result
+    end
   end
 
   defp protocol(%{api_version: "1", generation: nil}), do: :ok

@@ -456,9 +456,9 @@ defmodule ExOS.Web.JournalControllerTest do
     a = Map.merge(a, %{api_version: "1", generation: nil})
 
     for topic <- ["activity:" <> host_id(), "executions:" <> id] do
-      assert {:ok, [_ | _] = feed, _, _} = Events.page(a, topic, 0)
+      assert {:ok, %{events: [_ | _] = feed}} = Events.page(a, topic, 0)
 
-      for event <- feed,
+      for {"execution", event} <- feed,
           do: assert(Enum.sort(Map.keys(event)) == [:execution_id, :sequence, :stage])
     end
 
