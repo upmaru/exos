@@ -1,12 +1,17 @@
-{ config, lib, ... }:
+{ config, lib, options, ... }:
 
 # What every ExOS provider has in common on the host. The module of one provider sets
-# `services.exos.providers.<id>` and extends `systemd.services.<id>` where it needs more.
+# `services.exos.providers.<id>` and extends `systemd.services.<id>` where it needs more,
+# for example with `serviceConfig.SupplementaryGroups`.
 let
   inherit (lib) mkOption types;
 
   cfg = config.services.exos;
   enabled = lib.filterAttrs (_: provider: provider.enable) cfg.providers;
+
+  # Two definitions of one user or group merge silently, and the provider would share it.
+  # A definition of the provider's own is the only one allowed.
+  own = name: option: lib.count (definition: definition.value ? ${name}) option.definitionsWithLocations == 1;
 
   directory = name: "/run/exos-providers/${name}";
 
@@ -80,7 +85,9 @@ let
         type = types.listOf types.str;
         description = ''
           The system users that may connect to the socket. ExOS is always one. The router
-          is another if the provider has a `label`.
+          is another if the provider has a `label`. A client also reaches `/provider/...`,
+          because the provider does not tell its clients apart. The router must refuse
+          those paths itself.
         '';
       };
 
@@ -120,12 +127,12 @@ let
     } // lib.optionalAttrs (provider.bundle != null) {
       EXOS_PROVIDER_BUNDLE = "${provider.bundle}";
     };
-    # The provider asks the kernel for a peer's user ID, and NixOS assigns those of
-    # system users on the host.
+    # The provider asks the kernel for a peer's user ID. NixOS assigns those of system
+    # users on the host, so they are only known here.
     script = ''
       peers=
       for client in ${lib.escapeShellArgs (lib.unique provider.clients)}; do
-        uid=$(id -u -- "$client")
+        uid=$(id -u -- "$client") || { echo "The client $client is not a user of this host." >&2; exit 1; }
         peers="''${peers:+$peers,}$uid"
       done
       export EXOS_PROVIDER_PEERS="$peers"
@@ -170,6 +177,9 @@ in
         message = "services.exos.providers needs services.exos.enable.";
       }
     ] ++ lib.mapAttrsToList (name: _: {
+      assertion = own name options.users.users && own name options.users.groups;
+      message = "services.exos.providers.${name}: the user or group ${name} is already defined.";
+    }) enabled ++ lib.mapAttrsToList (name: _: {
       # The prefix keeps an ID from taking over another service's user. Linux allows
       # user names of at most 31 characters.
       assertion = builtins.match "exos(-[a-z0-9]+)+" name != null && lib.stringLength name <= 31;

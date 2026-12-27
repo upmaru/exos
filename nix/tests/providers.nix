@@ -23,14 +23,17 @@ let
     label = "other";
   };
 
-  # Whether NixOS accepts a set of providers. The first one is the control.
-  accepts = settings:
+  # Whether NixOS accepts a set of providers beside another module. The first use is the
+  # control.
+  accepts = acceptsWith { };
+  acceptsWith = module: settings:
     let
-      config = (import "${pkgs.path}/nixos/lib/eval-config.nix" {
+      config = (import (pkgs.path + "/nixos/lib/eval-config.nix") {
         system = null;
         modules = [
           ../modules/exos.nix
           ../modules/providers.nix
+          module
           { nixpkgs.pkgs = pkgs; services.exos = { enable = lib.mkDefault true; } // settings; }
         ];
       }).config;
@@ -48,6 +51,10 @@ assert !accepts { enable = false; providers.exos-test = first; };
 # An ID that would take over the user of another service.
 assert !accepts { providers.exos = first; };
 assert !accepts { providers.caddy = first; };
+# A user or group that something else on the host defines.
+assert !acceptsWith { users.users.exos-test.uid = 1234; } { providers.exos-test = first; };
+assert !acceptsWith { users.groups.exos-test.members = [ "nobody" ]; } { providers.exos-test = first; };
+assert acceptsWith { users.groups.exos-tests = { }; } { providers.exos-test = first; };
 assert !accepts { providers.exos-test = removeAttrs first [ "target" ]; };
 assert !accepts { providers.exos-test = first // { label = "Not.a.label"; }; };
 # A secret in the store, which every user can read.
@@ -63,6 +70,8 @@ pkgs.testers.runNixOSTest {
     services.exos.providers = {
       exos-test = first;
       exos-other = second;
+      # A client that is not a user of the host.
+      exos-stray = second // { label = null; clients = [ "ghost" ]; };
     };
     specialisation.without-other.configuration =
       { services.exos.providers.exos-other.enable = lib.mkForce false; };
@@ -125,7 +134,12 @@ pkgs.testers.runNixOSTest {
         for directory in [first, second]:
             t.assertEqual(json.loads(ask("exos", directory)), {"status": "ok"})
 
-    with subtest("A foreign process cannot open a provider socket"):
+    with subtest("A provider with an unknown client does not start"):
+        machine.wait_until_succeeds("journalctl -b -u exos-stray | grep 'The client ghost is not a user of this host.'")
+        machine.fail("systemctl is-active exos-stray")
+        machine.fail("test -e /run/exos-providers/exos-stray/http.sock")
+
+    with subtest("Neither a foreign process nor another provider can open a provider socket"):
         for user, directory in [
             ("mallory", first), ("mallory", second), ("nobody", first), ("nobody", second),
             ("exos-other", first), ("exos-test", second),

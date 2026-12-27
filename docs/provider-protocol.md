@@ -94,7 +94,7 @@ An ID starts with `exos-`. For the ID `exos-example` the host gets:
 | Credentials | `/run/credentials/exos-example.service/` | The provider only. systemd reads the source, which stays outside the Nix store. |
 | Enabled set | `/etc/exos/providers.d/exos-example.json` | Readable by everyone, written only by a new NixOS generation |
 
-Each provider has a group of its own, so it cannot reach the socket of another one. ExOS restarts when the enabled set changes, because it joins the groups at its start. It does not read the set yet.
+Each provider has a group of its own, so it cannot reach the socket of another one. The build fails if something else on the host defines that user or group. The unit does not start if a client is not a user of the host. ExOS restarts when the enabled set changes, because it joins the groups at its start. It does not read the set yet.
 
 The unit runs `<package>/bin/exos_example start` with this environment:
 
