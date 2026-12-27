@@ -102,7 +102,7 @@ let
     config.clients = [ "exos" ];
   });
 
-  # What ExOS reads of an enabled provider. It never derives a path itself.
+  # What ExOS needs to know of an enabled provider, so that it never derives a path itself.
   entry = name: provider: builtins.toJSON {
     inherit (provider) label socket target;
     generation = toString provider.generation;
@@ -198,7 +198,7 @@ in
 
     systemd.services = lib.mkMerge [
       (lib.mapAttrs unit enabled)
-      # ExOS joins the groups and reads the enabled set when it starts.
+      # ExOS joins the groups when it starts.
       { exos.restartTriggers = lib.mapAttrsToList entry enabled; }
     ];
   };
