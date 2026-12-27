@@ -84,10 +84,10 @@ let
       clients = mkOption {
         type = types.listOf types.str;
         description = ''
-          The system users that may connect to the socket. ExOS is always one. The router
-          is another if the provider has a `label`. A client also reaches `/provider/...`,
-          because the provider does not tell its clients apart. The router must refuse
-          those paths itself.
+          The system users that may connect to the socket. This module adds only `exos`.
+          The planned router module will add its own user to providers with a `label`. A
+          client also reaches `/provider/...`, because the provider does not tell its
+          clients apart. The router must refuse those paths itself.
         '';
       };
 

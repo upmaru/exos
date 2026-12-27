@@ -88,7 +88,7 @@ An ID starts with `exos-`. For the ID `exos-example` the host gets:
 
 | What | Where | Access |
 | --- | --- | --- |
-| User, group and unit | `exos-example` | The group's members are the `clients`: `exos`, and the router for a provider with a `label` |
+| User, group and unit | `exos-example` | The group's members are the `clients`. This module adds only `exos`. The planned router module will add its own user to providers with a `label`. |
 | Socket | `/run/exos-providers/exos-example/http.sock` | The provider and its clients. The directory is `0750`, the socket `0660`. |
 | State | `/var/lib/exos-example` | The provider only |
 | Credentials | `/run/credentials/exos-example.service/` | The provider only. systemd reads the source, which stays outside the Nix store. |
