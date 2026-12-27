@@ -39,7 +39,7 @@ def assertion(openssl, key, request, headers, body):
         "body": {"length": len(body), "sha256": hashlib.sha256(body).hexdigest()},
         **request.get("claims", {}),
     }
-    return sign(openssl, key, secrets.token_hex(16), **claims)
+    return sign(openssl, key, secrets.token_hex(16), changes=claims)
 
 
 def frame(text):

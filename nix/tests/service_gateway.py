@@ -17,7 +17,7 @@ def encode(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
-def sign(openssl, key, assertion_id, body=b"", **changes):
+def sign(openssl, key, assertion_id, body=b"", changes=None):
     now = time.time_ns() // 1_000_000
     claims = {
         "gateway": "macus", "key_id": "k1", "id": assertion_id, "audience": "exos-test",
@@ -36,7 +36,7 @@ def sign(openssl, key, assertion_id, body=b"", **changes):
             host="docker.macus.internal", method="GET", path="/containers/json",
             scopes=["docker.engine"], headers_sha256=hashlib.sha256(b"").hexdigest(),
         )
-    claims.update(changes)
+    claims.update(changes or {})
     payload = json.dumps(claims, sort_keys=True, separators=(",", ":")).encode()
     with tempfile.NamedTemporaryFile() as message:
         message.write(b"exos-assertion/1\x00" + payload)
