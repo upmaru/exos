@@ -78,7 +78,7 @@ defmodule ExOS.Web.GatewayChannel do
     else
       # The signed join binds its cursor, so only a new join can start elsewhere.
       {:gap, through} ->
-        if active?(socket) and Events.allowed?(a, socket.topic),
+        if Events.allowed?(a, socket.topic) and active?(socket),
           do: push(socket, "gap", Error.to_map(gap(through)))
 
         {:stop, :normal, socket}
@@ -113,16 +113,15 @@ defmodule ExOS.Web.GatewayChannel do
   defp deliver(socket, %{events: [event | rest], rights: rights} = page, position) do
     {name, payload} = event
 
-    case active?(socket) and Events.check(socket.assigns.assertion, socket.topic, event) do
-      {:ok, ^rights, readable} ->
-        if readable, do: push(socket, name, payload)
-        deliver(socket, %{page | events: rest}, payload.sequence)
-
-      {:ok, _, _} ->
-        {:reread, position}
-
-      _ ->
-        :stop
+    # The deadline and the signing key come last, because the first check reads the database.
+    with {:ok, ^rights, readable} <-
+           Events.check(socket.assigns.assertion, socket.topic, event),
+         true <- active?(socket) do
+      if readable, do: push(socket, name, payload)
+      deliver(socket, %{page | events: rest}, payload.sequence)
+    else
+      {:ok, _, _} -> {:reread, position}
+      _ -> :stop
     end
   end
 

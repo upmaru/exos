@@ -938,7 +938,7 @@ defmodule ExOS.Web.GatewayChannelTest do
     assert pushed() == progress(own)
   end
 
-  test "a signing key replaced between two pushes ends the stream before the next", %{
+  test "a signing key replaced during the check before a push stops that push", %{
     socket: socket,
     private: key
   } do
@@ -962,7 +962,7 @@ defmodule ExOS.Web.GatewayChannelTest do
     :sys.replace_state(joined.channel_pid, &Phoenix.Socket.assign(&1, :position, 0))
     assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_500
     assert_push "execution", %{stage: "recorded"}
-    refute_push "execution", %{stage: "succeeded"}, 50
+    refute_push "execution", _, 50
   end
 
   test "no reader crosses to an enrollment generation or another target", %{private: key} do
