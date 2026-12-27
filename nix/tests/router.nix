@@ -96,9 +96,12 @@ pkgs.testers.runNixOSTest {
     docker = "docker.macus.internal"
     hosts = ["macus.internal", docker, "incus.macus.internal", "localhost", "example.com"]
 
-    def send(host="macus.internal", path="/catalog", method="GET", **more):
+    def command(host="macus.internal", path="/catalog", method="GET", **more):
         request = json.dumps({"host": host, "path": path, "method": method, **more})
-        return json.loads(machine.succeed(f"${client} {router} {shlex.quote(request)}"))
+        return f"${client} {router} {shlex.quote(request)}"
+
+    def send(*request, **more):
+        return json.loads(machine.succeed(command(*request, **more)))
 
     def code(answer):
         return answer["status"], json.loads(answer["body"])["error"]["code"]
@@ -236,6 +239,19 @@ pkgs.testers.runNixOSTest {
     with subtest("A stream is passed on as it is produced"):
         answer = send(docker, "/events", read="event")
         t.assertEqual((answer["status"], answer["body"]), (200, "first\n"))
+
+    with subtest("The longest path that core accepts fits"):
+        t.assertEqual(send(path="/catalog?x=" + "a" * 8181)["status"], 200)
+
+    with subtest("An upload and an answer may stall for longer than a minute"):
+        # The answer is larger than what the sockets hold, so the router has to wait.
+        size = 300_000
+        slow = [command(docker, "/slow", "POST", size=size, pause=pause) for pause in ["body", "answer"]]
+        machine.succeed(f"{slow[0]} > /tmp/body & {slow[1]} > /tmp/answer & wait")
+        for name in ["body", "answer"]:
+            answer = json.loads(machine.succeed(f"cat /tmp/{name}"))
+            t.assertEqual(answer["status"], 200, name)
+            t.assertEqual(len(json.loads(answer["body"])["body"]), size, name)
 
     with subtest("The router's log leaves out the request"):
         # The provider breaks off its answer, which the router logs.

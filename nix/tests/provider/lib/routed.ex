@@ -29,7 +29,7 @@ defmodule ExOS.TestProvider.Routed do
   end
 
   defp answer(_, req, target) do
-    {:ok, body, req} = :cowboy_req.read_body(req)
+    {body, req} = body(req, "")
 
     received = %{
       method: :cowboy_req.method(req),
@@ -40,6 +40,13 @@ defmodule ExOS.TestProvider.Routed do
 
     headers = %{"content-type" => "application/json", "x-provider" => "answered"}
     :cowboy_req.reply(200, headers, Jason.encode!(received), req)
+  end
+
+  defp body(req, read) do
+    case :cowboy_req.read_body(req) do
+      {:ok, rest, req} -> {read <> rest, req}
+      {:more, part, req} -> body(req, read <> part)
+    end
   end
 
   defp first_event(req) do

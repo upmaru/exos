@@ -32,7 +32,9 @@ The first match applies.
 
 ExOS core knows the labels `docker` and `incus`. It refuses to admit any other host under the domain.
 
-The router removes the identity headers that a caller sends and sets those that core verified: `exos-principal`, `exos-gateway`, `exos-scopes`, `exos-target`, `exos-assertion-id`, `exos-journal-sequence` and, for a client with a certificate, `exos-client-sha256`. It also removes `x-forwarded-*`. The rest arrives as it was sent, with the assertion. Every request is sent once.
+The router removes the identity headers that a caller sends and sets those that core verified: `exos-principal`, `exos-gateway`, `exos-scopes`, `exos-target`, `exos-assertion-id`, `exos-journal-sequence` and, for a client with a certificate, `exos-client-sha256`. It also removes `x-forwarded-*`. The rest arrives as it was sent, with the assertion. Every request is sent once. A quiet upload, answer or stream may stay open.
+
+Request headers may have 64 KiB in total. A larger request gets a plain `431` from Caddy.
 
 ## When something does not answer
 

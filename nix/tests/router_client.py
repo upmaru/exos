@@ -8,6 +8,9 @@ REQUEST is a JSON object. Everything in it is optional:
     signed                             false sends no assertion
     assertion                          an assertion to send instead of a new one
     claims                             changes to the claims of the new assertion
+    size                               a body of this many letters
+    pause                              "body" waits before it sends the body, "answer"
+                                       before it reads the answer, longer than a minute
     read                               "event" stops after the first event,
                                        "websocket" sends a Phoenix heartbeat after 101
 """
@@ -19,6 +22,7 @@ import re
 import secrets
 import socket
 import sys
+import time
 
 from service_gateway import sign
 
@@ -48,11 +52,16 @@ def frame(text):
     return bytes([0x81, 0x80 | len(data)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data))
 
 
-def exchange(path, wire, read):
+def exchange(path, head, body, read, pause):
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(20)
         client.connect(path)
-        client.sendall(wire)
+        client.sendall(head)
+        if pause == "body":
+            time.sleep(70)
+        client.sendall(body)
+        if pause == "answer":
+            time.sleep(70)
         with client.makefile("rb") as stream:
             status = int(stream.readline().split()[1])
             headers = {}
@@ -81,7 +90,7 @@ def chunks(body):
 
 def main(openssl, key, path, request):
     request = {"method": "GET", "host": "macus.internal", "path": "/catalog", **json.loads(request)}
-    body = request.get("body", "").encode()
+    body = request.get("body", "a" * request.get("size", 0)).encode()
     headers = [(name, value) for name, value in request.get("headers", [])]
     headers += WEBSOCKET if request.get("read") == "websocket" else [("connection", "close")]
     if body:
@@ -92,8 +101,9 @@ def main(openssl, key, path, request):
         headers.append(("exos-assertion", signed))
     lines = [f"{request['method']} {request['path']} HTTP/1.1", f"host: {request['host']}"]
     lines += [f"{name}: {value}" for name, value in headers]
-    wire = ("\r\n".join(lines) + "\r\n\r\n").encode() + body
-    print(json.dumps({**exchange(path, wire, request.get("read")), "assertion": signed}))
+    head = ("\r\n".join(lines) + "\r\n\r\n").encode()
+    answer = exchange(path, head, body, request.get("read"), request.get("pause"))
+    print(json.dumps({**answer, "assertion": signed}))
 
 
 if __name__ == "__main__":

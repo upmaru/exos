@@ -112,6 +112,12 @@ let
         listen = [ "unix/${cfg.router.socket}|0660" ];
         protocols = [ "h1" ];
         automatic_https.disable = true;
+        # Caddy's 16 KiB are less than the largest assertion and path that core accepts.
+        max_header_bytes = 65536;
+        # Caddy would end an upload or an answer that stalls for a minute, which `docker
+        # logs | less` does. Only trusted gateways connect here.
+        read_idle_timeout = -1;
+        write_idle_timeout = -1;
         routes = [
           {
             # The path matcher would also accept other spellings and a query.
