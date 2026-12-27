@@ -345,7 +345,7 @@ Dex sets `dispatched: true` on every executor error, because it only knows that 
 | `denied` | A read or an operation of ExOS core was refused. A governed write never has this stage | Yes |
 | `indeterminate` | The work may have taken effect. ExOS never repeats it | Until it is reconciled |
 
-`pending`, `accepted` and `completed` are gone. `pending` was `recorded`. `accepted` is `running` with a native operation ID. `completed` did not say whether the create had worked, so a caller had to look inside the result. A provider's own receipt keeps its stages (`claimed`, `accepted`, `completed`), which no gateway sees.
+`pending`, `accepted` and `completed` are gone as stages. `pending` was `recorded`. `accepted` is `running` with a native operation ID. `completed` did not say whether the create had worked, so a caller had to look inside the result. A provider's own receipt keeps its stages (`claimed`, `accepted`, `completed`), which no gateway sees. In [batches](../add-batch-execution/design.md), `pending` is the name of an MCP answer and not a stage.
 
 A governed write that was not sent always ends as `not_submitted`, whoever or whatever stopped it, because the caller has to know one thing: nothing was created. The `reason` tells the cases apart.
 
@@ -362,15 +362,29 @@ A governed write that was not sent always ends as `not_submitted`, whoever or wh
 
 `not_permitted` does not say what was missing. The journal has the rule and the document for the owner.
 
+**Where the reason is.** `reason` stands beside `stage` wherever the stage is `not_submitted`, and nowhere else: in the answers of `POST /executions` and `GET /executions/{id}`, in the snapshot, in the `execution` event, in each of their `steps` and in `governance`. For example:
+
+```json
+{
+  "execution_id": "ex_42", "stage": "not_submitted", "reason": "approval_denied",
+  "deadline": 1798335374543, "journal_sequence": 57,
+  "steps": [{ "step_id": "create", "stage": "not_submitted", "reason": "approval_denied" }]
+}
+```
+
+It has only the values above. A cause such as `no_approver` is in the journal alone.
+
+**The HTTP status of a governed write.** `POST /executions` answers `202` as soon as the write waits for its approval or has ended, and does not wait for the decision. It is `202` for every stage, also `not_submitted` and also when the submission is repeated, because the status says only that ExOS has recorded the request. `GET /executions/{id}` answers `200`. Reads and operations of ExOS core keep the statuses that they have.
+
 **State changes.** `awaiting_approval` is a new state of an execution in [the Eventful graph](../adopt-eventful-state-machines/design.md). No table is added.
 
 | Event | From | To | Journal entry |
 | --- | --- | --- | --- |
 | `await` | `recorded` | `awaiting_approval` | `approval_requested`, which then names the execution. The same write creates the approval |
 | `dispatch` | also `awaiting_approval` | `running` | `capability_intent`, which also consumes the approval |
-| `expire` | also `awaiting_approval` | `not_submitted` | `execution_not_submitted` |
+| `expire` | also `awaiting_approval` | `not_submitted` | `execution_not_submitted`, without a `reason`. It means `expired` |
 | `withhold` | `recorded`, `awaiting_approval` | `not_submitted` | `execution_not_submitted` with a `reason` |
-| `void` | `running` | `not_submitted` | `capability_outcome` with `"submitted": false` |
+| `void` | `running` | `not_submitted` | `capability_outcome` with `"submitted": false` and a `reason` |
 
 An approval that is still pending when its write ends is closed in the same transaction, and a denial ends the write in the transaction that records it. An execution keeps at most four entries, which is what the projection accepts: receipt, approval request, intent and outcome. The sweep of overdue receipts and the snapshot's unfinished executions include `awaiting_approval`.
 
@@ -496,6 +510,21 @@ Publish a reconciliation window. Retain unfinished and indeterminate executions,
 | The whole plan: image, profiles, network, config, devices and limits | Policy | Before the approval request, at the decision and at admission |
 | Approval of exactly this plan, by another principal whom the policy names | Approver | At admission |
 | Restricted certificate and project | Incus | Before the plan and before the submission |
+
+**A repeated submission is looked up first.** ExOS looks for the dispatch ID before it checks the scopes, the host entry, the policy, the project or the contract. This holds for every submission, not only for writes.
+
+| The dispatch ID | Answer |
+| --- | --- |
+| Recorded for this caller, target and content, and the caller may read it | The execution. This needs no permission to submit, so it also works after the grant was withdrawn or the operation went away |
+| The same, but the caller may no longer read it | `403 execution_not_readable`, without the execution's ID or stage |
+| Used for another caller, target or content, or its history was removed | `409 dispatch_conflict`, as today. It says that the ID was used, and not by whom. The gateway chooses random IDs, so an agent cannot search for them |
+| Not used | The checks above |
+
+Only the original caller with the original bytes can get `execution_not_readable`. The body has a nonce that nobody else knows.
+
+`403 execution_forbidden` on `POST /executions` therefore means that ExOS has recorded nothing under this dispatch ID. A gateway may tell the agent so, with one limit: an earlier delivery that is still on its way can be recorded until its own signed deadline. After that deadline the answer is final. Other refusals say nothing about earlier deliveries.
+
+Today the check of the read right comes first and gives `execution_forbidden`, and so does a result that is withheld after a read has run. Both change to `execution_not_readable`.
 
 If one of the first three checks fails before anything is recorded, the answer is always the same, and there is no execution:
 

@@ -53,7 +53,7 @@ If any step needs approval, ExOS SHALL create one plan listing every step and ex
 
 ### Requirement: Receipt recovery
 
-A gateway SHALL preserve a definitive admission refusal with no operations dispatched. For accepted work still in progress it SHALL expose the stage with the execution ID. Gateways SHALL recover by status and correlate receipts by step ID. Missing outcomes SHALL remain `unknown` absent positive evidence of non-dispatch. Redelivery SHALL NOT execute work again.
+A gateway SHALL preserve a definitive admission refusal with no operations dispatched. For accepted work still in progress it SHALL expose `pending` with the execution ID. Gateways SHALL recover by status and correlate receipts by step ID. Missing outcomes SHALL remain `unknown` absent positive evidence of non-dispatch. Redelivery SHALL NOT execute work again.
 
 #### Scenario: Short response
 

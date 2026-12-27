@@ -231,11 +231,36 @@ Discovery SHALL advertise supported execution API envelope versions independentl
 
 The private API SHALL expose unversioned resource paths. In this slice `POST /executions` SHALL accept exactly one step with a stable step ID on the bound host. The body SHALL carry the `nonce` that `execution-journal` requires. For a new valid submission it SHALL return HTTP 202, an execution ID and status location only after committing a durable execution record bound to the caller, target, generation where applicable, dispatch ID and request digest. Native acceptance SHALL require evidence from the provider. A caller disconnect SHALL NOT cancel recorded work.
 
+For every submission ExOS SHALL look up the dispatch ID before it checks scopes, host entries, policy, project or contract:
+
+- If it is recorded for the same gateway, principal, target and content, and the caller may read the execution, ExOS SHALL return it. This SHALL need no permission to submit.
+- If all of that matches and the caller may not read it, ExOS SHALL answer `403` with the code `execution_not_readable`, without the execution's ID, stage or outcome.
+- If the ID was used otherwise, or its history was removed, ExOS SHALL answer `409` with the code `dispatch_conflict`, and SHALL NOT disclose anything else.
+
+`POST /executions` SHALL answer `execution_forbidden` only when nothing is recorded under the dispatch ID. An earlier delivery of the same dispatch MAY still be recorded until its own signed deadline, and not after it.
+
 #### Scenario: Submission response lost
 
 - **WHEN** the gateway receives no response after the host recorded a submission and redelivers the same request under the same dispatch ID with a fresh valid assertion
 - **THEN** ExOS returns the existing execution ID and state, including after restart, and Incus receives at most one create
 - **AND** reuse with different content or by a different principal cannot dispatch work or disclose the existing execution
+
+#### Scenario: Repeated after the permission to submit was withdrawn
+
+- **WHEN** a create was recorded and its answer lost, then the policy stops naming the caller, or the operation is withdrawn, and the gateway repeats the submission with the scope `executions.read`
+- **THEN** ExOS returns the same execution with its stage, and starts nothing
+
+#### Scenario: Repeated by a caller who may no longer read
+
+- **WHEN** the same submission is repeated without the scope `executions.read`
+- **THEN** ExOS answers `403 execution_not_readable` without the execution's ID or stage
+- **AND** another principal, or the same principal with other content, gets `409 dispatch_conflict` under that dispatch ID
+
+#### Scenario: Refused submission proves that nothing exists
+
+- **WHEN** a submission is repeated, its first delivery never reached ExOS, and the caller may not create
+- **THEN** ExOS answers `403 execution_forbidden`, and no execution exists for the dispatch ID
+- **AND** the first delivery creates none either if it arrives after its signed deadline
 
 #### Scenario: First agent-facing reply lost
 
@@ -817,15 +842,22 @@ ExOS SHALL use one list of stages in its database, on every route, in the feed a
 | `denied` | Terminal. A read or an operation of ExOS core was refused. A governed write SHALL NOT have this stage. |
 | `indeterminate` | The work may have taken effect and the outcome requires reconciliation. |
 
-A governed write that ends without having been sent SHALL be `not_submitted`, with one of these reasons: `approval_denied`, `expired`, `not_permitted`, `plan_refused`, `provider_refused`, `provider_unavailable`, `limit_exceeded`, `refusal_limit` or `restarted`. `not_permitted` SHALL NOT say what was missing.
+A governed write that ends without having been sent SHALL be `not_submitted`, with one of these reasons: `approval_denied`, `expired`, `not_permitted`, `plan_refused`, `provider_refused`, `provider_unavailable`, `limit_exceeded`, `refusal_limit` or `restarted`. `not_permitted` SHALL NOT say what was missing. ExOS SHALL give the `reason` beside the `stage` in the answers of `POST /executions` and `GET /executions/{id}`, in their steps, in the snapshot, in the `execution` event and in `governance`, whenever the stage is `not_submitted` and only then. It SHALL NOT give a more precise cause in anything that the submitter can read.
+
+For a governed write `POST /executions` SHALL answer once the write waits for its approval or has ended. The status SHALL be `202` for every stage of a recorded write, also when the submission is repeated.
 
 Entering and leaving `awaiting_approval` SHALL be transitions of the execution's lifecycle, each with its journal entry in the same transaction. The approval request SHALL be recorded in the transaction that enters it. When a write ends while its request is still pending, the same transaction SHALL close the request, and a denial SHALL end the write in the transaction that records it.
 
 #### Scenario: Create waits for its approval
 
 - **WHEN** a permitted create has its plan and an approver has been asked
-- **THEN** the submission's answer, the status, the feed and the snapshot show `awaiting_approval`
+- **THEN** the submission's answer has the status `202`, and it, `GET /executions/{id}`, the feed and the snapshot show `awaiting_approval`
 - **AND** the snapshot counts the execution as unfinished
+
+#### Scenario: Submitter learns why a create ended
+
+- **WHEN** one create was denied, one expired, one ended with a restart of ExOS, and one ended because nobody could approve it
+- **THEN** the submitter reads `not_submitted` with the reasons `approval_denied`, `expired`, `restarted` and `not_permitted` from the status, the snapshot, the feed and a repeated submission, which answers `202`
 
 #### Scenario: Bounded wait expires before admission
 
