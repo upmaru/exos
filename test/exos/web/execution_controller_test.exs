@@ -574,11 +574,48 @@ defmodule ExOS.Web.ExecutionControllerTest do
       Application.delete_env(:exos, Dispatcher)
       send(worker, :finish)
       response = Task.await(task)
-      assert json_response(response, 403)
+      # The read ran, so the answer may not claim that nothing is recorded.
+      assert %{"error" => %{"code" => "execution_not_readable"}} = json_response(response, 403)
       refute response.resp_body =~ "private-result"
+      refute response.resp_body =~ id
       assert_received {:read, %{correlation_id: ^id}, _}
       refute_received {:waiting, _}
       assert %{"stage" => "succeeded"} = json_response(read(key), 202)
+    end
+
+    test "a repeated read or write of ExOS core is looked up before any permission", %{key: key} do
+      executions = Application.fetch_env!(:exos, Executions)
+      first = json_response(read(key), 202)
+      assert_received {:read, _, _}
+      approved_dispatches(["write"])
+      written = json_response(read(key, %{}, mutation_scopes(), "write"), 202)
+      assert %{"stage" => "succeeded"} = written
+      assert_received {:read, _, _}
+      :ok = Registry.withdraw("fixture.read")
+      Application.delete_env(:exos, Dispatcher)
+      GatewayReadFixture.grant([])
+
+      for {dispatch, recorded} <- [{"read-once", first}, {"write", written}] do
+        shown = Map.delete(recorded, "result")
+        repeated = &read(key, %{}, &1, dispatch)
+        code = &json_response(&1, &2)["error"]["code"]
+        assert json_response(repeated.(%{"scopes" => ["executions.read"]}), 202) == shown
+
+        # Without the scope, and without the host's entry for the caller.
+        hidden = repeated.(%{"scopes" => ["executions.submit"]})
+        assert code.(hidden, 403) == "execution_not_readable"
+        refute hidden.resp_body =~ recorded["execution_id"]
+        Application.put_env(:exos, Executions, %{})
+        assert code.(repeated.(%{}), 403) == "execution_not_readable"
+        assert code.(repeated.(%{"principal" => "other"}), 409) == "dispatch_conflict"
+
+        assert code.(read(key, %{"input" => %{}}, %{}, dispatch), 409) == "dispatch_conflict"
+        assert code.(read(key, %{}, %{}, "never-" <> dispatch), 403) == "execution_forbidden"
+        Application.put_env(:exos, Executions, executions)
+      end
+
+      assert Repo.aggregate(Execution, :count) == 2
+      refute_received {:read, _, _}
     end
 
     test "an intake grant cannot approve a destructive capability", %{key: key} do

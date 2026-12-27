@@ -125,6 +125,51 @@ defmodule ExOS.PolicyTest do
       assert Policy.projects(policy, %{read() | config: restricted}, @now) == []
     end
 
+    test "that are granted for a write are those of every document, also with an approval" do
+      caller = %{gateway: "macus", principal: "agent:claude", target: target()}
+      write = "incus_instance_create"
+      some = &%{"grants" => Enum.map(&1, fn more -> grant(more) end)}
+      names = &%{"projects" => &1}
+
+      documents = %{
+        baseline: some.([names.(["staging", "agents", "builds"])]),
+        owner_grants:
+          some.([
+            names.(["builds"]),
+            Map.put(names.(["agents"]), "approval", "always") |> Map.put("id", "asks"),
+            Map.put(names.(["staging"]), "id", "other") |> Map.put("principals", ["agent:pi"]),
+            Map.put(names.(["staging"]), "id", "read")
+            |> Map.put("operations", ["incus_instance_get"])
+          ])
+      }
+
+      policy = policy(:baseline, documents)
+      assert Policy.granted_projects(policy, caller, write) == ["agents", "builds"]
+
+      # A read there without an approval is another question.
+      assert Policy.projects(policy, plan(), @now) == ["builds"]
+
+      for other <- [
+            %{caller | principal: "agent:x"},
+            %{caller | target: "elsewhere"}
+          ] do
+        assert Policy.granted_projects(policy, other, write) == []
+      end
+
+      assert Policy.granted_projects(policy, caller, "incus_instance_delete") == []
+    end
+
+    test "that are granted to new principals need their gateway" do
+      new = [%{"gateway" => "macus", "prefix" => "agent:"}]
+      baseline = %{"grants" => [grant(%{"principals" => [], "new_principals" => new})]}
+      owner = grants(%{"principals" => ["agent:later"]})
+      policy = policy(:baseline, %{baseline: baseline, owner_grants: owner})
+      caller = %{gateway: "macus", principal: "agent:later", target: target()}
+      write = "incus_instance_create"
+      assert Policy.granted_projects(policy, caller, write) == ["agents"]
+      assert Policy.granted_projects(policy, %{caller | gateway: "opsmaru"}, write) == []
+    end
+
     defp read do
       plan(%{
         operation: "incus_instance_get",

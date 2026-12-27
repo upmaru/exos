@@ -71,8 +71,9 @@ defmodule ExOS.Capability.Audit do
          do: append_and_project(update_in(attrs.metadata, &Map.merge(&1, evidence)), now)
   end
 
-  defp link(metadata, nil), do: metadata
-  defp link(metadata, id), do: Map.put(metadata, "execution_id", id)
+  @doc false
+  def link(metadata, nil), do: metadata
+  def link(metadata, id), do: Map.put(metadata, "execution_id", id)
 
   @doc false
   def intent_metadata(context, descriptor) do
@@ -110,7 +111,11 @@ defmodule ExOS.Capability.Audit do
 
   def finish(%Entry{kind: "capability_intent"} = intent, outcome, _) do
     with {:ok, _} <- commit(outcome_attrs(intent, outcome)) do
-      if outcome == :revoked, do: {:error, :unavailable}, else: outcome
+      case outcome do
+        {:void, _} -> {:error, :unavailable}
+        :revoked -> {:error, :unavailable}
+        other -> other
+      end
     end
   end
 
@@ -128,6 +133,7 @@ defmodule ExOS.Capability.Audit do
       ])
       |> Map.put("intent_sequence", intent.sequence)
       |> Map.put("code", code(outcome))
+      |> Map.merge(unsent(outcome))
 
     attrs(intent, "capability_outcome", metadata)
   end
@@ -188,7 +194,12 @@ defmodule ExOS.Capability.Audit do
     end
   end
 
+  # Only where it is certain that the provider was not called.
+  defp unsent({:void, reason}), do: %{"submitted" => false, "reason" => reason}
+  defp unsent(_), do: %{}
+
   defp code(:revoked), do: "revoked"
+  defp code({:void, _}), do: "revoked"
   defp code({:ok, _}), do: "ok"
 
   defp code({:error, reason})
@@ -264,7 +275,8 @@ defmodule ExOS.Capability.Audit do
           e.target == ^target and e.kind in @kinds and
             fragment("json_extract(?, '$.correlation_id')", e.metadata) == ^id,
         order_by: e.sequence,
-        limit: 3
+        # A governed write has its request, decision, intent and outcome under one ID.
+        limit: 4
 
     case Repo.all(query) do
       [] -> {:error, :unavailable}
@@ -281,7 +293,7 @@ defmodule ExOS.Capability.Audit do
       entry
       |> Journal.metadata()
       |> Map.take(
-        ~w(correlation_id operation_id contract_version decision intent_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery withheld execution_id policy policy_reason policy_layer)
+        ~w(correlation_id operation_id contract_version decision intent_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery withheld execution_id policy policy_reason policy_layer submitted reason)
       )
 
     entry

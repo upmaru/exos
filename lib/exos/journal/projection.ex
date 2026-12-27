@@ -10,7 +10,7 @@ defmodule ExOS.Journal.Projection do
   alias ExOS.{Journal, Lifecycle, Repo}
   alias ExOS.Journal.{Cut, Entry}
 
-  @execution ~w(execution_recorded capability_intent capability_denied capability_outcome execution_not_submitted)
+  @execution ~w(execution_recorded approval_requested capability_intent capability_denied capability_outcome execution_not_submitted)
   @approval ~w(approval_requested approval_decided approval_expired capability_intent)
 
   @doc "The record as its events up to `through` give it, by default all of them."
@@ -149,6 +149,7 @@ defmodule ExOS.Journal.Projection do
       dispatch_id: dispatch,
       request_sha256: digest,
       deadline: m["deadline"],
+      governed: governed(m["governed"]),
       journal_sequence: entry.sequence,
       principal: entry.principal,
       gateway: entry.gateway,
@@ -158,6 +159,8 @@ defmodule ExOS.Journal.Projection do
 
   defp initial(Approval, %{kind: "approval_requested"} = entry, m) do
     issued = m["issued_at"]
+    # The approval of a recorded write has the ID of its execution.
+    ensure!(Map.get(m, "execution_id", m["approval_id"]) == m["approval_id"])
 
     ensure!(
       is_integer(issued) and issued <= entry.recorded_at and entry.recorded_at < m["expires_at"]
@@ -183,7 +186,13 @@ defmodule ExOS.Journal.Projection do
   defp apply_entry(%Execution{} = record, initial, entry, m) do
     same_actor!(initial, entry)
     ensure!(Map.get(m, "step_id", record.step_id) == record.step_id)
-    %{record | outcome_code: outcome(record, entry.kind, m), journal_sequence: entry.sequence}
+
+    %{
+      record
+      | outcome_code: outcome(record, entry.kind, m),
+        reason: Execution.reason(entry.kind, m),
+        journal_sequence: entry.sequence
+    }
   end
 
   defp apply_entry(%Approval{} = record, initial, entry, m) do
@@ -196,10 +205,26 @@ defmodule ExOS.Journal.Projection do
     nil
   end
 
-  defp outcome(_, "capability_denied", %{"code" => code}), do: code
+  # A refused governed write ends as `not_submitted`, never as `denied`.
+  defp outcome(r, "capability_denied", %{"code" => code}) do
+    ensure!(r.governed != "write")
+    code
+  end
+
+  defp outcome(r, "approval_requested", m) do
+    ensure!(r.governed == "write" and same_operation?(r, m))
+    nil
+  end
 
   defp outcome(r, "capability_intent", m) do
-    ensure!(m["operation_id"] == r.operation_id and m["contract_version"] == r.contract_version)
+    # Before `advance` sets the new state. A governed write runs only after it waited.
+    ensure!(r.governed != "write" or r.current_state == "awaiting_approval")
+    ensure!(same_operation?(r, m))
+    nil
+  end
+
+  defp outcome(r, "capability_outcome", %{"submitted" => false} = m) do
+    ensure!(r.governed == "write" and r.journal_sequence == m["intent_sequence"])
     nil
   end
 
@@ -207,6 +232,12 @@ defmodule ExOS.Journal.Projection do
     ensure!(r.journal_sequence == intent)
     if code == "revoked", do: "unavailable", else: code
   end
+
+  defp same_operation?(r, m),
+    do: m["operation_id"] == r.operation_id and m["contract_version"] == r.contract_version
+
+  # Decided when the write was recorded, so it still holds if the operation goes away.
+  defp governed(kind) when kind in [nil, "write"], do: kind
 
   defp approval(r, initial, %{kind: "approval_decided"} = e, m) do
     ensure!(m["request_sequence"] == r.request_sequence and m["plan_sha256"] == r.plan_sha256)

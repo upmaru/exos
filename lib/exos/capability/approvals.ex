@@ -9,8 +9,9 @@ defmodule ExOS.Capability.Approvals do
   restart no pending decision can match its plan, so request a new preview.
   """
 
-  alias ExOS.{CanonicalJSON, Journal, Repo, UUIDv7}
-  alias ExOS.Capability.{Approval, Audit, Budget, Governance, Policy, Registry, Schema}
+  alias ExOS.{CanonicalJSON, Capability, Journal, Repo, UUIDv7}
+  alias ExOS.Capability.{Approval, Audit, Budget, Governance, Policy, Registry}
+  alias ExOS.Executions.Unsent
   alias ExOS.Journal.{Content, Projection}
 
   @max_ttl_ms 300_000
@@ -40,7 +41,9 @@ defmodule ExOS.Capability.Approvals do
 
     if is_integer(ttl) and ttl in 1..@max_ttl_ms do
       resolved = governed && Governance.plan(governed)
-      plan = preview(context, descriptor, input, context.correlation_id, now + ttl, resolved)
+      # A recorded execution cannot start after its deadline, so nobody is asked longer.
+      expiry = min(now + ttl, Map.get(context, :deadline, now + ttl))
+      plan = preview(context, descriptor, input, context.correlation_id, expiry, resolved)
 
       if Budget.fits?(plan, limits),
         do: save_preview(context, plan, descriptor, module, now, governed),
@@ -84,7 +87,7 @@ defmodule ExOS.Capability.Approvals do
          true <- issued_at <= now and now < expiry,
          {:ok, evidence} <- propose.(now),
          metadata = Map.merge(metadata, evidence),
-         {:ok, entry} <- append(context, "approval_requested", metadata, content, now) do
+         {:ok, entry} <- ask(context, metadata, content, now) do
       approval =
         Repo.insert!(%Approval{
           id: context.correlation_id,
@@ -101,14 +104,34 @@ defmodule ExOS.Capability.Approvals do
     end
   end
 
-  @doc "Decide the exact preview as a separately authenticated, authorized principal."
-  def decide(approver, %{approval_id: id, operation_id: op, input: input} = plan, decision)
+  # The request of a recorded write also moves its execution.
+  defp ask(context, metadata, content, now) do
+    context
+    |> Map.take([:gateway, :principal, :target])
+    |> Map.merge(%{kind: "approval_requested", content: content})
+    |> Map.put(:metadata, Audit.link(metadata, context[:execution_id]))
+    |> Audit.append_and_project(now)
+  end
+
+  @doc """
+  Decide the exact preview as a separately authenticated, authorized principal. An
+  approver who does not send the preview itself names it by its digest in `reviewed`.
+  """
+  def decide(approver, plan, decision, reviewed \\ nil)
+
+  def decide(
+        approver,
+        %{approval_id: id, operation_id: op, input: input} = plan,
+        decision,
+        reviewed
+      )
       when decision in [:approve, :deny] and byte_size(id) == 36 and byte_size(op) <= 128 do
     with {:ok, ^id} <- UUIDv7.cast(id),
          {:ok, {%{effects: :destructive} = descriptor, module}} <-
            Registry.resolve(op, plan[:target], input),
-         true <- reviewable?(approver, plan, descriptor) do
-      hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
+         true <- reviewable?(approver, plan, descriptor),
+         hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at),
+         true <- reviewed in [nil, hash] do
       resources = Map.take(input, descriptor.resource_fields)
 
       binding = {descriptor, module, Governance.reviewed(descriptor, plan)}
@@ -128,12 +151,12 @@ defmodule ExOS.Capability.Approvals do
     :exit, _ -> {:error, :unavailable}
   end
 
-  def decide(_, _, _), do: @required
+  def decide(_, _, _, _), do: @required
 
   defp reviewable?(approver, %{expires_at: expiry} = plan, descriptor)
        when is_integer(expiry) and expiry in 1..9_007_199_254_740_991 do
     with {:ok, requester} <- Policy.identity(plan),
-         true <- Schema.accepts?(descriptor.input_schema, plan.input),
+         true <- Capability.accepts?(descriptor, plan.input),
          true <- Policy.can_decide?(approver, descriptor, plan.input) do
       requester.target == approver.target and requester.principal != approver.principal and
         plan == preview(requester, descriptor, plan.input, plan.approval_id, expiry, plan[:plan])
@@ -169,6 +192,7 @@ defmodule ExOS.Capability.Approvals do
       append = fn -> append(approver, "approval_decided", metadata, content, now) end
 
       with {:ok, _} <- Projection.move(approval, "approval_decided", metadata, append),
+           {:ok, _} <- end_denied(id, decision, now),
            do: {:ok, decision}
     else
       {:ok, :expired} = result -> result
@@ -176,6 +200,9 @@ defmodule ExOS.Capability.Approvals do
       _ -> @required
     end
   end
+
+  defp end_denied(id, :deny, now), do: Unsent.finish_waiting(id, "approval_denied", now)
+  defp end_denied(_, :approve, _), do: {:ok, nil}
 
   @doc false
   def consume(context, descriptor, module, input, id, content, governed \\ nil)
@@ -274,18 +301,24 @@ defmodule ExOS.Capability.Approvals do
   defp check_expiry(_, _, _), do: @required
 
   defp expire(approval, actor, descriptor, now) do
+    with {:ok, _} <- close(approval, actor, descriptor.operation_id, now),
+         {:ok, _} <- Unsent.finish_waiting(approval.id, "expired", now),
+         do: {:ok, :expired}
+  end
+
+  @doc "Closes a request, so that nobody can decide or use it any more. Only inside the writer."
+  @spec close(Approval.t(), map(), String.t(), integer()) :: {:ok, term()} | {:error, term()}
+  def close(approval, actor, operation_id, now) do
     metadata = %{
       "approval_id" => approval.id,
       "correlation_id" => approval.id,
-      "operation_id" => descriptor.operation_id,
+      "operation_id" => operation_id,
       "expires_at" => approval.expires_at,
       "request_sequence" => approval.request_sequence
     }
 
     append = fn -> append(actor, "approval_expired", metadata, nil, now) end
-
-    with {:ok, _} <- Projection.move(approval, "approval_expired", metadata, append),
-         do: {:ok, :expired}
+    Projection.move(approval, "approval_expired", metadata, append)
   end
 
   # One intent consumes the approval and starts its execution, if there is one. The journal

@@ -4,6 +4,8 @@ defmodule ExOS.Executions.Submission do
 
   alias ExOS.Nonce
 
+  @type t :: %__MODULE__{}
+
   @doc "Parses a submission. Its `nonce` has to be valid and is not returned."
   def parse(%{"nonce" => nonce} = body) do
     if Nonce.valid?(nonce),

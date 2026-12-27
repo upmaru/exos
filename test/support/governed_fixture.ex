@@ -20,6 +20,7 @@ defmodule ExOS.GovernedFixture do
           approval: :required,
           rollback: :unsupported
       }
+      |> Map.put(:max_input_bytes, 96)
     end
 
     @impl true
@@ -42,6 +43,12 @@ defmodule ExOS.GovernedFixture do
   @operations ["fixture.create", "fixture.inspect"]
 
   def operations, do: @operations
+
+  @doc "The host's entry for the write, in `projects` behind the gateway `macus`."
+  def allow_writes(projects, target \\ PolicyFixtures.target()) do
+    entries = %{{"macus", target, "fixture.create", "1"} => projects}
+    Application.put_env(:exos, ExOS.Capability.Governance, entries)
+  end
 
   @doc "Starts the provider. Its answers go to `test`."
   def start_link(test) do

@@ -6,6 +6,10 @@ defmodule ExOS.Executions.Events do
   may read, and `executions:{id}` the transitions of one execution. `ExOS.Journal.Visibility`
   decides for each event. A page scans a bounded sequence range even when all its rows are
   invisible. A target cursor below the latest cut is a gap, never a page.
+
+  The entry that requests an approval also moves the execution of a governed write. On the
+  feed of the target its submitter gets that as an `execution` event, and an approver or
+  an operator the `approval` event. So nobody gets two events with one sequence.
   """
   import Ecto.Query
 
@@ -15,7 +19,7 @@ defmodule ExOS.Executions.Events do
   alias ExOS.Journal.{Cut, Entry, Projection, Visibility}
 
   @window 64
-  @kinds ~w(execution_recorded execution_not_submitted capability_intent capability_denied capability_outcome)
+  @kinds ~w(execution_recorded approval_requested execution_not_submitted capability_intent capability_denied capability_outcome)
   @approvals ~w(approval_requested approval_decided approval_expired)
 
   @type event :: {name :: String.t(), payload :: map()}
@@ -125,20 +129,21 @@ defmodule ExOS.Executions.Events do
     access
     |> Visibility.executions()
     |> where([x], x.id == ^id)
-    |> transitions(access, from, last)
+    |> transitions(access, from, last, @kinds)
   end
 
   defp events(access, "activity:" <> _, from, last) do
-    executions = access |> Visibility.executions() |> transitions(access, from, last)
+    kinds = if access.operator, do: @kinds -- @approvals, else: @kinds
+    executions = access |> Visibility.executions() |> transitions(access, from, last, kinds)
     Enum.sort_by(executions ++ approvals(access, from, last), fn {_, e} -> e.sequence end)
   end
 
-  defp transitions(visible, access, from, last) do
+  defp transitions(visible, access, from, last, kinds) do
     rows =
       from(x in visible,
         join: e in Entry,
         on: fragment("json_extract(?, '$.execution_id')", e.metadata) == x.id,
-        where: e.sequence > ^from and e.sequence <= ^last and e.kind in @kinds,
+        where: e.sequence > ^from and e.sequence <= ^last and e.kind in ^kinds,
         where: e.gateway == x.gateway and e.principal == x.principal and e.target == x.target,
         order_by: e.sequence,
         select: {e, x.id}
@@ -150,7 +155,7 @@ defmodule ExOS.Executions.Events do
     end
 
     for {entry, id} <- rows do
-      {"execution", %{sequence: entry.sequence, execution_id: id, stage: stage(entry)}}
+      {"execution", Map.merge(stage(entry), %{sequence: entry.sequence, execution_id: id})}
     end
   end
 
@@ -163,7 +168,11 @@ defmodule ExOS.Executions.Events do
           order_by: e.sequence
       )
 
-    for entry <- entries, Visibility.entry?(access, entry), do: {"approval", approval(entry)}
+    for entry <- entries, Visibility.entry?(access, entry) do
+      # An operator has no other event for this transition of the execution.
+      waiting? = access.operator and is_map_key(Journal.metadata(entry), "execution_id")
+      {"approval", Map.merge(approval(entry), if(waiting?, do: stage(entry), else: %{}))}
+    end
   end
 
   @doc """
@@ -178,7 +187,9 @@ defmodule ExOS.Executions.Events do
 
     case entry.kind do
       "approval_requested" ->
-        Map.merge(approval, %{
+        approval
+        |> Map.merge(waiting(m))
+        |> Map.merge(%{
           status: "pending",
           operation_id: m["operation_id"],
           contract_version: m["contract_version"],
@@ -191,8 +202,15 @@ defmodule ExOS.Executions.Events do
     end
   end
 
-  defp stage(%Entry{kind: "execution_recorded"}), do: "recorded"
+  # The request of a trusted local call has no execution.
+  defp waiting(%{"execution_id" => id, "step_id" => step}), do: %{execution_id: id, step_id: step}
+  defp waiting(_), do: %{}
 
-  defp stage(%Entry{} = entry),
-    do: Lifecycle.state_after(Execution, Execution.event(entry.kind, Journal.metadata(entry)))
+  defp stage(%Entry{kind: "execution_recorded"}), do: Execution.stage("recorded", nil)
+
+  defp stage(%Entry{kind: kind} = entry) do
+    m = Journal.metadata(entry)
+    state = Lifecycle.state_after(Execution, Execution.event(kind, m))
+    Execution.stage(state, Execution.reason(kind, m))
+  end
 end

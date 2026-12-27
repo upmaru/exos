@@ -35,7 +35,7 @@ defmodule ExOS.Journal.Replay do
   defp reject_orphans! do
     for {key, source, kinds} <- [
           {"execution_id", "execution_recorded",
-           ~w(execution_not_submitted capability_intent capability_outcome capability_denied)},
+           ~w(approval_requested execution_not_submitted capability_intent capability_outcome capability_denied)},
           {"approval_id", "approval_requested",
            ~w(approval_decided approval_expired capability_intent)}
         ] do
