@@ -138,8 +138,13 @@ pkgs.testers.runNixOSTest {
             t.assertEqual(json.loads(ask("exos", directory)), {"status": "ok"})
 
     with subtest("A provider with an unknown client does not start"):
-        machine.wait_until_succeeds("journalctl -b -u exos-stray | grep 'The client ghost is not a user of this host.'")
-        machine.fail("systemctl is-active exos-stray")
+        # systemd starts it again and again, and counts it as active for a moment each time.
+        # So look at what a start leaves behind.
+        for line in ["The client ghost is not a user of this host.", "Failed with result 'exit-code'."]:
+            machine.wait_until_succeeds(f'journalctl -b -u exos-stray | grep -F "{line}"', timeout=60)
+        # A provider creates its receipts before it opens its socket, and they stay.
+        machine.succeed("test -e /var/lib/exos-other/receipts.sqlite3")
+        t.assertEqual(machine.succeed("ls -A /var/lib/exos-stray"), "")
         machine.fail("test -e /run/exos-providers/exos-stray/http.sock")
 
     with subtest("Neither a foreign process nor another provider can open a provider socket"):
