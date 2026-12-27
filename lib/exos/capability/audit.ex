@@ -253,6 +253,8 @@ defmodule ExOS.Capability.Audit do
     else
       _ -> {:error, :unavailable}
     end
+  rescue
+    ExOS.Policy.UnavailableError -> {:error, :journal_unavailable}
   end
 
   def lookup(_, _), do: {:error, :unavailable}

@@ -21,7 +21,7 @@ defmodule ExOS.Policy.Store do
     * `:enrollment_ended`, `:enrollment_lost`: the host needs a new enrollment
       generation.
     * `:policy_untrusted`, `:policy_unavailable`: stored policy does not verify, or
-      the database cannot be read.
+      the database cannot be read, or this process is starting.
 
   Without a configured mode the process does not start.
   """
@@ -166,9 +166,12 @@ defmodule ExOS.Policy.Store do
     case lookup(:status) do
       {:ready, settings, id} -> {:ok, settings, id}
       {:error, _} = error -> error
-      nil -> {:error, :policy_unconfigured}
+      nil -> if starting?(), do: @unavailable, else: {:error, :policy_unconfigured}
     end
   end
+
+  # A configured process that is not there, or not ready, was just started or restarted.
+  defp starting?, do: Application.get_env(:exos, __MODULE__, []) != []
 
   defp usable(installation, documents, now) do
     bound? = Enum.any?(documents, &clock_bound?/1)

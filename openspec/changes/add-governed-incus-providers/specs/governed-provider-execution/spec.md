@@ -345,6 +345,8 @@ The feed and the snapshot SHALL show an approval request by its sequence, operat
 
 A feed cursor below the latest journal cut SHALL yield an `activity_gap` error instead of events. The error SHALL carry `pruned_through`, the last removed sequence, with the same meaning as on `GET /journal`. A cursor at or above the cut SHALL NOT yield it. ExOS SHALL compare the cursor and read the events in one database snapshot. It SHALL refuse a join with this error. If a cut overtakes a joined channel, ExOS SHALL push the same error as a `gap` event and close the channel without delivering a later event. ExOS SHALL authorize the caller first and SHALL decide from the cursor and the cut alone, never from the caller's or anyone else's removed or filtered entries. After a gap the gateway SHALL replace its view from an authorized snapshot, rejoin after the snapshot's sequence and submit nothing. If the rejoin yields another gap, it SHALL start over with a new snapshot.
 
+A failed read of the database SHALL NOT count as a lost grant. This includes a read of the deployment policy, and a read during a join or a renewal, which ExOS SHALL answer with the retryable error `journal_unavailable`. While reads fail, a joined channel SHALL keep its position, deliver nothing and try again. An expired assertion or a replaced signing key SHALL still close it at once. At the first failed read after 5 seconds without a successful one ExOS SHALL push `journal_unavailable` as an `unavailable` event and close the channel. A grant withdrawn during such a failure MAY therefore close the channel only then, or once a read succeeds. ExOS SHALL log each failure of a channel once, with the type of the error and without the topic, the caller or the query. The gateway SHALL rejoin after the last sequence it processed.
+
 #### Scenario: Outstanding approvals span multiple pages
 
 - **WHEN** the cursor expires with more outstanding approval prompts than fit on one page and another approval arrives during pagination
@@ -392,6 +394,22 @@ A feed cursor below the latest journal cut SHALL yield an `activity_gap` error i
 
 - **WHEN** a cut removes entries that a joined channel has not read yet
 - **THEN** the channel pushes one `gap` event with `activity_gap` and `pruned_through`, delivers nothing after it and closes
+
+#### Scenario: Database is briefly unreadable
+
+- **WHEN** reads fail for one second while a channel is joined and events were committed
+- **THEN** the channel stays open and then delivers each of these events once and in order
+
+#### Scenario: Database stays unreadable
+
+- **WHEN** every read of a joined channel fails for more than 5 seconds
+- **THEN** ExOS pushes one `unavailable` event with `journal_unavailable` and `retryable: true` and closes the channel
+- **AND** a join after the last processed sequence delivers every event since
+
+#### Scenario: Policy cannot be read
+
+- **WHEN** only the deployment policy names a caller as an operator reader and one read of that policy fails
+- **THEN** the channel skips no event of another caller
 
 #### Scenario: Only other callers' events were skipped
 

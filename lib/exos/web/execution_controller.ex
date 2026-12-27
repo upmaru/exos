@@ -93,6 +93,7 @@ defmodule ExOS.Web.ExecutionController do
     AdmissionController.refused(conn, Error.new(:activity_gap, pruned_through: through))
   end
 
+  defp reply({:unavailable, _}, conn), do: refuse(conn, :journal_unavailable)
   defp reply({:error, code}, conn), do: refuse(conn, code)
 
   defp submission_status(code) when code in [nil, "ok"], do: 202

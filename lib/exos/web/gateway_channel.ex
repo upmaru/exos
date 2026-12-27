@@ -5,12 +5,15 @@ defmodule ExOS.Web.GatewayChannel do
   """
 
   use Phoenix.Channel, log_join: false, log_handle_in: false
+  require Logger
 
   alias ExOS.Admission
   alias ExOS.Admission.Error
   alias ExOS.Executions.Events
 
   @poll_ms 250
+  # A stream survives failed reads of the database for this long.
+  @outage_ms 5_000
 
   # A topic can have subscribers with different rights. Never fastlane a
   # broadcast past the individual delivery checks.
@@ -25,21 +28,25 @@ defmodule ExOS.Web.GatewayChannel do
          {:ok, socket} <- authorize(topic, params, assign(socket, :cursor, cursor)),
          :ok <- continuous(socket, cursor) do
       send(self(), :start_stream)
-      {:ok, assign(socket, :position, cursor || socket.assigns.admitted.journal_sequence)}
+      position = cursor || socket.assigns.admitted.journal_sequence
+      {:ok, assign(socket, position: position, outage: nil)}
     else
       {:error, error} -> {:error, Error.to_map(error)}
+      {:unavailable, _} -> {:error, unavailable()}
     end
   end
 
   @impl true
   def handle_in("renew", params, socket) do
-    if expired?(socket) or not permitted?(socket.assigns.admitted, socket.topic) do
-      {:stop, :normal, socket}
+    with false <- expired?(socket),
+         :ok <- permitted(socket.assigns.admitted, socket.topic),
+         {:ok, updated} <- authorize(socket.topic, params, socket) do
+      {:reply, :ok, updated}
     else
-      case authorize(socket.topic, params, socket) do
-        {:ok, updated} -> {:reply, :ok, updated}
-        {:error, error} -> {:reply, {:error, Error.to_map(error)}, socket}
-      end
+      {:error, %Error{} = error} -> {:reply, {:error, Error.to_map(error)}, socket}
+      # The stream keeps its deadline. Its own reads decide whether it stays open.
+      {:unavailable, error} -> {:reply, {:error, unavailable()}, outage(socket, error)}
+      _ -> {:stop, :normal, socket}
     end
   end
 
@@ -74,14 +81,16 @@ defmodule ExOS.Web.GatewayChannel do
          true <- active?(socket),
          {:ok, next} <- deliver(socket, page, position) do
       Process.send_after(self(), :poll, if(page.more, do: 10, else: @poll_ms))
-      {:noreply, assign(socket, :position, next)}
+      {:noreply, assign(socket, position: next, outage: nil)}
     else
-      # The signed join binds its cursor, so only a new join can start elsewhere.
-      {:gap, through} ->
-        if Events.allowed?(a, socket.topic) and active?(socket),
-          do: push(socket, "gap", Error.to_map(gap(through)))
+      {:unavailable, error} ->
+        retry(socket, error)
 
-        {:stop, :normal, socket}
+      {:unavailable, error, next} ->
+        socket |> assign(:position, next) |> retry(error)
+
+      {:gap, through} ->
+        close_with_gap(socket, through)
 
       # What is left of the page was read with grants that have changed since.
       {:reread, next} ->
@@ -92,6 +101,50 @@ defmodule ExOS.Web.GatewayChannel do
         {:stop, :normal, socket}
     end
   end
+
+  # The signed join binds its cursor, so only a new join can start elsewhere.
+  defp close_with_gap(socket, through) do
+    case Events.allowed(socket.assigns.assertion, socket.topic) do
+      {:unavailable, error} ->
+        retry(socket, error)
+
+      allowed ->
+        if allowed == :ok and active?(socket),
+          do: push(socket, "gap", Error.to_map(gap(through)))
+
+        {:stop, :normal, socket}
+    end
+  end
+
+  # A failed read says nothing about the caller's grants, so the stream keeps its position
+  # and sends nothing. The deadline and the signing key do not depend on the database.
+  defp retry(socket, error) do
+    socket = outage(socket, error)
+
+    cond do
+      not active?(socket) ->
+        {:stop, :normal, socket}
+
+      now() - socket.assigns.outage < @outage_ms ->
+        Process.send_after(self(), :poll, @poll_ms)
+        {:noreply, socket}
+
+      true ->
+        push(socket, "unavailable", unavailable())
+        {:stop, :normal, socket}
+    end
+  end
+
+  # When the current outage began. Only its first failure is logged, and only by its type.
+  defp outage(%{assigns: %{outage: nil}} = socket, error) do
+    Logger.warning("An event stream cannot read the database: #{inspect(error)}")
+    assign(socket, :outage, now())
+  end
+
+  defp outage(socket, _), do: socket
+
+  defp unavailable, do: Error.to_map(Error.new(:journal_unavailable))
+  defp now, do: System.monotonic_time(:millisecond)
 
   # Only for a join. A renewal repeats the original cursor, which a cut may have passed.
   defp continuous(%{topic: "workloads:" <> _}, _), do: :ok
@@ -121,6 +174,7 @@ defmodule ExOS.Web.GatewayChannel do
       deliver(socket, %{page | events: rest}, payload.sequence)
     else
       {:ok, _, _} -> {:reread, position}
+      {:unavailable, error} -> {:unavailable, error, position}
       _ -> :stop
     end
   end
@@ -129,9 +183,12 @@ defmodule ExOS.Web.GatewayChannel do
     Admission.current_join?(socket.assigns.admitted, socket.topic) and not expired?(socket)
   end
 
-  defp permitted?(admitted, topic) do
-    Admission.current_join?(admitted, topic) and
-      (String.starts_with?(topic, "workloads:") or Events.allowed?(admitted.assertion, topic))
+  defp permitted(admitted, topic) do
+    cond do
+      not Admission.current_join?(admitted, topic) -> :denied
+      String.starts_with?(topic, "workloads:") -> :ok
+      true -> Events.allowed(admitted.assertion, topic)
+    end
   end
 
   defp cursor(%{"after" => n}) when n in 0..9_007_199_254_740_991, do: {:ok, n}
@@ -154,14 +211,17 @@ defmodule ExOS.Web.GatewayChannel do
 
   defp schedule(socket, admitted) do
     assertion = admitted.assertion
-    allowed = permitted?(admitted, socket.topic)
+    permitted = permitted(admitted, socket.topic)
     remaining = assertion.deadline - System.os_time(:millisecond)
 
     cond do
       remaining <= 0 or expired?(socket) ->
         {:error, Error.new(:assertion_expired)}
 
-      not allowed ->
+      match?({:unavailable, _}, permitted) ->
+        permitted
+
+      permitted != :ok ->
         Admission.refused(admitted, :unknown_route)
         {:error, Error.new(:unknown_route)}
 
