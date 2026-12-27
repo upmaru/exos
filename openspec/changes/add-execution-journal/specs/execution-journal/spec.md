@@ -197,7 +197,15 @@ Retention SHALL have a content budget, a content age limit and a metadata age li
 
 If ExOS cannot append, it SHALL refuse new submissions with a retryable error and start no work. Before admission it SHALL reserve durable space for the operation's bounded output and require recovery of unacknowledged output across restart. The producer SHALL retain unacknowledged output until a sealed record is durable. If storage fails, ExOS SHALL pause collection at the producer before losing output. Retention SHALL NOT prune pending records.
 
+The rules on reserving, retaining and recovering output SHALL NOT apply to a read through a provider, because its response is not kept. ExOS SHALL still commit the request before it asks the provider and the outcome before it releases the response. If the outcome cannot be committed, ExOS SHALL withhold the response, and the caller reads again. After a restart ExOS SHALL close such a read without its response and SHALL NOT report a gap for it.
+
 On restart or journal recovery ExOS SHALL import pending records in order, atomically committing each entry, projection and unique import key. It SHALL remove each sealed record only after commit and SHALL NOT re-execute the operation. Missing or conflicting records SHALL prevent successful completion and trigger an operator-visible gap. When disk space is short, ExOS SHALL prune eligible content first and refuse new submissions if that is insufficient.
+
+#### Scenario: Read through a provider during a journal outage
+
+- **WHEN** a provider answers a read and the journal cannot store the outcome
+- **THEN** ExOS withholds the response and writes no output to a spool
+- **AND** after a restart the read ends without a response, and no gap is reported
 
 #### Scenario: Restart during a journal outage
 
