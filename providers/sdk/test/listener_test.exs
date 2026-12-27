@@ -63,14 +63,14 @@ defmodule ExOS.Provider.ListenerTest do
     assert cowboy.invalid_response_headers == :error_terminate
   end
 
-  describe "an assertion on a routed request" do
+  describe "a routed request" do
     setup do
       %{socket: listener(routed: {Digest, []})}
     end
 
     # Cowboy checks a value's length only while its end has not arrived, so what it
     # accepts depends on how the bytes come in.
-    test "arrives whole up to what core accepts, however its bytes are split", %{socket: socket} do
+    test "brings any assertion that core accepts, however the bytes are split", %{socket: socket} do
       signed = @vector |> File.read!() |> Jason.decode!() |> Map.fetch!("assertion")
       # The ML-DSA signature alone is longer than Cowboy's default.
       assert byte_size(signed) > 4_096
@@ -92,15 +92,24 @@ defmodule ExOS.Provider.ListenerTest do
       end
     end
 
-    test "is refused when it is far too large", %{socket: socket} do
+    test "is refused when its assertion is far too large", %{socket: socket} do
       for sizes <- [[], List.duplicate(4_096, 10)] do
         assert {431, nil} = exchange(socket, routed(String.duplicate("a", 40_000), 0), sizes)
       end
     end
 
-    defp routed(assertion, before) do
+    test "may have the longest path that core accepts", %{socket: socket} do
+      for sizes <- [[], List.duplicate(4_096, 3)] do
+        assert {200, _} = exchange(socket, routed("a", 0, path(8_192)), sizes)
+        assert {414, nil} = exchange(socket, routed("a", 0, path(20_000)), sizes)
+      end
+    end
+
+    defp path(size), do: "/" <> String.duplicate("p", size - 1)
+
+    defp routed(assertion, before, path \\ "/info") do
       padding = {"x-before", String.duplicate("b", before)}
-      IO.iodata_to_binary(head("GET", "/info", [padding, {"exos-assertion", assertion}]))
+      IO.iodata_to_binary(head("GET", path, [padding, {"exos-assertion", assertion}]))
     end
 
     # Sends pieces of these sizes and then the rest, each on its own.
