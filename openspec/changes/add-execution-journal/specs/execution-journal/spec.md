@@ -22,7 +22,7 @@ ExOS SHALL keep an append-only journal in a SQLite database in its protected sta
 
 ### Requirement: Every action and response recorded in full
 
-ExOS SHALL journal every governed request, plan, policy decision, approval request and decision, admission, submission, stage change and result, every registered agent read with its response, every catalog search with its query and returned operation IDs, every refusal, every policy, mode and provider change, and every journal maintenance event. Content SHALL include complete operation inputs, including environment values and stdin, and complete responses, including command output, file contents and error bodies, up to each operation's own bounds. ExOS SHALL release a response only after the entry that records it commits. For a request that a context refuses after admission, ExOS SHALL record the signed body up to 64 KiB. Metadata SHALL NOT include content.
+ExOS SHALL journal every governed request, plan, policy decision, approval request and decision, admission, submission, stage change and result, every registered agent read with its response, except as stated below for reads through a provider, every catalog search with its query and returned operation IDs, every refusal, every policy, mode and provider change, and every journal maintenance event. Content SHALL include complete operation inputs, including environment values and stdin, and complete responses, including command output, file contents and error bodies, up to each operation's own bounds. ExOS SHALL release a response only after the entry that records it commits. For a read through a provider, ExOS SHALL keep the sealed input and, instead of the response, its size and a digest over the request's nonce and the response. For a request that a context refuses after admission, ExOS SHALL record the signed body up to 64 KiB. Metadata SHALL NOT include content.
 
 #### Scenario: Command with output
 
@@ -31,8 +31,13 @@ ExOS SHALL journal every governed request, plan, policy decision, approval reque
 
 #### Scenario: Agent read
 
-- **WHEN** an agent reads an instance's configuration through a registered read operation
+- **WHEN** an agent reads a workspace file through a registered read operation of ExOS core
 - **THEN** the journal holds the input and the complete response
+
+#### Scenario: Agent read through a provider
+
+- **WHEN** an agent reads an instance's configuration through a provider
+- **THEN** the journal holds the sealed input and the size and digest of the response, but not the response
 
 #### Scenario: Refused request
 

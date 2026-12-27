@@ -46,7 +46,7 @@ Execution, step, approval and receipt tables are projections that ExOS updates i
 | `stage` | A step changes stage | None. Metadata carries native operation IDs |
 | `result` | A step finishes or becomes indeterminate | Complete response, including output, file contents and error bodies |
 | `capability_intent` | A registered read or approved mutation is admitted | None for a gateway submission, whose `request` holds the input. The complete input for a trusted local caller |
-| `capability_outcome` | That read or mutation ends | Complete response. None when the handler returned only an error code, which metadata holds |
+| `capability_outcome` | That read or mutation ends | Complete response. None for a [read through a provider](../add-governed-incus-providers/design.md#9-read-instances-without-a-plan-or-receipt), whose size and keyed digest are in metadata. None when the handler returned only an error code, which metadata holds |
 | `capability_denied` | A registered operation is refused before its handler runs | As for `capability_intent` |
 | `search` | ExOS answers `POST /catalog/search` for a gateway | The query and the returned operation IDs |
 | `refusal` | A request is refused, a kernel rule refuses a file access, or egress is refused | None. Metadata carries the reason |

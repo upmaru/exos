@@ -338,14 +338,14 @@ A feed cursor below the latest journal cut SHALL yield an `activity_gap` error i
 
 ### Requirement: Governed instance reads
 
-ExOS SHALL offer `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get` as governed reads through the Incus provider. Agents SHALL submit them like any other step at `POST /executions`, without an idempotency key. The caller SHALL need the signed scope `incus.read`, which the contracts declare, and a policy grant that covers the operation, target and project. The deployment policy SHALL take the place of the host's exact-input `submit` list and of its grant for the operation, so neither is needed for a governed read. The intake's own scopes and own-history grant SHALL still apply.
+ExOS SHALL offer `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get` as governed reads through the Incus provider. Agents SHALL submit them like any other step at `POST /executions`, without an idempotency key. The caller SHALL need the signed scope `incus.read`, which the contracts declare, and a policy grant that covers the operation, target and project. The deployment policy SHALL take the place of the host's exact-input `submit` list and of its grant for the operation, so neither is needed for a governed read. The intake SHALL still require its own scopes, `executions.submit` and `executions.read`, and the caller's own-history grant.
 
-ExOS SHALL decide before it contacts the provider. It SHALL commit the request, the project and the policy identity to the journal before the provider is asked, and the outcome before the result is released. The input and the result SHALL be journaled as sealed content only. Events, the activity feed, logs and journal metadata SHALL NOT contain an instance name, any other part of the input except the project, or any part of the result. A read has no approval, so ExOS SHALL refuse one that the policy allows only with an approval.
+ExOS SHALL decide before it contacts the provider. It SHALL check the input against the contract before it records an execution. It SHALL commit the request with its sealed input, the project and the policy identity to the journal before the provider is asked. ExOS SHALL NOT keep the result. Before it releases the result, it SHALL commit the outcome with the result's size and a digest over the request's nonce and the result, so that the digest confirms no guess. A caller that lost the answer SHALL read again under a new dispatch ID. Events, the activity feed, logs and journal metadata SHALL NOT contain an instance name, any other part of the input except the project, or any part of the result. A read has no approval, so ExOS SHALL refuse one that the policy allows only with an approval.
 
 #### Scenario: Look-only agent lists instances
 
 - **WHEN** a caller with `incus.read` and a grant for `incus_instance_list` in one project submits the list
-- **THEN** it receives that project's instances, and the journal holds the request and the sealed result
+- **THEN** it receives that project's instances, and the journal holds the sealed request and the size and digest of the result, but not the result
 - **AND** the provider made no write to Incus
 
 #### Scenario: Project outside the policy
@@ -367,6 +367,16 @@ ExOS SHALL decide before it contacts the provider. It SHALL commit the request, 
 
 - **WHEN** the journal cannot store the request
 - **THEN** ExOS refuses the read and does not contact the provider
+
+#### Scenario: Many reads after a create
+
+- **WHEN** an agent makes 4,000 reads with results of 256 KiB each after a governed create, on a host with a content budget of 256 MiB
+- **THEN** the create's sealed request, plan, approval preview and result are still in the journal
+
+#### Scenario: Discovery and execution agree
+
+- **WHEN** the policy grants a caller with `incus.read` one of the three reads and the host configuration has no entry for it
+- **THEN** search returns that operation and ExOS runs it, and the other two are neither found nor run
 
 ### Requirement: One project per read
 
@@ -398,7 +408,7 @@ An instance's configuration can hold passwords, such as in `environment.*`, `use
 #### Scenario: Password in the environment
 
 - **WHEN** an agent reads an instance whose configuration, or that of its profile, has `environment.DB_PASSWORD`
-- **THEN** `omitted` names the key, and its value appears neither in the answer nor in the journaled result
+- **THEN** `omitted` names the key, and its value appears neither in the answer nor in the journal
 
 #### Scenario: Unknown key
 
