@@ -556,13 +556,18 @@ defmodule ExOS.Web.ExecutionFeedTest do
 
     test "does not start a new term with each page", %{key: key} do
       for _ <- 1..40, do: submit(key, "owner", @open)
-      Application.put_env(:exos, :snapshot_ttl_ms, 2_000)
       first = key |> read("owner", "/executions") |> ok()
-      Process.sleep(1_100)
+      begun = System.monotonic_time(:millisecond)
+      Process.sleep(1_000)
       second = key |> read("owner", "/executions?next=" <> first["next"]) |> ok()
-      Process.sleep(1_100)
-      conn = read(key, "owner", "/executions?next=" <> second["next"])
-      refused(conn, 410, "snapshot_expired")
+      third = "/executions?next=" <> second["next"]
+
+      # The first page is at least this old, however slow this test is. The second is not,
+      # so a term that began with it would still run.
+      Application.put_env(:exos, :snapshot_ttl_ms, System.monotonic_time(:millisecond) - begun)
+      refused(read(key, "owner", third), 410, "snapshot_expired")
+      Application.delete_env(:exos, :snapshot_ttl_ms)
+      assert ok(read(key, "owner", third))
     end
 
     test "serves only the caller and target it was made for", context do
