@@ -182,11 +182,15 @@ pkgs.testers.runNixOSTest {
         t.assertEqual((last_entry(), delivered()), (before, 0))
 
     with subtest("GET /ready forwards nothing of the request"):
-        # Forwarded as they are, these headers would be a request that core admits.
+        # Forwarded as they are, these headers would be a request that core admits, and the
+        # large one would be too much for it.
         admissible = [["x-forwarded-method", "GET"], ["x-forwarded-host", docker], ["x-forwarded-uri", "/info"]]
+        large = [["x-large", "a" * 60_000]]
         claims = {"host": docker, "path": "/info"}
-        answer = send("localhost", "/ready", headers=admissible, claims=claims, body="ignored")
-        t.assertEqual((answer["status"], json.loads(answer["body"])), is_ready)
+        for headers in [admissible, large]:
+            answer = send("localhost", "/ready", headers=headers, claims=claims, body="ignored")
+            t.assertEqual((answer["status"], json.loads(answer["body"])), is_ready)
+        t.assertNotEqual(send(headers=large)["status"], 200)
         t.assertEqual(last_entry(), before)
 
     with subtest("An admitted request reaches its provider unchanged, with the identity core verified"):
@@ -240,8 +244,8 @@ pkgs.testers.runNixOSTest {
         send(docker, "/info?token=s3cr3t-value")
         machine.succeed("systemctl start exos-test")
         machine.wait_until_succeeds(f"test -S {provider}")
+        machine.wait_until_succeeds("journalctl -b -u exos-router -o cat | grep 'aborting with incomplete response'")
         written = machine.succeed("journalctl -b -u exos-router -o cat")
-        print(written)
         t.assertNotIn("s3cr3t-value", written)
         t.assertNotIn("v1.", written)
 
