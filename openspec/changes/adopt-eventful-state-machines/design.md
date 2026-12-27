@@ -36,7 +36,7 @@ The first version of this change kept Eventful's events in a table next to the j
 ### 3. Journal coupling
 
 - **The journal is the only history.** The entry of a transition is its event. A record whose changes already have entries of their own keeps them. Any other record gets an entry of kind `transition` with the record type and ID, the event name, `from` and `to`.
-- `ExOS.Lifecycle.move/3` moves one record inside a write of the journal writer: Eventful's checked update of the state and version, and then the entry. Any failure undoes both. A record that has moved since it was read is refused as `state_changed`.
+- `ExOS.Lifecycle.move/3` moves one record inside a write of the journal writer: Eventful's checked update of the state and version, and then the entry. Any failure undoes both and the rest of that write, even if the caller ignores the error. A record that has moved since it was read is refused as `state_changed`.
 - Eventful 3.4 builds a transition only as an `Ecto.Multi` that also inserts an event row. `move/3` takes the update out of that Multi and leaves the insert out. It refuses a transition with a trigger, which would be a third step. A recorder in Eventful (zacksiri/eventful#26) can replace this function later.
 - A change that moves two records makes two moves in one write. Both commit or neither does. If one entry records both, the second move is given the entry that the first one appended.
 - `ExOS.Lifecycle.transition/3` is the same for a single record with a `transition` entry. It takes an authorized admission or the internal `:system`. The writer matches the signed assertion digest, principal, gateway and target against the admitted journal sequence. It accepts no caller-supplied comments or parameters.

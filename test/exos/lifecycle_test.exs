@@ -208,16 +208,33 @@ defmodule ExOS.LifecycleTest do
         unchanged(ctx.step, 0)
         unchanged(other, 0)
       end
+    end
 
-      # Nor can the caller ignore a failed update and commit the rest.
-      assert {:error, _} =
-               Writer.run(fn ->
-                 {:ok, _} = Lifecycle.move(ctx.step, "dispatch", &append/1)
-                 {:error, _} = Lifecycle.move(%{other | lock_version: 7}, "dispatch", &append/1)
-                 {:ok, :ignored}
-               end)
+    test "a failed move that the caller ignores still takes everything back", ctx do
+      other = Repo.insert!(%Step{})
 
-      unchanged(ctx.step, 0)
+      failures = [
+        {%{other | lock_version: 7}, "dispatch", &append/1, :state_changed},
+        {%{other | current_state: "running"}, "dispatch", &append/1, :invalid_transition},
+        {other, "unknown", &append/1, :invalid_transition},
+        {other, "dispatch", fn _ -> {:error, :reader_key_changed} end, :reader_key_changed},
+        {other, "dispatch", fn _ -> :ok end, :journal_unavailable}
+      ]
+
+      for {second, name, record_entry, reason} <- failures do
+        test = self()
+
+        assert {:error, :rollback} =
+                 Writer.run(fn ->
+                   {:ok, _} = Lifecycle.move(ctx.step, "dispatch", &append/1)
+                   send(test, {:second, Lifecycle.move(second, name, record_entry)})
+                   {:ok, :ignored}
+                 end)
+
+        assert_received {:second, {:error, ^reason}}
+        unchanged(ctx.step, 0)
+        unchanged(other, 0)
+      end
     end
 
     test "only the journal writer can move a record", ctx do
