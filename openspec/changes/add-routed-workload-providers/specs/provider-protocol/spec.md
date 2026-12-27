@@ -97,12 +97,29 @@ A read SHALL change nothing on the backend, so core MAY send it again within its
 
 ### Requirement: Outcome reporting
 
-Providers SHALL report the outcome of every routed request and stream to ExOS core over `/provider/observe`, naming the admission's journal sequence. Core SHALL append each outcome to the journal. An outcome without a matching admission SHALL be recorded as a gap.
+Providers SHALL report the outcome of every routed request and stream to ExOS core over `/provider/observe`, naming the admission's journal sequence. Core SHALL append each outcome to the journal before it acknowledges it. An outcome without a matching admission SHALL be recorded as a gap.
+
+Core SHALL match an outcome by the sequence of its admission and SHALL accept it only from the provider that serves the admitted host. It SHALL store one outcome for each admission, or one opening and one closing of an upgraded connection. It SHALL acknowledge a repeated one without storing it. The provider's own record IDs SHALL NOT decide this. Core SHALL send the reader's public key, its key ID and the host ID on `/provider/observe` when it connects and after each rotation.
 
 #### Scenario: Routed request completes
 
 - **WHEN** `exos-containers-gateway` finishes a `POST /containers/create` that was admitted as journal sequence 4211
 - **THEN** core appends a `routed_outcome` entry that names sequence 4211, the status and the container ID.
+
+#### Scenario: Acknowledgement lost
+
+- **WHEN** a provider sends an outcome again because the connection closed before the acknowledgement
+- **THEN** core acknowledges it and the journal still holds one `routed_outcome` for that admission.
+
+#### Scenario: Provider lost its state
+
+- **WHEN** a provider starts with an empty state directory and numbers its records from 1 again
+- **THEN** core still records the outcomes of new admissions.
+
+#### Scenario: Outcome from another provider
+
+- **WHEN** `exos-incus-gateway` reports an outcome for an admission to `docker.<domain>`, or for a sequence that is no `routed_request`
+- **THEN** core records a gap that names the provider and the sequence, and no `routed_outcome`.
 
 #### Scenario: Core unreachable when reporting
 
