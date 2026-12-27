@@ -20,6 +20,7 @@ Every request carries these headers. They are checked first, on every route.
 | `GET /provider/health` | The provider answers. It does not contact the backend. |
 | `GET /provider/manifest` | Versions, operations, cassette digests, the binding and the current guard |
 | `POST /provider/plans` | Resolve an input to an exact plan. Changes nothing. |
+| `POST /provider/reads` | Run a read-only operation and return its result |
 | `POST /provider/submissions` | Submit an admitted plan, at most once |
 | `GET /provider/receipts/{id}` | What is known about a submitted step |
 | `/provider/observe` | WebSocket with receipt changes and routed outcomes |
@@ -37,6 +38,26 @@ A submission names the same binding and operation, and `execution_id`, `step_id`
 - the guard is the current one.
 
 The provider trusts that core admitted the digest that it names. It checks that the plan is that plan, not the policy.
+
+## Reads
+
+A read has the same body as a plan request and is answered with `{"result": ...}`. It has no plan, guard, receipt or approval, and the provider keeps neither its input nor its result. It must change nothing on the backend, so core may send it again until its deadline.
+
+The contract marks the operation as read-only and declares its largest result:
+
+```json
+"x-exos-effects": "read_only",
+"x-tama-bounds": {"max_output_bytes": 262144}
+```
+
+- **The mark decides the route.** An operation without it is refused here with `plan_required`. One with it is refused as `read_only_operation` on the routes for plans and submissions.
+- **The bound is required**, from 1 byte to 256 KiB (262,144 bytes). It counts the bytes of the result's JSON. A provider with a missing or larger bound, or with another value in `x-exos-effects`, cannot be packaged.
+- **A larger result is refused** with `result_too_large`, without any of it. A provider that can shorten a result does so itself and says so in the result.
+- **The provider's own refusal** is `read_refused` with a `refusal`, like `plan_refused`.
+- **Reads have a limit of their own**, 32 at once by default (`:read_concurrency`). More are refused as `busy`. Plans, submissions and receipt lookups share the other limit, so neither kind can keep out the other.
+- **A caller that disconnects does not end a read.** It keeps its place until it finishes or its deadline passes.
+
+A provider implements the `read/3` callback of `ExOS.Provider.Handler`. One without read-only operations does not need it.
 
 ## Receipts
 

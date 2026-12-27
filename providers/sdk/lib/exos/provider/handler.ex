@@ -47,4 +47,17 @@ defmodule ExOS.Provider.Handler do
   """
   @callback lookup(operation(), native_ref(), Context.t()) ::
               {:completed, result :: map()} | :running | :unknown | :unavailable
+
+  @doc """
+  Runs an operation whose contract marks it as read-only, with read requests only.
+
+  ExOS may repeat it. The SDK keeps neither the input nor the result, and the handler
+  must not either. A result over the contract's `max_output_bytes` is refused whole, so
+  a handler that can shorten one must do so itself and say it in the result.
+  """
+  @callback read(operation(), input :: map(), Context.t()) ::
+              {:ok, result :: map()} | {:error, refusal()}
+
+  # Only a provider with read-only operations needs it.
+  @optional_callbacks read: 3
 end

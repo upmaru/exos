@@ -4,7 +4,8 @@ defmodule ExOS.Provider.Context do
 
   `restricted` lists the restricted settings that ExOS admitted, as
   `{:config, key}` or `{:device, name}`. A handler must refuse any other. It is empty
-  while a plan is prepared. `options` is the provider's own term from its start.
+  while a plan is prepared and for a read. `options` is the provider's own term from
+  its start.
   """
   @enforce_keys [:request_id, :deadline, :target, :generation]
   defstruct [

@@ -68,6 +68,16 @@ defmodule ExOS.Provider.PlanTest do
     assert {500, _, %{"error" => %{"kind" => "provider_failed"}}} = plan(provider(prepare: wrong))
   end
 
+  @tag capture_log: true
+  test "a plan that is too large is never handed out" do
+    large = fn _, _ ->
+      plan = %{"name" => String.duplicate("a", 600_000)}
+      {:ok, %{plan: plan, digest: Digest.of(plan), effects: %{}}}
+    end
+
+    assert {500, _, %{"error" => %{"kind" => "provider_failed"}}} = plan(provider(prepare: large))
+  end
+
   test "planning is stopped at the deadline" do
     test = self()
 

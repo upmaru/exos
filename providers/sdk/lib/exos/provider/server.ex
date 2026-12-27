@@ -14,6 +14,8 @@ defmodule ExOS.Provider.Server do
     * `:options` - a term for the handler's context.
     * `:concurrency` - how many plans, submissions and lookups run at once, 32 by
       default. More are refused, not queued.
+    * `:read_concurrency` - the same for reads, which have a limit of their own so that
+      they cannot keep out submissions. 32 by default.
     * `:outcome_limit` - see `ExOS.Provider.Outcomes`.
     * `:name` - the prefix of the registered names, this module by default.
   """
@@ -32,7 +34,9 @@ defmodule ExOS.Provider.Server do
     name = Keyword.get(opts, :name, __MODULE__)
     bundle = Keyword.fetch!(opts, :bundle)
     directory = Keyword.fetch!(opts, :state_directory)
-    [observers, work, receipts] = Enum.map([Observers, Work, Receipts], &Module.concat(name, &1))
+
+    [observers, work, reads, receipts] =
+      Enum.map([Observers, Work, Reads, Receipts], &Module.concat(name, &1))
 
     config = %{
       bundle: bundle,
@@ -45,6 +49,7 @@ defmodule ExOS.Provider.Server do
       options: opts[:options],
       observers: observers,
       work: work,
+      reads: reads,
       receipts: receipts,
       outcomes: outcomes(name)
     }
@@ -64,6 +69,7 @@ defmodule ExOS.Provider.Server do
         {Receipts, name: receipts, directory: directory, observers: observers},
         {Outcomes, outcomes},
         {Task.Supervisor, name: work, max_children: Keyword.get(opts, :concurrency, 32)},
+        {Task.Supervisor, name: reads, max_children: Keyword.get(opts, :read_concurrency, 32)},
         {Listener, listener}
       ],
       # A new replay guard must not serve work that the old one claimed.

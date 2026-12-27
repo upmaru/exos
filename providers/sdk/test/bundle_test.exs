@@ -14,7 +14,10 @@ defmodule ExOS.Provider.BundleTest do
              "provider" => "test-provider",
              "version" => "1.2.3",
              "protocols" => ["exos-provider/1"],
-             "operations" => [%{"operation_id" => "thing_create", "contract_version" => "2"}]
+             "operations" => [
+               %{"operation_id" => "thing_create", "contract_version" => "2"},
+               %{"operation_id" => "thing_get", "contract_version" => "2"}
+             ]
            } = manifest
 
     cassette = File.read!(Path.join(directory, "cassette.sqlite3"))
@@ -46,6 +49,27 @@ defmodule ExOS.Provider.BundleTest do
     assert {:error, :missing_contract_version} = Bundle.build(contracts, directory(), @identity)
   end
 
+  test "a read-only operation is packaged only with a bound of at most 256 KiB" do
+    operation = ["paths", "/operations/thing_get", "post"]
+    bounds = operation ++ ["x-tama-bounds"]
+
+    build = fn path, value ->
+      Bundle.build(put_in(TestHandler.contracts(), path, value), directory(), @identity)
+    end
+
+    assert {:ok, _} = build.(bounds, %{"max_output_bytes" => 262_144})
+
+    for {path, value} <- [
+          {bounds, %{"max_output_bytes" => 262_145}},
+          {bounds, %{"max_output_bytes" => 0}},
+          {bounds, %{"max_items" => 1}},
+          {operation ++ ["x-exos-effects"], "read-only"},
+          {operation ++ ["x-exos-effects"], nil}
+        ] do
+      assert {:error, :invalid_effects} = build.(path, value)
+    end
+  end
+
   test "a bundle that differs from the running code is refused" do
     directory = directory()
     {:ok, _} = Bundle.build(TestHandler.contracts(), directory, @identity)
@@ -53,11 +77,14 @@ defmodule ExOS.Provider.BundleTest do
 
     schema = @operation ++ ["requestBody", "content", "application/json", "schema", "required"]
     looser = put_in(TestHandler.contracts(), schema, [])
+    marked = ["paths", "/operations/thing_get", "post", "x-exos-effects"]
+    unmarked = TestHandler.contracts() |> pop_in(marked) |> elem(1)
     newer = put_in(TestHandler.contracts(), @operation ++ ["x-exos-contract-version"], "3")
 
     for {contracts, identity} <- [
           {looser, @identity},
           {newer, @identity},
+          {unmarked, @identity},
           {TestHandler.contracts(), Keyword.put(@identity, :version, "1.2.4")},
           {TestHandler.contracts(), Keyword.put(@identity, :provider, "other")}
         ] do

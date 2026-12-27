@@ -18,6 +18,7 @@ defmodule ExOS.Provider.EnvelopeTest do
       {"GET", "/provider/receipts/any", nil, nil},
       {"GET", "/provider/observe", nil, nil},
       {"POST", "/provider/plans", plan_body(), nil},
+      {"POST", "/provider/reads", plan_body(%{"operation_id" => "thing_get"}), nil},
       {"POST", "/provider/submissions", submission, digest}
     ]
   end
