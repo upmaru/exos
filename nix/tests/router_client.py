@@ -15,6 +15,7 @@ REQUEST is a JSON object. Everything in it is optional:
                                        "websocket" sends a Phoenix heartbeat after 101
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -59,7 +60,9 @@ def exchange(path, head, body, read, pause):
         client.sendall(head)
         if pause == "body":
             time.sleep(70)
-        client.sendall(body)
+        # A refusal can come before the body has been read.
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            client.sendall(body)
         if pause == "answer":
             time.sleep(70)
         with client.makefile("rb") as stream:
@@ -75,7 +78,7 @@ def exchange(path, head, body, read, pause):
             elif read == "event":
                 body = next(line for line in stream if line == b"first\n")
             else:
-                body = stream.read()
+                body = stream.read(int(headers.get("content-length", -1)))
     if headers.get("transfer-encoding") == "chunked" and read != "event":
         body = b"".join(chunks(body))
     return {"status": status, "headers": headers, "body": body.decode()}

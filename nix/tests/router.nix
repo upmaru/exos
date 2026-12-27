@@ -271,6 +271,7 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(replayed["status"], 200)
         for expected, request in [
             ((401, "assertion_missing"), {"signed": False}),
+            ((401, "assertion_missing"), {"signed": False, "size": 4_000_000}),
             ((401, "assertion_malformed"), {"assertion": "v1.e30.AAAA"}),
             ((401, "assertion_replayed"), {"assertion": replayed["assertion"]}),
             ((401, "unknown_key"), {"claims": {"key_id": "k2"}}),
