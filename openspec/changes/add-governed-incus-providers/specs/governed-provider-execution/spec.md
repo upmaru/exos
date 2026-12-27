@@ -48,10 +48,17 @@ Provider bundles SHALL be built into the Nix store and SHALL keep no credentials
 
 ExOS SHALL register an operation for a target only when the installed manifest, verified cassette, and live provider agree on the operation and its contract version, and the provider matches the operator's configured target binding. A missing, ambiguous, revoked, disabled or incompatible binding SHALL make the affected operations unavailable while preserving unrelated core and provider capabilities.
 
+ExOS SHALL check every operation input and result against the verified contract, within bounded size, time and memory, and without loading a schema from elsewhere. An input SHALL have at most 64 KiB of JSON. ExOS SHALL check the size first, and SHALL report a failed check without the value.
+
 #### Scenario: Cassette without a matching provider
 
 - **WHEN** the cassette digest differs from its pin or the configured provider is missing or supports an incompatible version
 - **THEN** ExOS omits the affected descriptors and refuses direct execution before admission
+
+#### Scenario: Input over the size limit
+
+- **WHEN** an input has more than 64 KiB, or checking it reaches the limit of time or memory
+- **THEN** ExOS refuses it as `invalid_input`, and neither the answer nor the log holds the value
 
 #### Scenario: Provider replaced after discovery
 
@@ -61,7 +68,7 @@ ExOS SHALL register an operation for a target only when the installed manifest, 
 
 ### Requirement: Provider catalogue activation and withdrawal
 
-ExOS SHALL reconcile its active Tama Dex provider bindings against the deployment's trusted enabled set at startup and on configuration activation. It SHALL verify each provider and cassette against the active generation before activating the affected bindings atomically. Removing or invalidating a binding SHALL withdraw its discovery and block new admission while preserving existing execution history and reconciliation evidence.
+ExOS SHALL reconcile its active Tama Dex provider bindings against the deployment's trusted enabled set at startup and on configuration activation. It SHALL verify each provider and cassette against the active generation before activating the affected bindings atomically. It SHALL activate no binding before it has read the packaged files of every enabled provider, so that an ambiguous binding is known first. Removing or invalidating a binding SHALL withdraw its discovery and block new admission while preserving existing execution history and reconciliation evidence.
 
 #### Scenario: NixOS enables a provider
 
@@ -84,6 +91,11 @@ ExOS SHALL reconcile its active Tama Dex provider bindings against the deploymen
 
 - **WHEN** ExOS starts or reloads before an enabled provider is ready, or a new provider release and cassette disagree
 - **THEN** no operation from the unverified binding is advertised or admitted and unrelated provider bindings remain available
+
+#### Scenario: Two enabled providers offer one operation
+
+- **WHEN** two enabled providers offer the same operation for the same target, and one is verified before the files of the other were read
+- **THEN** neither provider becomes active at any time after the start
 
 #### Scenario: Earlier verification finishes after disable
 

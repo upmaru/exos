@@ -116,7 +116,7 @@ An ID starts with `exos-`. For the ID `exos-example` the host gets:
 | Credentials | `/run/credentials/exos-example.service/` | The provider only. systemd reads the source, which stays outside the Nix store. |
 | Enabled set | `/etc/exos/providers.d/exos-example.json` | Readable by everyone, written only by a new NixOS generation |
 
-Each provider has a group of its own, so it cannot reach the socket of another one. The build fails if something else on the host defines that user or group. The unit does not start if a client is not a user of the host. ExOS restarts when the enabled set changes, because it joins the groups at its start.
+Each provider has a group of its own, so it cannot reach the socket of another one. The build fails if something else on the host defines that user or group. The unit does not start if a client is not a user of the host. Core does not check which user listens on a socket. It relies on the owner and mode of the directory, which only a NixOS generation sets. ExOS restarts when the enabled set changes, because it joins the groups at its start.
 
 The unit runs `<package>/bin/exos_example start` with this environment:
 
@@ -145,6 +145,7 @@ Then all operations of the provider become active together, for that target only
 
 - **A late answer activates nothing.** Core reads the entry again before it activates a provider. An answer for an entry that is gone or changed is dropped.
 - **Core does not choose between providers.** Two that offer the same operation for the same target are both unavailable, even if only one of them runs. So are two whose cassettes have the same name and other content.
+- **All packages are read first.** Core knows a conflict only when it has read the files of both providers. So after a start no provider becomes active before the files of all enabled providers were read, for at most 30 seconds each. A provider that is enabled while core runs can be in conflict with an active one. That one stays active until the new files were read.
 - **One bad provider does not affect the others**, or ExOS itself.
 - **Nothing is stored.** After a restart of core no provider is active until it was checked again.
 

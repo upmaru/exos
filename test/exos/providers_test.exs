@@ -197,6 +197,23 @@ defmodule ExOS.ProvidersTest do
       unavailable(server)
     end
 
+    test "waits for the package of a provider that was enabled meanwhile", %{root: root} do
+      server = start(root, timeout: 5_000)
+      assert_receive {:asked, provider}, 2_000
+      many = [{"thing_get", %{}} | for(n <- 1..500, do: {"more_#{n}", %{}})]
+      ProviderFixture.enable(root, "exos-other", operations: many)
+      wait_for(server, "exos-other", {:inactive, :starting})
+      send(provider, :answer)
+
+      seen =
+        Stream.repeatedly(fn -> Process.sleep(1) && Providers.status(server)[@id] end)
+        |> Stream.take(5_000)
+        |> Enum.take_while(&(&1 != {:inactive, :conflict}))
+
+      assert length(seen) < 5_000
+      refute :active in seen
+    end
+
     test "is dropped when the next look at the set finds the change", %{root: root} do
       server = start(root, timeout: 5_000)
       assert_receive {:asked, provider}, 2_000
@@ -264,6 +281,24 @@ defmodule ExOS.ProvidersTest do
 
       ProviderFixture.disable(root, "exos-other")
       wait_for(server, @id, :active)
+    end
+
+    test "in conflict are never active, whichever package is read first", %{root: root} do
+      test = self()
+      # Many operations take longer to read than one.
+      many = [{"thing_get", %{}} | for(n <- 1..150, do: {"more_#{n}", %{}})]
+
+      for {id, operations} <- [{@id, [{"thing_get", %{}}]}, {"exos-other", many}] do
+        root
+        |> ProviderFixture.enable(id, operations: operations)
+        |> ProviderFixture.run(fn manifest -> send(test, {:asked, id}) && manifest end)
+      end
+
+      server = start(root)
+      wait_for(server, @id, {:inactive, :conflict})
+      wait_for(server, "exos-other", {:inactive, :conflict})
+      # A provider that nobody asks cannot have been active.
+      refute_received {:asked, _}
     end
 
     test "with the same cassette for two targets do not affect each other", %{root: root} do

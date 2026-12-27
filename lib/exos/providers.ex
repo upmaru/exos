@@ -13,7 +13,8 @@ defmodule ExOS.Providers do
       says the same. So a late result cannot activate a provider that was disabled.
     * Two enabled providers that offer the same operation for the same target, or two
       cassettes with the same name and other content, are both unavailable. ExOS does not
-      choose between them.
+      choose between them. So no provider becomes active before the packaged files of all
+      enabled providers were read.
     * Nothing is stored. After a restart nothing is active until it was verified again.
 
   An active operation is not a permission. The caller's scopes and the policy decide.
@@ -26,6 +27,7 @@ defmodule ExOS.Providers do
 
   @interval :timer.seconds(5)
   @timeout :timer.seconds(3)
+  @package_timeout :timer.seconds(30)
 
   @typedoc "Why a provider is not active."
   @type reason ::
@@ -97,7 +99,7 @@ defmodule ExOS.Providers do
   end
 
   def handle_info({:DOWN, ref, :process, _, _}, state),
-    do: {:noreply, finish(state, ref, {nil, {:error, :check_failed}})}
+    do: {:noreply, finish(state, ref, {:error, :check_failed})}
 
   @impl true
   def handle_call({:resolve, target, operation_id}, _from, state) do
@@ -163,7 +165,9 @@ defmodule ExOS.Providers do
       end
 
     if match?({:error, _}, entry), do: Logger.error("Provider #{id} has an invalid entry.")
-    %{entry: entry, bundle: nil, check: nil, status: status}
+    # Without a package there is nothing to read.
+    read? = not match?({:ok, %{manifest: path}} when path != nil, entry)
+    %{entry: entry, bundle: nil, read?: read?, check: nil, status: status}
   end
 
   defp stop_check(_, %{check: nil}), do: :ok
@@ -175,33 +179,49 @@ defmodule ExOS.Providers do
   end
 
   # Checks
+  #
+  # First the packaged files of a provider are read, once for each entry: they are in the
+  # Nix store, where nothing changes them. Every later check asks the running provider.
 
   defp start_checks(state) do
-    update_in(state.providers, fn providers ->
-      Map.new(providers, fn {id, one} -> {id, start_check(state, one)} end)
-    end)
+    providers =
+      for {id, %{bundle: nil} = one} <- state.providers, into: state.providers do
+        {id, start_check(state, one, &load/1)}
+      end
+
+    ask(%{state | providers: providers})
   end
 
-  defp start_check(state, %{check: nil, entry: {:ok, %{manifest: path} = entry}} = one)
-       when path != nil do
-    %{bundle: bundle} = one
+  # Which providers are in conflict is known only when all packages were read. Until then
+  # no provider becomes active. One that is active is still checked.
+  defp ask(state) do
+    conflicts = conflicts(state.providers)
+    all_read? = all_read?(state.providers)
     timeout = state.timeout
-    task = Task.Supervisor.async_nolink(state.tasks, fn -> check(entry, bundle, timeout) end)
-    %{one | check: task}
+
+    providers =
+      for {id, %{bundle: %{} = bundle} = one} <- state.providers,
+          id not in conflicts and (all_read? or summary(one) == :active),
+          into: state.providers do
+        {id, start_check(state, one, &live(&1, bundle, timeout))}
+      end
+
+    %{state | providers: providers}
   end
 
-  defp start_check(_, one), do: one
+  defp all_read?(providers), do: Enum.all?(providers, fn {_, one} -> one.read? end)
 
-  # The packaged files are read once for each entry. They are in the Nix store, where
-  # nothing changes them.
-  defp check(entry, nil, timeout) do
-    case Bundle.load(entry) do
-      {:ok, bundle} -> check(entry, bundle, timeout)
-      error -> {nil, error}
-    end
+  defp start_check(state, %{check: nil, entry: {:ok, %{manifest: path} = entry}} = one, fun)
+       when path != nil,
+       do: %{one | check: Task.Supervisor.async_nolink(state.tasks, fn -> fun.(entry) end)}
+
+  defp start_check(_, one, _), do: one
+
+  # Every other provider waits for this, so it must end.
+  defp load(entry) do
+    {:ok, _} = :timer.kill_after(@package_timeout)
+    Bundle.load(entry)
   end
-
-  defp check(entry, bundle, timeout), do: {bundle, live(entry, bundle, timeout)}
 
   defp live(entry, bundle, timeout) do
     expected =
@@ -219,16 +239,28 @@ defmodule ExOS.Providers do
   end
 
   # A result whose check is no longer the current one is dropped here.
-  defp finish(state, ref, {bundle, result}) do
+  defp finish(state, ref, result) do
     case Enum.find(state.providers, fn {_, one} -> match?(%{check: %{ref: ^ref}}, one) end) do
-      {id, one} ->
-        one = %{one | check: nil, bundle: bundle || one.bundle}
-        providers = Map.put(state.providers, id, one)
-        settle(%{state | providers: providers}, id, confirm(state, id, one, result))
-
-      nil ->
-        state
+      {id, %{bundle: nil} = one} -> packaged(state, id, %{one | check: nil, read?: true}, result)
+      {id, one} -> answered(state, id, %{one | check: nil}, result)
+      nil -> state
     end
+  end
+
+  defp packaged(state, id, one, {:ok, bundle}),
+    do: state |> settle(id, %{one | bundle: bundle}, one.status) |> ask()
+
+  defp packaged(state, id, one, {:error, reason}),
+    do: state |> settle(id, one, {:inactive, reason}) |> ask()
+
+  defp answered(state, id, one, result) do
+    status = status(one, confirm(state, id, one, result))
+
+    # A provider may have been enabled while this one was asked.
+    if match?({:active, _}, status) and summary(one) != :active and
+         not all_read?(state.providers),
+       do: settle(state, id, one, {:inactive, :starting}),
+       else: settle(state, id, one, status)
   end
 
   # The entry can have changed since the check started.
@@ -240,16 +272,16 @@ defmodule ExOS.Providers do
 
   defp confirm(_, _, _, error), do: error
 
-  defp settle(state, id, result) do
-    conflicts = conflicts(state.providers)
+  defp settle(state, id, one, status) do
+    providers = Map.put(state.providers, id, one)
+    conflicts = conflicts(providers)
 
     providers =
-      Map.new(state.providers, fn {other, one} ->
+      Map.new(providers, fn {other, one} ->
         status =
           cond do
             other in conflicts -> {:inactive, :conflict}
-            other == id -> status(one, result)
-            # The other provider of a former conflict waits for its own next check.
+            other == id -> status
             true -> one.status
           end
 
