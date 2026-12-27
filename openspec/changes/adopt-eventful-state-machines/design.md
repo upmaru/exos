@@ -65,7 +65,7 @@ Console and MCP reads derive a record's history (name, actor key, from, to, time
 
 ## Migration
 
-ExOS has not launched, so no database from before this change needs an upgrade. The two migrations that created and dropped `lifecycle_events` and `principals` never become part of a release: neither table is ever created.
+ExOS has not launched, so no database from before this change needs an upgrade. The migration that created `lifecycle_events` and `principals` is removed, so neither table is ever created.
 
 - A database from before this change is not upgraded. It is deleted and made new.
 - ExOS refuses to start on it and changes nothing in it. At start it compares the migrations that the database has applied with its own. One that is missing between its own means an earlier implementation. One after its newest means a later version, and does not stop the start.
