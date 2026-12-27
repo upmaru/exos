@@ -15,6 +15,16 @@ defmodule ExOS.Provider.ReadTest do
     end
   end
 
+  defp part(provider, name), do: Module.concat(provider.name, name)
+
+  defp eventually(done?, tries \\ 200) do
+    unless done?.() do
+      assert tries > 0
+      Process.sleep(10)
+      eventually(done?, tries - 1)
+    end
+  end
+
   # Every file with its content and the time it last changed in any way.
   defp state(provider) do
     for name <- File.ls!(provider.directory), name != "http.sock", into: %{} do
@@ -142,7 +152,7 @@ defmodule ExOS.Provider.ReadTest do
 
   test "a read is stopped at its deadline" do
     provider = provider(read: waiting(self()))
-    assert error(read_thing(provider, %{}, soon(200))) == {504, "deadline_exceeded"}
+    assert error(read_thing(provider, %{}, soon(1_000))) == {504, "deadline_exceeded"}
     assert_received {:reader, reader}
     refute Process.alive?(reader)
   end
@@ -178,6 +188,7 @@ defmodule ExOS.Provider.ReadTest do
     # The reads were still running, and their places are free again afterwards.
     for {:reader, reader} <- readers, do: send(reader, {:answer, "late"})
     assert [{200, _, _}, {200, _, _}] = Task.await_many(reads)
+    eventually(fn -> Task.Supervisor.children(part(provider, Reads)) == [] end)
     again = Task.async(fn -> read_thing(provider) end)
     assert_receive {:reader, reader}, 2_000
     send(reader, {:answer, "again"})
@@ -238,6 +249,29 @@ defmodule ExOS.Provider.ReadTest do
       send(reader, {:answer, "second"})
       assert read_to_end(client) =~ ~s({"result":{"data":"second"}})
       assert state(provider) == before
+    end
+
+    test "leaves its read running, in its place, until that finishes" do
+      provider = provider([read: waiting(self())], read_concurrency: 1)
+      lost = send_read(provider, bytes())
+      assert_receive {:reader, reader}, 2_000
+      monitor = Process.monitor(reader)
+      :gen_tcp.close(lost)
+      # The provider has noticed that its caller is gone.
+      eventually(fn ->
+        :ranch.procs(part(provider, ExOS.Provider.Listener), :connections) == []
+      end)
+
+      assert error(read_thing(provider)) == {503, "busy"}
+      refute_received {:DOWN, ^monitor, _, _, _}
+
+      send(reader, {:answer, "unheard"})
+      assert_receive {:DOWN, ^monitor, _, _, :normal}, 2_000
+      eventually(fn -> Task.Supervisor.children(part(provider, Reads)) == [] end)
+      client = send_read(provider, bytes())
+      assert_receive {:reader, reader}, 2_000
+      send(reader, {:answer, "next"})
+      assert read_to_end(client) =~ ~s({"result":{"data":"next"}})
     end
 
     test "after a restart is fetched by the same read" do
