@@ -1,7 +1,7 @@
 defmodule ExOS.LifecycleTest do
   use ExOS.DataCase
-  alias ExOS.{Admission, Journal, Lifecycle, Principal, UUIDv7}
-  alias ExOS.Journal.{AssertionUse, Entry}
+  alias ExOS.{Admission, Journal, Lifecycle}
+  alias ExOS.Journal.{AssertionUse, Entry, Writer}
 
   # A small graph exercises the real Eventful and writer path without adding
   # a production record ahead of its owning feature.
@@ -21,9 +21,7 @@ defmodule ExOS.LifecycleTest do
     defmodule Event do
       use Eventful,
         parent: {:resource, Step},
-        actor: {:actor, Principal},
-        table_name: "lifecycle_events",
-        binary_id: ExOS.UUIDv7
+        actor: {:actor, ExOS.Lifecycle.Actor}
 
       handle(:steps, using: Step.Steps)
     end
@@ -40,6 +38,11 @@ defmodule ExOS.LifecycleTest do
       Step
       |> transition([from: "pending", to: "running", via: "dispatch"], fn changes ->
         transit(changes)
+      end)
+
+      Step
+      |> transition([from: "pending", to: "skipped", via: "skip"], fn changes ->
+        transit(changes, __MODULE__)
       end)
     end
   end
@@ -59,69 +62,45 @@ defmodule ExOS.LifecycleTest do
     Admission.admit(request, seed: ctx.seed)
   end
 
-  test "only successful admissions materialize principals and core owns the system identity",
-       ctx do
-    assert [%Principal{kind: "system", key: "system:exos"} = system] = Repo.all(Principal)
-    assert {:ok, _} = UUIDv7.timestamp(system.id)
-    {_, other} = keypair()
-    assert {:error, %{code: :signature_invalid}} = admit(%{ctx | signing: other}, "agent:fake")
+  test "nobody is admitted or journaled under the name of ExOS itself", ctx do
     assert {:error, %{code: :request_mismatch}} = admit(ctx, "system:exos")
-    wrong = claims(%{"principal" => "agent:wrong", "audience" => "elsewhere"})
-    assert {:error, _} = Admission.admit(signed_request(wrong, ctx.signing), seed: ctx.seed)
-    assert [^system] = Repo.all(Principal)
-
-    for key <- ["agent:pi", "agent:pi", "macus-owner:501", "gateway:local"] do
-      assert {:ok, _} = admit(ctx, key)
-    end
-
-    assert Repo.aggregate(Principal, :count) == 4
-    assert Repo.get_by!(Principal, key: "macus-owner:501").kind == "owner"
-    assert Repo.get_by!(Principal, key: "gateway:local").kind == "gateway"
+    {:ok, %{assertion: assertion}} = admit(ctx, "agent:pi")
+    forged = %{assertion | principal: "system:exos", id: "another-assertion-id"}
+    assert Journal.admit(forged, %{}, []) == {:error, :journal_unavailable}
+    assert Repo.aggregate(AssertionUse, :count) == 1
+    assert Journal.verify_chain() == {:ok, 2}
   end
 
-  test "a failed admission append leaves no principal or claim", ctx do
+  test "a failed admission append leaves no claim", ctx do
     abort_append("routed_request")
     assert {:error, %{code: :journal_unavailable}} = admit(ctx, "agent:pi")
-    refute Repo.get_by(Principal, key: "agent:pi")
     assert Repo.aggregate(AssertionUse, :count) == 0
     assert Journal.verify_chain() == {:ok, 0}
   end
 
-  test "signed attribution, UUIDv7, immutable events and a minimal chained entry", ctx do
+  test "a transition has the signed actor and one minimal chained entry, and nothing else",
+       ctx do
     assert {:ok, caller} = admit(ctx, "agent:pi")
-    actor = Repo.get_by!(Principal, key: "agent:pi")
-    assert actor.kind == "agent"
+    before = counts()
     assert {:ok, step} = Lifecycle.transition(ctx.step, caller, "dispatch")
     assert step.current_state == "running"
     assert step.lock_version == 2
-    event = Repo.one!(Step.Event)
-    assert {:ok, _} = UUIDv7.timestamp(event.id)
-    assert event.resource_id == step.id
-    assert event.actor_id == actor.id
-    refute inspect(event.metadata) =~ ctx.step.input
+    assert Repo.reload!(step) == step
     entry = Repo.get_by!(Entry, kind: "transition")
-    assert entry.principal == actor.key
+    assert entry.principal == "agent:pi"
     assert entry.gateway == caller.assertion.gateway
     assert entry.target == caller.assertion.target
 
     assert Journal.metadata(entry) == %{
              "record_type" => "steps",
              "record_id" => step.id,
-             "event_id" => event.id,
              "name" => "dispatch",
              "from" => "pending",
              "to" => "running"
            }
 
     assert Journal.verify_chain() == {:ok, 2}
-
-    for sql <- [
-          "UPDATE lifecycle_events SET name = 'tampered'",
-          "DELETE FROM lifecycle_events",
-          "INSERT OR REPLACE INTO lifecycle_events SELECT * FROM lifecycle_events"
-        ] do
-      assert_raise Exqlite.Error, ~r/append-only/, fn -> Repo.query!(sql) end
-    end
+    assert counts() == Map.update!(before, "journal_entries", &(&1 + 1))
   end
 
   test "cannot substitute a different principal or use an arbitrary caller", ctx do
@@ -144,26 +123,26 @@ defmodule ExOS.LifecycleTest do
     unchanged(ctx.step, 0)
   end
 
-  for table <- ~w(journal_entries lifecycle_events) do
-    @table table
-    test "an ignored insert into #{table} rolls back the transition", ctx do
-      Repo.query!(
-        "CREATE TRIGGER skip BEFORE INSERT ON #{@table} BEGIN SELECT RAISE(IGNORE); END"
-      )
+  test "an ignored insert into the journal rolls back the transition", ctx do
+    Repo.query!(
+      "CREATE TRIGGER skip BEFORE INSERT ON journal_entries BEGIN SELECT RAISE(IGNORE); END"
+    )
 
-      assert {:error, :journal_unavailable} = Lifecycle.transition(ctx.step, :system, "dispatch")
-      unchanged(ctx.step, 0)
-    end
+    assert {:error, :journal_unavailable} = Lifecycle.transition(ctx.step, :system, "dispatch")
+    unchanged(ctx.step, 0)
   end
 
-  test "a change after Multi construction rolls the event back", ctx do
-    # Move the row between Eventful's insert and its conditional update.
-    Repo.query!("""
-    CREATE TRIGGER race AFTER INSERT ON lifecycle_events
-    BEGIN UPDATE steps SET current_state = 'skipped' WHERE id = NEW.resource_id; END
-    """)
+  test "a record in another state is refused, even with the same version", ctx do
+    Repo.update_all(Step, set: [current_state: "skipped"])
 
-    assert {:error, :state_changed} = Lifecycle.transition(ctx.step, :system, "dispatch")
+    for name <- ["dispatch", "revise"],
+        do: assert({:error, :state_changed} = Lifecycle.transition(ctx.step, :system, name))
+
+    unchanged(%{ctx.step | current_state: "skipped"}, 0)
+  end
+
+  test "a transition with a trigger is refused, not run without it", ctx do
+    assert {:error, :journal_unavailable} = Lifecycle.transition(ctx.step, :system, "skip")
     unchanged(ctx.step, 0)
   end
 
@@ -172,7 +151,7 @@ defmodule ExOS.LifecycleTest do
     assert revised.lock_version == 2
     assert revised.current_state == ctx.step.current_state
     assert {:error, :state_changed} = Lifecycle.transition(ctx.step, :system, "revise")
-    assert Repo.aggregate(Step.Event, :count) == 1
+    assert Repo.reload!(revised) == revised
     assert Journal.verify_chain() == {:ok, 1}
   end
 
@@ -182,7 +161,7 @@ defmodule ExOS.LifecycleTest do
     unchanged(%{ctx.step | lock_version: 2}, 0)
   end
 
-  test "competing system transitions commit exactly one event and one entry", ctx do
+  test "competing system transitions commit exactly one entry", ctx do
     results =
       1..2
       |> Task.async_stream(fn _ -> Lifecycle.transition(ctx.step, :system, "dispatch") end)
@@ -190,14 +169,79 @@ defmodule ExOS.LifecycleTest do
 
     assert {:error, :state_changed} in results
     assert Enum.count(results, &match?({:ok, %Step{}}, &1)) == 1
-    assert Repo.one!(Step.Event).actor_id == Repo.get_by!(Principal, key: "system:exos").id
     assert Repo.one!(Entry).principal == "system:exos"
     assert Journal.verify_chain() == {:ok, 1}
   end
 
+  describe "inside a larger write" do
+    test "two records move with one entry that both share", ctx do
+      other = Repo.insert!(%Step{})
+
+      assert {:ok, {entry, entry}} =
+               Writer.run(fn ->
+                 {:ok, {_, first}} = Lifecycle.move(ctx.step, "dispatch", &append/1)
+                 {:ok, {_, same}} = Lifecycle.move(other, "dispatch", fn _ -> {:ok, first} end)
+                 {:ok, {first, same}}
+               end)
+
+      assert [%{current_state: "running"}, %{current_state: "running"}] = Repo.all(Step)
+      assert Journal.verify_chain() == {:ok, 1}
+    end
+
+    test "a second move that fails takes the first one and its entry back", ctx do
+      other = Repo.insert!(%Step{})
+
+      failures = [
+        # Another writer job moved it in between.
+        {%{other | lock_version: 7}, &append/1, :state_changed},
+        {%{other | current_state: "running"}, &append/1, :invalid_transition},
+        {other, fn _ -> {:error, :reader_key_changed} end, :reader_key_changed}
+      ]
+
+      for {second, record_entry, reason} <- failures do
+        assert {:error, reason} ==
+                 Writer.run(fn ->
+                   {:ok, _} = Lifecycle.move(ctx.step, "dispatch", &append/1)
+                   Lifecycle.move(second, "dispatch", record_entry)
+                 end)
+
+        unchanged(ctx.step, 0)
+        unchanged(other, 0)
+      end
+
+      # Nor can the caller ignore a failed update and commit the rest.
+      assert {:error, _} =
+               Writer.run(fn ->
+                 {:ok, _} = Lifecycle.move(ctx.step, "dispatch", &append/1)
+                 {:error, _} = Lifecycle.move(%{other | lock_version: 7}, "dispatch", &append/1)
+                 {:ok, :ignored}
+               end)
+
+      unchanged(ctx.step, 0)
+    end
+
+    test "only the journal writer can move a record", ctx do
+      # Not even with an entry that is already there, which needs no append.
+      reuse = fn -> Lifecycle.move(ctx.step, "dispatch", fn _ -> {:ok, %Entry{}} end) end
+      assert reuse.() == {:error, :journal_unavailable}
+      assert Repo.transaction(reuse) == {:ok, {:error, :journal_unavailable}}
+
+      unchanged(ctx.step, 0)
+    end
+  end
+
+  defp append(step),
+    do: Journal.append_in_transaction(%{kind: "test", metadata: %{"id" => step.id}}, 1)
+
+  defp counts do
+    for [table] <- Repo.query!("SELECT name FROM sqlite_master WHERE type = 'table'").rows,
+        into: %{} do
+      {table, Repo.query!("SELECT count(*) FROM \"#{table}\"").rows |> hd() |> hd()}
+    end
+  end
+
   defp unchanged(step, count) do
     assert Repo.reload!(step) == step
-    assert Repo.aggregate(Step.Event, :count) == 0
     assert Journal.verify_chain() == {:ok, count}
   end
 

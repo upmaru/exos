@@ -1,104 +1,89 @@
 defmodule ExOS.Lifecycle do
   @moduledoc """
-  Commits one Eventful transition and its hash-chained journal entry in
-  the writer. Call after authorization, with the admitted request or the
-  internal atom `:system`. No event parameters come from the request body.
+  Moves a governed record and appends the journal entry of that change, in one
+  transaction of the journal writer. The journal is the only history of a record.
+  Its row holds the current state.
 
-  A record governs `:current_state` with `lock: :lock_version`. Its Event
-  uses the shared lifecycle_events table, ExOS.UUIDv7, :resource as parent
-  and :actor as principal. The Eventful domain is the record's table name.
+  A record governs `:current_state` with `lock: :lock_version`. Its Event module names
+  the transitions and uses `:resource` as parent and `ExOS.Lifecycle.Actor` as actor.
+  Eventful 3.4 can only build a transition together with a row for an events table.
+  `move/3` takes the checked update out of it and leaves that row out, so there is no
+  such table.
   """
 
   import Ecto.Query
 
   alias Ecto.Multi
   alias ExOS.Admission.Admitted
-  alias ExOS.{Journal, Principal, Repo}
+  alias ExOS.{Journal, Repo}
   alias ExOS.Journal.{Entry, Writer}
+  alias ExOS.Lifecycle.Actor
 
+  @doc """
+  Moves the record with a `transition` entry. Call after authorization, with the
+  admitted request or the internal atom `:system`. Nothing comes from the request body.
+  """
   @spec transition(struct(), Admitted.t() | :system, String.t()) ::
           {:ok, struct()}
           | {:error, :invalid_actor | :invalid_transition | :state_changed | :journal_unavailable}
-  def transition(%schema{} = record, caller, name) when is_binary(name) do
+  def transition(record, caller, name) when is_binary(name) do
     Writer.run(fn ->
-      with {:ok, actor, context} <- resolve(caller),
-           {:ok, multi} <- build(schema, record, actor, name) do
-        multi
-        |> Multi.run(:versioned, &version(&1, &2, record))
-        |> Multi.run(:journal_entry, &append(&1, &2, record, actor, context))
-        |> Repo.transact()
-        |> result()
-      end
+      with {:ok, identity} <- resolve(caller),
+           {:ok, {moved, _}} <- move(record, name, &append(&1, record, name, identity)),
+           do: {:ok, moved}
     end)
   end
 
-  defp resolve(:system), do: {:ok, Repo.get_by!(Principal, key: "system:exos"), %{}}
+  @doc """
+  Moves the record inside a larger write of the journal writer. `record_entry` gets the
+  moved record and returns `{:ok, entry}`, normally with the entry it appended. Its error
+  is the result.
 
-  defp resolve(%Admitted{assertion: a, journal_sequence: sequence}) do
-    # Bind the actor and routing context to the durable admission, even
-    # when a later handler has a copy of the assertion struct.
-    query =
-      from e in Entry,
-        join: p in Principal,
-        on: p.key == e.principal,
-        where: e.sequence == ^sequence and e.kind == "routed_request",
-        where: e.gateway == ^a.gateway and e.target == ^a.target and e.principal == ^a.principal,
-        where: fragment("json_extract(?, '$.assertion_sha256')", e.metadata) == ^a.sha256,
-        where: p.kind != "system",
-        select: {p, %{gateway: e.gateway, target: e.target}}
-
-    case Repo.one(query) do
-      {actor, context} -> {:ok, actor, context}
-      nil -> {:error, :invalid_actor}
+  On any error the whole write rolls back, also what the caller did before. So a write
+  moves all of its records or none.
+  """
+  @spec move(struct(), String.t(), (struct() -> {:ok, Entry.t()} | {:error, term()})) ::
+          {:ok, {struct(), Entry.t()}}
+          | {:error, :invalid_transition | :state_changed | :journal_unavailable | term()}
+  def move(record, name, record_entry) when is_binary(name) do
+    with true <- self() == Process.whereis(Writer) and Repo.in_transaction?(),
+         {:ok, changeset, options} <- checked_update(record, name) do
+      Multi.new()
+      |> Multi.update(:resource, changeset, options)
+      |> Multi.run(:entry, fn _, %{resource: moved} -> record_entry.(moved) end)
+      |> Repo.transact()
+      |> result()
+    else
+      false -> {:error, :journal_unavailable}
+      error -> error
     end
   end
 
-  defp resolve(_), do: {:error, :invalid_actor}
-
-  defp build(schema, record, actor, name) do
+  defp checked_update(%schema{} = record, name) do
     %{via: event, lock: :lock_version} =
       Enum.find(schema.governors(), &(&1.governs == :current_state))
 
-    case event.multi(record, actor, %{name: name, domain: schema.__schema__(:source)}) do
-      {:ok, multi} -> {:ok, multi}
-      {:error, %Eventful.Error{}} -> {:error, :invalid_transition}
+    case event.multi(record, %Actor{}, %{name: name, domain: schema.__schema__(:source)}) do
+      {:ok, multi} ->
+        # A trigger would be a third step. None may be left out without notice.
+        [event: _, resource: {:update, changeset, options}] = Multi.to_list(multi)
+        {:ok, versioned(changeset), Keyword.put(options, :force, true)}
+
+      {:error, %Eventful.Error{}} ->
+        {:error, :invalid_transition}
     end
   end
 
-  # Eventful 3.4 applies the optimistic lock only when the state changes.
-  # A self-transition (e.g. revising a draft) still consumes its version.
-  defp version(repo, %{resource: changed}, record)
-       when changed.current_state == record.current_state and
-              changed.lock_version == record.lock_version do
-    query =
-      from r in record.__struct__,
-        where: r.id == ^record.id and r.current_state == ^record.current_state,
-        where: r.lock_version == ^record.lock_version
+  # Eventful 3.4 checks the state and the version only when the state changes. A
+  # transition to the same state (e.g. revising a draft) needs both as well.
+  defp versioned(%{changes: %{current_state: _}} = changeset), do: changeset
 
-    case repo.update_all(query, inc: [lock_version: 1]) do
-      {1, _} -> {:ok, %{changed | lock_version: record.lock_version + 1}}
-      {0, _} -> {:error, :state_changed}
-    end
+  defp versioned(%{data: record} = changeset) do
+    %{changeset | filters: Map.put(changeset.filters, :current_state, record.current_state)}
+    |> Ecto.Changeset.optimistic_lock(:lock_version)
   end
 
-  defp version(_, %{resource: changed}, _), do: {:ok, changed}
-
-  defp append(_repo, %{versioned: changed, event: event}, record, actor, context) do
-    metadata = %{
-      "record_type" => event.domain,
-      "record_id" => record.id,
-      "event_id" => event.id,
-      "name" => event.name,
-      "from" => record.current_state,
-      "to" => changed.current_state
-    }
-
-    attrs = Map.merge(context, %{kind: "transition", principal: actor.key, metadata: metadata})
-    Journal.append_in_transaction(attrs, System.system_time(:millisecond))
-  end
-
-  defp result({:ok, %{versioned: record}}), do: {:ok, record}
-  defp result({:error, :versioned, :state_changed, _}), do: {:error, :state_changed}
+  defp result({:ok, %{resource: moved, entry: %Entry{} = entry}}), do: {:ok, {moved, entry}}
 
   defp result({:error, :resource, changeset, _}) do
     if Enum.any?(changeset.errors, fn {_, {_, opts}} -> opts[:stale] end),
@@ -106,5 +91,43 @@ defmodule ExOS.Lifecycle do
       else: {:error, :invalid_transition}
   end
 
+  defp result({:error, :entry, reason, _}), do: {:error, reason}
   defp result(_), do: {:error, :journal_unavailable}
+
+  defp resolve(:system), do: {:ok, %{principal: "system:exos"}}
+
+  defp resolve(%Admitted{assertion: a, journal_sequence: sequence}) do
+    # Bind the actor and routing context to the durable admission, even
+    # when a later handler has a copy of the assertion struct.
+    query =
+      from e in Entry,
+        where: e.sequence == ^sequence and e.kind == "routed_request",
+        where: e.gateway == ^a.gateway and e.target == ^a.target and e.principal == ^a.principal,
+        where: fragment("json_extract(?, '$.assertion_sha256')", e.metadata) == ^a.sha256,
+        where: e.principal != "system:exos",
+        select: map(e, [:gateway, :target, :principal])
+
+    case Repo.one(query) do
+      nil -> {:error, :invalid_actor}
+      identity -> {:ok, identity}
+    end
+  end
+
+  defp resolve(_), do: {:error, :invalid_actor}
+
+  defp append(moved, record, name, identity) do
+    metadata = %{
+      "record_type" => moved.__struct__.__schema__(:source),
+      "record_id" => record.id,
+      "name" => name,
+      "from" => record.current_state,
+      "to" => moved.current_state
+    }
+
+    attrs = Map.merge(identity, %{kind: "transition", metadata: metadata})
+
+    with {:error, _} <-
+           Journal.append_in_transaction(attrs, System.system_time(:millisecond)),
+         do: {:error, :journal_unavailable}
+  end
 end
