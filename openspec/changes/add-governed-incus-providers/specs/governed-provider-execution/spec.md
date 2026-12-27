@@ -706,11 +706,19 @@ For governed writes the active policy alone SHALL name approvers. ExOS SHALL NOT
 
 With the signed scope `approvals.decide`, an approver whom the policy names SHALL receive a pending request of another principal in the feed and the snapshot, and SHALL be able to read the sealed preview at its sequence without `journal.content.read`. This SHALL hold only while they can decide it, and SHALL open no other entry or content. ExOS SHALL match a request to the approver's projects without writing the project into the journal's metadata. A change of the policy SHALL count as a change of read grants.
 
+If the active policy names no principal other than the requester as approver for the target, operation and project, ExOS SHALL NOT record an approval request. The write SHALL end at once as `not_submitted` with the reason `not_permitted`, and nothing that the submitter can read SHALL say that an approver is missing. ExOS SHALL record that cause in the journal for an operator reader. It SHALL decide this in the transaction that would record the request.
+
 #### Scenario: Approver only in the policy
 
 - **WHEN** the policy names a principal as approver for creates in one project, the host configuration does not name them, and creates wait in two projects
 - **THEN** they see the request in their project on the feed and in the snapshot, open its preview and decide it
 - **AND** they neither see nor open the other one, nor any other entry
+
+#### Scenario: Nobody can approve
+
+- **WHEN** an agent submits a permitted create, and the policy names as approver for it nobody, only the agent itself, or somebody whom only one of two active documents names
+- **THEN** the write ends as `not_submitted` with the reason `not_permitted` without waiting for its deadline, and the journal has no approval request
+- **AND** an operator reader finds the cause in the journal, and the agent finds it neither there nor in the status or the feed
 
 #### Scenario: Approver withdrawn
 

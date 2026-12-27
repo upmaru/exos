@@ -353,7 +353,7 @@ A governed write that was not sent always ends as `not_submitted`, whoever or wh
 | --- | --- |
 | `approval_denied` | The approver said no |
 | `expired` | It had not started by the expiry |
-| `not_permitted` | The policy does not allow the plan, or a scope, the host entry, the grant or the approver's right was withdrawn |
+| `not_permitted` | The policy does not allow the plan or names nobody who could approve it, or a scope, the host entry, the grant or the approver's right was withdrawn |
 | `plan_refused` | The provider cannot plan it, for example because the image is unknown |
 | `provider_refused` | The provider or Incus certainly refused it before it had any effect |
 | `provider_unavailable` | The provider could not be asked |
@@ -453,6 +453,7 @@ Today the host configuration must name an approver as well as the policy, and an
 - To find out whether an approver may see a request, ExOS computes the digest for each project that the policy gives this approver, and compares. The entry stays as it is, and no project name is added to the journal.
 - The approver sees the request in the feed and the snapshot, and can open this one preview, with the scope `approvals.decide` alone. This lasts while they can decide it. `journal.content.read` stays necessary for all other content.
 - Visibility is checked at each delivery, and a policy change counts as a change of read grants.
+- If the policy names nobody but the requester for this target, operation and project, nobody is asked. The write ends at once as `not_submitted` with the reason `not_permitted`, instead of waiting five minutes for nobody. ExOS checks this in the transaction that would record the request. The agent does not learn the cause. The journal has it for the owner, as `no_approver` in a `capability_denied` entry. That entry has the correlation ID and not the execution ID, so the submitter cannot read it. If the last approver is withdrawn while a request waits, the request expires as usual, because the owner can name another in that time.
 - Operations of ExOS core keep the approval entry in the host configuration.
 
 #### Restarts
