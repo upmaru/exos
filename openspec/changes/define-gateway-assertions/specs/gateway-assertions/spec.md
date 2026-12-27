@@ -234,24 +234,54 @@ ExOS SHALL require scope `incus.native` for host `incus.<domain>` and `docker.en
 - **WHEN** a peer on the private socket sends many requests with malformed or forged assertions
 - **THEN** each is refused and none appends a journal entry
 
-### Requirement: Body binding and signed trailer
+### Requirement: Body binding and signed end record
 
-A receiver of a request body SHALL enforce the assertion's `body` before committing any effect. For an inline body it SHALL require `content-length` equal to `length`, no chunked framing and a received SHA-256 equal to `sha256`. For `{"streamed": true}` it SHALL stage the body and commit only when the trailers `exos-body-sha256`, `exos-body-length` and `exos-body-signature` are present, the signature verifies with the assertion's key over `exos-body/1`, a zero byte, the assertion `id`, a zero byte, the decimal length, a zero byte and the hex digest, and the digest and length match the received bytes. Otherwise it SHALL discard the bytes and refuse with `body_integrity`.
+A receiver of a request body SHALL enforce the assertion's `body` before committing any effect. For an inline body it SHALL require `content-length` equal to `length`, no chunked framing and a received SHA-256 equal to `sha256`.
+
+For `{"streamed": true}` the gateway SHALL append one end record of exactly 3,365 bytes to the body: `exos-body-end/1` and a zero byte, the length of the preceding bytes as an unsigned 64-bit big-endian integer, their 32-byte SHA-256, and a 3,309-byte ML-DSA-65 signature. The signature SHALL be made with the assertion's key over `exos-body/1`, a zero byte, the assertion `id`, a zero byte, the decimal length, a zero byte and the lowercase hex digest. The receiver SHALL stage the bytes before the record and commit only when the request framing is complete, the last 3,365 bytes are such a record, its length and digest match the staged bytes, and its signature verifies. Otherwise it SHALL discard the bytes and refuse with `body_integrity`. It SHALL NOT commit first and verify afterwards, and SHALL NOT pass the record to a workload API.
 
 #### Scenario: Inline body changed
 
 - **WHEN** a `POST /executions` body differs from the one whose digest the assertion binds
 - **THEN** the receiver refuses it with `body_integrity` and creates no execution
 
-#### Scenario: Missing trailer
+#### Scenario: Streamed upload
 
-- **WHEN** a streamed image upload ends without `exos-body-signature`
+- **WHEN** a gateway streams a 4 MiB + 1 byte image and ends it with a valid end record
+- **THEN** the provider commits exactly the 4,194,305 bytes before the record, once
+
+#### Scenario: Missing end record
+
+- **WHEN** a streamed image upload ends without an end record, or with one that is cut short or followed by more bytes
 - **THEN** the provider discards the staged bytes and creates no image
 
-#### Scenario: Trailer signed for another assertion
+#### Scenario: Interrupted upload
 
-- **WHEN** the trailer signature was computed for a different assertion ID
+- **WHEN** the connection ends before the request framing is complete
+- **THEN** the provider discards the staged bytes and creates no image
+
+#### Scenario: End record signed for another assertion
+
+- **WHEN** the end record's signature was computed for a different assertion ID
 - **THEN** the provider discards the staged bytes and refuses with `body_integrity`
+
+### Requirement: An uncertain upload is not resent
+
+When a gateway has sent any part of a streamed body and receives no complete response, or a `502` or `504`, it SHALL report the outcome as unknown and SHALL NOT send the upload again. The router and the receiver SHALL NOT resend or replay it either.
+
+#### Scenario: Reply lost after the commit
+
+- **WHEN** a provider commits a verified upload, its connection fails before it answers, and the router answers `502`
+- **THEN** the caller learns that the outcome is unknown, and the upload was delivered once and committed once
+
+### Requirement: Streamed bodies are unavailable until qualified
+
+A gateway SHALL NOT send a body above 4,194,304 bytes or of unknown length to ExOS, and an ExOS receiver SHALL refuse `{"streamed": true}`, until the packaged router and that receiver have passed a check that sends the gateway's own uploads through both and verifies them before commit. The gateway SHALL refuse such an upload before sending any of it.
+
+#### Scenario: Large upload before qualification
+
+- **WHEN** a client starts a 5 MiB image import on a surface that uses ExOS, and streamed bodies have not been qualified
+- **THEN** the gateway refuses it, sends nothing to ExOS and does not use another path
 
 ### Requirement: Client certificate fingerprint
 

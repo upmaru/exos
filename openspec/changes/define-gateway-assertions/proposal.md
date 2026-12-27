@@ -21,7 +21,7 @@ The owner decided on 2026-12-11 that the first ExOS target is the Macus Virtuali
 - Provision gateway public keys from the appliance seed, keyed by gateway ID and key ID, and rotate by adding a new key ID with an overlapping validity window.
 - Fix freshness: a maximum lifetime of 300 seconds, 30 seconds of clock skew, and a replay window persisted in the ExOS database until each assertion's deadline plus the skew has passed. Refuse admission while the clock is behind the journal.
 - Verify admission in `GET /admission` for the router's `forward_auth`: authenticate, bind the assertion to the forwarded request, check the scope the host requires, consume the unique ID and append a `routed_request` journal entry in one transaction before answering. Fail closed when the journal cannot append.
-- Sign the streamed-body trailer under the assertion's unique ID with `exos-body-signature`, and require receivers to verify body bindings before committing any effect.
+- End a streamed body with a fixed-size record that signs its length and digest under the assertion's unique ID, and require receivers to verify body bindings before committing any effect.
 - Use the same envelope for Phoenix Channel joins, with method `JOIN` and the topic and cursor as the path.
 - Return typed JSON errors with fixed codes and statuses (400, 401, 403, 404, 503) that disclose no host data.
 
@@ -29,7 +29,7 @@ The owner decided on 2026-12-11 that the first ExOS target is the Macus Virtuali
 
 ### New Capabilities
 
-- `gateway-assertions`: the assertion envelope, encoding, signature, keys and rotation, freshness and replay, request binding, host and route scopes, admission and its journal entry, body and trailer binding, channel joins and typed errors.
+- `gateway-assertions`: the assertion envelope, encoding, signature, keys and rotation, freshness and replay, request binding, host and route scopes, admission and its journal entry, body and end record binding, channel joins and typed errors.
 
 ### Modified Capabilities
 
@@ -41,4 +41,4 @@ None in main specs. When this change is accepted, #10, #5, #11 and macus#86 repl
 - **Macus** implements the signer for `exos-assertion/1` in its gateway and writes its public key into the appliance seed for the VZ appliance (macus#86).
 - **Opsmaru** signs the same assertions for enrolled hosts, with one audience per host.
 - **Router** (`add-routed-workload-providers`) configures `forward_auth` to `GET /admission` and copies the admission response headers onto the forwarded request.
-- **Providers and context controllers** verify body bindings and trailers before committing effects.
+- **Providers and context controllers** verify body bindings and end records before committing effects.

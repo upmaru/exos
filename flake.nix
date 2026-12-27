@@ -21,6 +21,10 @@
           packageBundle = self.packages.x86_64-linux.package-bundle;
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };
+        uploads = import ./nix/tests/uploads.nix {
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+          nixpkgsRevision = nixpkgs.rev;
+        };
         vz-image = import ./nix/tests/vz-image.nix {
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };

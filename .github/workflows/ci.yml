@@ -87,6 +87,8 @@ jobs:
         run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.service
       - name: Exercise on-demand Caddy ingress and persistent local CA
         run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.ingress
+      - name: Send Macus's signed uploads through the packaged Caddy
+        run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.uploads
       - name: Boot the VZ guest disk image under UEFI
         run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.vz-image
 

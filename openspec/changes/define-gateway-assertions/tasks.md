@@ -8,6 +8,8 @@ Prerequisites: the gateway-only interface of `establish-nixos-vm-mvp` as rewritt
 - [x] 1.2 Replace the field lists in #10, #5, #11 and macus#86 with a reference to `gateway-assertions`. Verification: each proposal names this capability and none restates the encoding.
 - [x] 1.3 Publish shared test vectors (seed, private test key, canonical payloads, assertions, header digests and trailer signatures, valid and refused) in this repository, and run them in ExOS's suite and in the Macus server's signer tests. Verification: both suites pass the same vectors.
 
+- [ ] 1.4 Replace the trailer vectors with end record vectors (valid, and with a wrong length, a changed digest and a signature for another assertion), and move the Macus sender to the end record in the matching Macus change. Verification: both suites pass the same vectors, and `checks.x86_64-linux.uploads` replays a new capture of the Macus sender, not a record built by the test.
+
 See [implementation evidence](implementation.md#cross-repository-checks) for the four companion commits and signer checks.
 
 ## 2. Phoenix core shell (requires 1.1)
@@ -30,8 +32,9 @@ See [implementation evidence](implementation.md#cross-repository-checks) for the
 ## 5. Receivers and channels (requires 4.2)
 
 - [x] 5.1 Verify inline body digests in ExOS context controllers, starting with `POST /executions`. Verification: a changed body is refused with `body_integrity` and creates nothing.
-- [ ] 5.2 Verify streamed trailers in the provider SDK (`add-routed-workload-providers` task 2.1). Verification: match, mismatch, truncation, missing trailer and a trailer signed for another assertion.
+- [ ] 5.2 Verify streamed end records in the provider SDK (`add-routed-workload-providers` task 2.1), and make its body reader the only way to a streamed body. Verification: match, mismatch, truncation, a missing or short record, bytes after it, a record signed for another assertion, and a lost reply with one commit.
 - [x] 5.3 Verify channel join assertions and close channels at the deadline. Verification: a refused join for another topic and closure after the deadline without renewal.
+- [ ] 5.4 Allow streamed bodies (upmaru/exos#71). Requires 1.4, 5.2 and the router module. Verification: the Macus sender through the packaged router to the SDK receiver, for empty, 4 MiB, 4 MiB + 1 byte and unknown-length bodies, with the router revision recorded.
 
 ## 6. VZ appliance acceptance (requires 2.2, 4.2 and the Macus signer)
 

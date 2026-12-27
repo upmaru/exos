@@ -1,0 +1,26 @@
+{
+  "admin": { "disabled": true, "config": { "persist": false } },
+  "apps": {
+    "http": {
+      "servers": {
+        "router": {
+          "listen": ["unix//run/exos-router/router.sock"],
+          "protocols": ["h1"],
+          "automatic_https": { "disable": true },
+          "routes": [
+            {
+              "match": [{ "host": ["docker.macus.internal"] }],
+              "handle": [
+                {
+                  "handler": "reverse_proxy",
+                  "flush_interval": -1,
+                  "upstreams": [{ "dial": "unix//run/exos-uploads/provider.sock" }]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}
