@@ -58,6 +58,21 @@ Trusted deployment configuration selects the mode. Changing the mode discards th
 
 **Owner grants through the gateway.** In `baseline` mode the baseline names the principals who may declare owner grants. Macus provisions the baseline with the appliance release and presents the owner's policy editor. A designated owner replaces the owner grants with `PUT /policy/owner-grants` through the private API, under the same signed gateway assertion as other requests, with the revision in the integrity-checked document body. ExOS refuses a document that grants anything the active baseline excludes and lists the offending entries, so an owner is never shown a grant that cannot take effect. A valid document activates atomically under the revision rules above, and later decisions record the new owner-grant revision and effective digest. A later baseline that narrows authority does not invalidate the stored owner grants. Evaluation keeps using the intersection, and `GET /policy` reports which grants the current baseline no longer permits. Owner grants can name approvers and target-scoped operator readers as well as operations, so the owner decides who may approve and who may see every agent's activity. An agent cannot declare owner grants: its credentials never carry a designated owner principal. In `enrolled` and `standalone` modes this route is refused.
 
+**Agents connected later.** The owner connects agents at any time and under free names. Today that fails: a baseline names exact principals, and ExOS refuses an owner grant for any other. A baseline grant can therefore say whom the owner may add:
+
+```json
+"new_principals": [{"gateway": "macus", "prefix": "agent:"}]
+```
+
+The owner still names each agent exactly, within that one baseline grant. An agent that nobody named gets nothing. The policy does not look at the gateway today, so the check has to be given it. An older ExOS refuses a baseline with the new field and keeps its current policy, so the format stays `exos-policy/1`.
+
+*Choice for the owner, recommended.* The cost: the provisioner no longer decides which agents exist, only the most that any of them can get. The gateway must sign names under the prefix only for agents that the owner connected. Rejected:
+
+- *The gateway installs a new baseline for each agent.* Whoever can replace the baseline can also raise every limit in it, so it would no longer bound the gateway.
+- *A wildcard in grants.* Every agent would get access as soon as it connects, without a decision by the owner about it.
+- *`standalone` mode.* One document, with nothing that bounds it.
+- *A fixed list of names in the baseline, given out in turn.* A new agent would get the name, and with it the history, of an earlier one.
+
 **Missing policy.** Without a valid policy, governed operations are hidden from discovery and both governed reads and writes are refused. ExOS core capabilities that do not depend on a governed provider continue to work.
 
 ### 2. Install providers independently of the ExOS release
@@ -182,7 +197,7 @@ The host assigns one execution ID per authenticated dispatch. The durable record
 
 ExOS records committed state transitions with a monotonically increasing sequence per execution. Status, event replay and live subscriptions check current access to the caller’s execution on the bound target and generation. The gateway resumes after its last processed sequence and deduplicates by execution ID and sequence. If the cursor has aged out, it reads the authoritative status and resumes from the sequence in that snapshot. Macus and Opsmaru can relay these events on an authorized Phoenix Channel for UI clients or as MCP progress notifications for an active agent request. An outbound-only host can carry the same messages over the Opsmaru connector.
 
-The submitter needs a current policy grant to read their own execution. An assigned approver can read the pending preview, digest and expiry for their decision. Reading other callers’ full histories requires an explicit operator grant scoped to the target. Apply the same visibility rules to catalog search, lookup, replay and live delivery. An execution ID alone grants no access.
+A submitter reads their own governed executions with the signed scope `executions.read`, also after the policy stopped naming them (see [decision 6](#6-claim-a-durable-receipt-before-submission)). An assigned approver can read the pending preview, digest and expiry for their decision. Reading other callers’ full histories requires an explicit operator grant scoped to the target. Apply the same visibility rules to catalog search, lookup, replay and live delivery. An execution ID alone grants no access.
 
 **Target activity feed.** A UI that shows what every agent is doing on a host would otherwise have to discover execution IDs and subscribe to each one. ExOS also assigns each committed execution event a monotonically increasing sequence in a per-target feed, alongside its per-execution sequence. `GET /activity?after={sequence}` replays that feed and the `activity:{target}` channel streams it, filtered per event by the visibility rules above: an operator read grant sees every execution, a submitter sees their own, and an assigned approver sees only the approval-requested event. That event names the sequence at which the sealed preview can be read from the journal, because feed events carry no content. `GET /executions` returns a paged snapshot of all unfinished and a bounded set of recent visible executions together with the feed sequence it reflects. A gateway resumes the feed from its last processed sequence. When the cursor has aged out the host signals the gap (below), and the gateway reads all pages at one sequence before resuming from that sequence. Each continuation rechecks visibility and binds the caller, target and generation. An expired or invalidated snapshot requires a fresh first page. The journal sequence serves as both the feed and the per-execution sequence, since it increases in each. Macus relays the feed to its owner app on an authorized Phoenix Channel. The feed is a view of the execution history and adds no authority.
 
@@ -345,17 +360,18 @@ Publish a reconciliation window. Retain unfinished and indeterminate executions,
 | Check | Set by | When |
 | --- | --- | --- |
 | Signed scopes: `executions.submit`, `executions.read`, `executions.mutate` and `incus.write` | Gateway | Before anything is recorded, and at admission |
-| `read_own`, and a grant for the caller, operation, contract version and project | Host configuration | The same |
-| The operation is listed for the caller | Policy | Before anything is recorded |
+| An entry for the gateway, target, operation, contract version and project. It names no caller | Host configuration | The same |
+| The operation is listed for this caller | Policy | The same |
 | Contract's schema and size limit, with the project always named | Provider's contract | Before anything is recorded |
 | The whole plan: image, profiles, network, config, devices and limits | Policy | Before the approval request, at the decision and at admission |
 | Approval of exactly this plan, by another principal whom both the policy and the host name | Approver | At admission |
 | Restricted certificate and project | Incus | Before the plan and before the submission |
 
-**Choices for the owner.** Merging this plan accepts them, and the one on [refused requests](../add-execution-journal/design.md#2-journal-every-action-and-response).
+**Choices for the owner.** Merging this plan accepts them, the one on [agents connected later](#1-select-one-generic-policy-mode-per-deployment) and the one on [refused requests](../add-execution-journal/design.md#2-journal-every-action-and-response).
 
 - *An agent may choose the input of a create, within the contract and the policy.* The cost: no host entry limits the name or any other value except the project.
-- *A write keeps a second check in the host configuration.* It names the caller, operation, version and project, so a mistake in the policy alone does not let anyone write. The cost: each agent that may create needs an entry there, and a change to the host. Rejected: the policy alone, because a write needs the stricter rule.
+- *A write keeps a second check in the host configuration, which does not name the agent.* It is set once, when the provider is enabled. A mistake in the policy alone therefore opens no other operation or project. The cost: it does not catch a policy that names the wrong agent. The approval of each create does. Rejected: an entry for each caller, because the host would have to change whenever the owner connects an agent, and the policy alone, because a write needs the stricter rule.
+- *A caller can always read its own governed executions while the gateway signs for it.* This replaces `read_own` for governed reads and writes. After its grant is withdrawn, an agent can still learn how its last create ended, but it finds and starts nothing. The cost: withdrawing the grant does not hide past results, and an agent connected again under an old name sees that name's executions. To end this, the owner removes the agent at the gateway. Rejected: losing access together with the grant, because a create that was already admitted would finish without its caller learning the outcome.
 - *Every governed create needs an approval.* This is today's rule for all writes. The cost: a policy with `approval: "restricted"` still asks a person each time. Rejected for now: creates without an approval, until the first slice has run with real agents.
 
 ### 7. Close alternative write paths in governed mode

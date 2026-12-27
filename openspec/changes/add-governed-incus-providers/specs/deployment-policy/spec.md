@@ -59,6 +59,42 @@ Policy SHALL grant principals, targets, operations, projects, image identities, 
 - **WHEN** a grant lists `security.privileged` and a request sets it without a valid approval
 - **THEN** ExOS returns an approval requirement and submits nothing
 
+### Requirement: Agents that the owner names later
+
+A grant in a `baseline` document MAY name, in `new_principals`, a gateway and a principal prefix that ends in a colon, such as `macus` and `agent:`. The designated owner MAY then name principals of that gateway with that prefix in owner grants, exactly and one by one. Such an owner grant SHALL stay within the operations, projects, limits and all other fields of that one baseline grant. The field SHALL grant nothing by itself.
+
+ExOS SHALL check that the call comes from the named gateway. It SHALL refuse the field in every other document kind, and a baseline whose prefix matches one of its owners, approvers or operator readers or a principal of ExOS itself. Owner grants SHALL name approvers and operator readers only from those that the baseline lists exactly.
+
+#### Scenario: Owner names a new agent
+
+- **WHEN** the baseline has a grant for new principals of `macus` with the prefix `agent:`, and the owner submits a grant within it for `agent:new`
+- **THEN** ExOS activates it without a new baseline, and `agent:new` can do what both documents allow
+
+#### Scenario: Agent that the owner did not name
+
+- **WHEN** `agent:other` calls through the same gateway and no owner grant names it
+- **THEN** ExOS shows it no governed operation and refuses its calls
+
+#### Scenario: More than the baseline allows
+
+- **WHEN** the owner grants `agent:new` a project, operation or limit beyond that baseline grant
+- **THEN** ExOS refuses the whole document and names the entry
+
+#### Scenario: Prefix in owner grants
+
+- **WHEN** owner grants contain `new_principals`, or name `agent:` or `agent:*` as a principal
+- **THEN** ExOS refuses the document
+
+#### Scenario: Agent as approver
+
+- **WHEN** the owner names `agent:new` as an approver or operator reader
+- **THEN** ExOS refuses the document
+
+#### Scenario: Same name behind another gateway
+
+- **WHEN** `agent:new` calls through a gateway that the baseline grant does not name
+- **THEN** ExOS refuses the call
+
 ### Requirement: Owner grants through the gateway
 
 In `baseline` mode ExOS SHALL accept a replacement owner-grant document only through the private API at `PUT /policy/owner-grants`, from a gateway-signed assertion whose principal the active baseline designates as an owner under `gateway-assertions`. The verified document body SHALL include the revision. ExOS SHALL refuse a document that grants authority the active baseline excludes, identifying the offending entries, and SHALL activate a valid document atomically under the revision rules. Owner grants MAY name approvers and target-scoped operator readers. ExOS SHALL report the active policy identity, baseline and owner grants at `GET /policy` to callers permitted to read them, including grants a later baseline no longer permits. In `enrolled` and `standalone` modes ExOS SHALL refuse the route.

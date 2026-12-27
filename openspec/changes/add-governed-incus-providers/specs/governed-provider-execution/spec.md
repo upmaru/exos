@@ -236,13 +236,13 @@ The private API SHALL expose unversioned resource paths. In this slice `POST /ex
 `POST /executions` SHALL accept a governed write, starting with `incus_instance_create`, without its exact input in the host configuration. The instance's name and every other value SHALL be the caller's choice within the contract and the policy. Before ExOS records an execution, and without contacting the provider, it SHALL check that:
 
 - the signed scopes include `executions.submit`, `executions.read`, `executions.mutate` and every scope the contract declares;
-- the host lets the caller read their own history and has a grant for this caller, operation, contract version and project;
+- the host configuration has an entry for this gateway, target, operation, contract version and project. The entry names no caller;
 - the active policy lists the operation for this caller and target;
 - the input names a project and fits the contract, including its size limit.
 
 Otherwise ExOS SHALL refuse the request without creating an execution and SHALL NOT tell the caller which permission is missing.
 
-Every governed write SHALL need an approval by another principal, also where the policy asks for none. ExOS SHALL use only the decision it recorded for that execution and plan. The host configuration SHALL NOT name approvals or dispatch IDs for governed writes. ExOS SHALL check the scopes, the host grant and the policy again at admission. Writes of ExOS core SHALL keep the list of exact inputs and the approval entry in the host configuration.
+Every governed write SHALL need an approval by another principal, also where the policy asks for none. ExOS SHALL use only the decision it recorded for that execution and plan. The host configuration SHALL NOT name approvals or dispatch IDs for governed writes. ExOS SHALL check the scopes, the host entry and the policy again at admission. Writes of ExOS core SHALL keep the list of exact inputs and the approval entry in the host configuration.
 
 #### Scenario: Agent chooses the name
 
@@ -251,12 +251,12 @@ Every governed write SHALL need an approval by another principal, also where the
 
 #### Scenario: Project only in the policy
 
-- **WHEN** the policy allows a create in a project for which the host has no grant for this caller
+- **WHEN** the policy allows a create in a project that no host entry for this gateway and operation has
 - **THEN** ExOS refuses it, creates no execution and does not contact the provider
 
 #### Scenario: Operation only in the host configuration
 
-- **WHEN** the host grants a create that the active policy does not list for the caller
+- **WHEN** the host has an entry for a create that the active policy does not list for the caller
 - **THEN** ExOS refuses it, creates no execution and does not contact the provider
 
 #### Scenario: Plan outside the policy
@@ -264,9 +264,9 @@ Every governed write SHALL need an approval by another principal, also where the
 - **WHEN** a create passes the intake and its plan has an image that the policy does not allow
 - **THEN** the execution ends as `not_submitted`, and ExOS asks nobody for an approval
 
-#### Scenario: Host grant withdrawn while waiting
+#### Scenario: Host entry withdrawn while waiting
 
-- **WHEN** the host grant is removed after the approval and before admission
+- **WHEN** the host entry is removed after the approval and before admission
 - **THEN** the execution ends as `not_submitted`
 
 #### Scenario: Write of ExOS core
@@ -274,13 +274,39 @@ Every governed write SHALL need an approval by another principal, also where the
 - **WHEN** a caller submits a write of ExOS core whose exact input the host configuration does not list
 - **THEN** ExOS refuses it as before
 
+### Requirement: Agents connected later
+
+An agent that the owner connects after the host was installed SHALL be able to use governed reads and writes once the active policy names it. ExOS SHALL NOT need an entry for the agent in the host configuration, a new host generation or a restart.
+
+With the signed scope `executions.read`, a caller SHALL be able to read the governed executions that the same gateway and principal created on the target, with their status, events, requests and results. This SHALL need no host entry. A caller that the policy names SHALL also be able to list and follow its executions before it has any.
+
+When the policy no longer names the caller, it SHALL find no governed operation and start none, and a waiting write SHALL end as `not_submitted`. It SHALL keep access to its own past governed executions and to nothing else, for as long as the gateway signs `executions.read` for it. Executions of ExOS core SHALL keep needing the host's own-history grant.
+
+#### Scenario: New agent from start to end
+
+- **WHEN** the owner connects an agent under a name that this host has never seen and allows it to make changes, and the gateway sends owner grants that name it
+- **THEN** the agent finds the instance reads and `incus_instance_create`, and lists the instances of its project
+- **AND** it submits a create with a name of its choice, reads that the create waits for approval, and the create runs once after the owner approves it
+- **AND** the host configuration, the host generation and the running ExOS process are the same as before
+
+#### Scenario: Agent loses its grant
+
+- **WHEN** the owner withdraws the grant of an agent that has a finished create and a waiting one
+- **THEN** the waiting create ends as `not_submitted`, and the agent finds and starts no governed operation
+- **AND** it can still read both executions until the gateway stops signing for it
+
+#### Scenario: Agent reads another agent's execution
+
+- **WHEN** an agent asks for the execution of another principal, or of the same principal behind another gateway
+- **THEN** ExOS answers as if the execution did not exist
+
 ### Requirement: Authorized execution status and resumable progress
 
 ExOS SHALL serve authoritative execution and per-step status at `GET /executions/{id}`, including the latest committed event sequence. It SHALL expose committed transitions at `GET /executions/{id}/events?after={sequence}` in increasing sequence order after the supplied cursor, and live from a cursor on the `executions:{id}` channel. Status reads, replay and live delivery SHALL enforce current caller, target and applicable generation authorization. Gateways SHALL relay only events their client may observe.
 
 Governed MCP writes SHALL require a caller-supplied idempotency key scoped to the authenticated principal and target. The gateway SHALL persist its binding before forwarding and exclude the key from provider input. The gateway SHALL expose a read-only `execution_status` operation through its own cassette for recorded executions.
 
-A submitter SHALL need a current own-execution read grant. An assigned approver SHALL receive only the pending decision preview, plan digest and expiry under an approval grant. Access to another caller’s history SHALL require an explicit target-scoped operator read grant. These rules SHALL apply to lookup, redelivery, event replay and live delivery.
+A submitter SHALL need a current own-execution read grant, except for governed executions under “Agents connected later”. An assigned approver SHALL receive only the pending decision preview, plan digest and expiry under an approval grant. Access to another caller’s history SHALL require an explicit target-scoped operator read grant. These rules SHALL apply to lookup, redelivery, event replay and live delivery.
 
 #### Scenario: Lookup after the MCP session ends
 
