@@ -37,7 +37,8 @@ defmodule ExOS.GatewayVectorTest do
 
     # Signatures can be randomized. Compare the verified claims.
     {:ok, fresh} = Assertion.decode(Assertion.sign(claims, key))
-    assert {:ok, ^assertion} = Assertion.verify(fresh, seed)
+    assert {:ok, again} = Assertion.verify(fresh, seed)
+    assert %{again | sha256: assertion.sha256} == assertion
     assert :crypto.verify(:mldsa65, :none, message, fresh.signature, public)
 
     assert {:error, :signature_invalid} =

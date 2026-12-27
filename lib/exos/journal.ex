@@ -164,8 +164,8 @@ defmodule ExOS.Journal do
 
   @doc """
   Consumes a router delivery once, without admitting the assertion twice.
-  The signed payload must be the exact one recorded by forward_auth, even
-  if the signer reused an ID. Only the replay table is mutable.
+  It must be the exact assertion that forward_auth recorded, signature
+  included, even if the signer reused an ID. Only the replay table is mutable.
   """
   def take_delivery(assertion, sequence) do
     admitted =

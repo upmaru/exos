@@ -7,8 +7,13 @@ defmodule ExOS.Assertion do
 
   The payload is canonical JSON (see `ExOS.CanonicalJSON`). The signature covers the
   exact bytes received, and the payload must also round-trip to the same bytes, so an
-  assertion has one encoding and its SHA-256 identifies it. The `gateway-assertions`
-  capability is the normative definition.
+  assertion has one encoding. The `gateway-assertions` capability is the normative
+  definition.
+
+  `sha256` identifies the assertion. It covers the complete header value, signature
+  included. The journal keeps it next to most of the claims and leaves some of them out on
+  purpose. A digest of the payload alone would let a reader of the journal confirm a guess
+  at what is missing. Nobody can guess the signature, and ExOS does not store it.
   """
 
   alias ExOS.CanonicalJSON
@@ -103,7 +108,7 @@ defmodule ExOS.Assertion do
          {:ok, assertion} <- from_claims(claims) do
       {:ok,
        %{
-         assertion: %{assertion | sha256: sha256_hex(payload)},
+         assertion: %{assertion | sha256: sha256_hex(value)},
          payload: payload,
          signature: signature
        }}
