@@ -119,14 +119,16 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import hashlib
     import json
+    import shlex
 
     first = "/run/exos-providers/exos-test"
     second = "/run/exos-providers/exos-other"
 
-    def ask(user, directory, route="health"):
+    def ask(user, directory, route="health", *body):
         return machine.succeed(
-            f"runuser -u {user} -- ${ask} {directory}/http.sock /provider/{route}"
+            f"runuser -u {user} -- ${ask} {directory}/http.sock /provider/{route} {shlex.join(body)}"
         ).strip()
 
     def show(unit, name):
@@ -311,12 +313,27 @@ pkgs.testers.runNixOSTest {
         machine.fail(f"{core_log()} | grep -F 'Provider exos-other '")
 
     with subtest("An upgraded provider is active with its new version"):
-        receipts = machine.succeed("stat -c %i /var/lib/exos-test/receipts.sqlite3")
+        # Core does not submit yet, so the test does it in its place.
+        operation = {
+            "provider": "exos-test", "target": "local", "generation": "3",
+            "operation_id": "echo", "contract_version": "1",
+        }
+        plan = json.loads(ask("exos", first, "plans", json.dumps(operation | {"input": {"text": "kept"}})))
+        submission = operation | {
+            "execution_id": "execution", "step_id": "step", "policy": "test", "restricted": [],
+            "plan": plan["plan"], "guard": plan["guard"],
+        }
+        receipt = json.loads(ask("exos", first, "submissions", json.dumps(submission), plan["digest"]))
+        t.assertEqual(receipt["receipt"]["stage"], "completed")
+        t.assertEqual(receipt["receipt"]["result"], {"text": "kept"})
+
         switch("upgraded")
         wait_for_report("exos-test", "is active")
         enabled = json.loads(machine.succeed("cat /etc/exos/providers.d/exos-test.json"))
         live = json.loads(ask("exos", first, "manifest"))
         t.assertEqual((enabled["version"], live["version"]), ("0.2.0", "0.2.0"))
-        t.assertEqual(machine.succeed("stat -c %i /var/lib/exos-test/receipts.sqlite3"), receipts)
+        # The new version still has the receipt of the old one.
+        step = hashlib.sha256(b'["execution","step"]').hexdigest()
+        t.assertEqual(json.loads(ask("exos", first, f"receipts/sha256:{step}")), receipt)
   '';
 }
