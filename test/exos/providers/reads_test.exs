@@ -12,7 +12,7 @@ defmodule ExOS.Providers.ReadsTest do
   alias ExOS.Providers.Reads
 
   @moduletag :capture_log
-  @reads ["thing_get", "thing_list", "host_get"]
+  @reads ["thing_get", "thing_list", "thing_count", "host_get"]
   @agent %{
     gateway: "macus",
     principal: "agent:claude",
@@ -31,6 +31,7 @@ defmodule ExOS.Providers.ReadsTest do
         operations: [
           {"thing_get", read(%{"project" => project, "name" => name}, ["name"])},
           {"thing_list", read(%{"project" => project}, [])},
+          {"thing_count", read(%{"project" => project, "name" => name}, ["project"])},
           {"host_get", read(%{"name" => name}, [])},
           {"thing_create", object(%{"project" => project}, [])}
         ]
@@ -109,7 +110,7 @@ defmodule ExOS.Providers.ReadsTest do
 
   test "the policy and the signed scope are enough", %{server: server} do
     policy([grant()])
-    assert listed(server) == ["host_get", "thing_get", "thing_list"]
+    assert listed(server) == ["host_get", "thing_count", "thing_get", "thing_list"]
     input = %{"project" => "agents", "name" => "one"}
     assert {:ok, read} = prepare(server, "thing_get", input)
     assert %{input: ^input, chosen?: false, request: %{project: "agents"}} = read
@@ -171,8 +172,11 @@ defmodule ExOS.Providers.ReadsTest do
     policy([grant()])
 
     for input <- [
+          nil,
+          "agents",
           %{},
           %{"name" => 1},
+          %{"name" => 1, "project" => "agents"},
           %{"name" => "one", "secret" => 1},
           %{"name" => "one", "project" => ""},
           %{"name" => "one", "project" => nil}
@@ -201,6 +205,17 @@ defmodule ExOS.Providers.ReadsTest do
       assert %{input: %{"project" => "agents"}, chosen?: true} = read
       assert read.request.project == "agents"
       assert {:ok, _} = Reads.admit(read, now())
+    end
+
+    test "a contract that requires one gets it before the input is checked", context do
+      %{server: server} = context
+      policy([grant()])
+      assert {:ok, read} = prepare(server, "thing_count", %{"name" => "one"})
+      assert %{input: %{"project" => "agents", "name" => "one"}, chosen?: true} = read
+      assert refusal(prepare(server, "thing_count", %{"name" => 1})) == {:invalid_input, nil}
+
+      policy([grant(%{"projects" => ["agents", "staging"]})], 2)
+      assert {:error, %{projects: ["agents", "staging"]}} = prepare(server, "thing_count", %{})
     end
 
     test "several are named to the caller, in byte order and only once", %{server: server} do

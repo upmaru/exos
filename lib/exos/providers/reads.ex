@@ -92,11 +92,11 @@ defmodule ExOS.Providers.Reads do
          request = request(caller, contract),
          {:ok, policy} <- policy(),
          {:ok, granted} <- granted(policy, request, contract, now),
-         :ok <- check_input(contract, input),
          {:ok, project, chosen?} <- project(policy, input, granted),
          input = if(chosen?, do: Map.put(input, "project", project), else: input),
-         # The policy's name for a project need not fit the contract.
-         :ok <- if(chosen?, do: check_input(contract, input), else: :ok) do
+         # With the project, because a contract can require one, and need not accept the
+         # policy's name for it.
+         :ok <- check_input(contract, input) do
       read = %__MODULE__{
         binding: binding,
         contract: contract,
@@ -207,6 +207,8 @@ defmodule ExOS.Providers.Reads do
   end
 
   # The project
+
+  defp project(_, input, _) when not is_map(input), do: refuse(:invalid_input, %{})
 
   defp project(_, %{"project" => project}, _) when is_binary(project) and project != "",
     do: {:ok, project, false}
