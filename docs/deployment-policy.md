@@ -40,12 +40,30 @@ A policy is one JSON object of at most 256 KiB in the format `exos-policy/1`. Th
 | Field | Lists |
 | --- | --- |
 | `principals`, `targets`, `operations` | Exact caller, target and operation IDs |
+| `new_principals` | Whom the owner may add, only in `baseline`. See [below](#agents-that-the-owner-names-later). |
 | `projects`, `profiles`, `networks`, `instance_types` | Exact names |
 | `images`, `image_remotes` | Full 64-character image fingerprints, and the names of the remotes they may come from. `local` is the host's own image store. |
 | `config_keys` | Exact configuration keys. `raw.*` is refused, so list `raw.lxc`. |
 | `device_types`, `host_paths` | Device types, and the exact host paths a device may use. A listed directory does not cover what is below it. |
 | `limits` | The highest amount per resource, such as `{"cpu": 4}`. The provider names the resources. |
 | `approval` | `restricted` asks for an approval when a request uses a restricted setting. `always` asks for one every time. |
+
+### Agents that the owner names later
+
+A baseline is installed before the owner connects every agent. A baseline grant can therefore say which principals the owner may add to it:
+
+```text
+"new_principals": [{"gateway": "macus", "prefix": "agent:"}]
+```
+
+**The field alone allows nothing.** The owner names each agent exactly, such as `agent:new`, in the `principals` of an owner grant. That grant has to fit inside this one baseline grant in every other field. An agent that nobody named finds no governed operation and is refused.
+
+- **The gateway counts.** `agent:new` behind another gateway is refused. A name that a grant lists in `principals` counts behind every gateway.
+- **A prefix ends in a colon** and has at least one character before it. It cannot match an owner, approver or operator reader of the baseline, or `system:exos`. Otherwise the baseline is malformed.
+- **Approvers and operator readers** always come from the baseline's own lists, never from a prefix.
+- **Several grants can have the field,** each with its own operations and limits. An owner grant never combines two of them.
+
+The provisioner decides only the most that such an agent can get, not which agents exist. The gateway must sign a name under the prefix only for an agent that the owner connected. An ExOS from before this field refuses such a baseline and keeps the one it has.
 
 ## How a request is decided
 
@@ -57,6 +75,8 @@ ExOS evaluates the provider's resolved plan, including everything its profiles e
 4. A setting the provider classifies as restricted, or a device with a host path, also needs an approval. An approval never replaces a grant.
 
 If several grants cover the request and one of them has `approval: "always"`, an approval is needed.
+
+The caller is the principal that the gateway signed. The gateway itself matters only for [agents named later](#agents-that-the-owner-names-later).
 
 An approval counts only for the same caller, target, enrollment generation, operation, plan digest and policy installation, and only until it expires. Its approver must be named for the operation and project in every document of the mode, and cannot be the requester.
 
@@ -117,7 +137,7 @@ In `baseline` mode an owner reads and replaces the owner grants over the private
 | `GET /policy` | `policy.read` | Empty |
 | `PUT /policy/owner-grants` | `policy.write` | The complete new `owner_grants` document, as `application/json` |
 
-**The scope is not enough.** Only a principal that the active baseline lists in `owners` can replace the grants. No grant, approval or host setting gives this right to anyone else, so never list a principal that an agent can sign in as. An owner cannot name a principal, or anything else, that the baseline does not contain.
+**The scope is not enough.** Only a principal that the active baseline lists in `owners` can replace the grants. No grant, approval or host setting gives this right to anyone else, so never list a principal that an agent can sign in as. An owner cannot name anything that the baseline does not allow. New principals are possible only [under a prefix](#agents-that-the-owner-names-later).
 
 ExOS activates the exact bytes that were signed. It answers with `result`, `revision` and `digest`. The result is `activated`, or `unchanged` if this document was already active. It means that the revision is stored. A policy that is [stopped](#expiry-and-the-clock) stays stopped.
 
@@ -183,7 +203,7 @@ Two gaps remain:
 
 ## Examples
 
-A baseline that allows containers from one image in two projects:
+A baseline that allows containers from one image in two projects, for `agent:claude` and for the agents of `macus` that the owner names later:
 
 ```json
 {
@@ -196,6 +216,7 @@ A baseline that allows containers from one image in two projects:
   "grants": [{
     "id": "containers",
     "principals": ["agent:claude"],
+    "new_principals": [{"gateway": "macus", "prefix": "agent:"}],
     "targets": ["exos-vz-1"],
     "operations": ["incus_instance_create"],
     "projects": ["agents", "builds"],

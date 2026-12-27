@@ -17,7 +17,7 @@ defmodule ExOS.Policy.Request do
       no grant covers.
   """
 
-  @caller_fields [:principal, :scopes, :required_scopes, :target, :operation]
+  @caller_fields [:gateway, :principal, :scopes, :required_scopes, :target, :operation]
   @plan_fields [
     :plan_digest,
     :project,
@@ -34,6 +34,7 @@ defmodule ExOS.Policy.Request do
   defstruct @fields
 
   @type t :: %__MODULE__{
+          gateway: String.t(),
           principal: String.t(),
           scopes: [String.t()],
           required_scopes: [String.t(), ...],
