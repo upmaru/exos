@@ -20,14 +20,19 @@ defmodule ExOS.Provider.Bundle do
 
   @type t :: %__MODULE__{manifest: map(), operations: %{String.t() => map()}}
 
-  @doc "Writes the cassette and `manifest.json` to an existing directory."
-  @spec build(map(), Path.t(), provider: String.t(), version: String.t()) ::
+  @doc """
+  Writes the cassette and `manifest.json` to an existing directory.
+
+  `:cassette` is the name by which callers address the operations. It is the provider's
+  name with `_` for `-` by default.
+  """
+  @spec build(map(), Path.t(), provider: String.t(), version: String.t(), cassette: String.t()) ::
           {:ok, map()} | {:error, term()}
   def build(document, directory, opts) do
     provider = Keyword.fetch!(opts, :provider)
     version = Keyword.fetch!(opts, :version)
-    # Cassette names allow no hyphen.
-    cassette = [name: String.replace(provider, "-", "_"), version: version]
+    name = Keyword.get(opts, :cassette, String.replace(provider, "-", "_"))
+    cassette = [name: name, version: version]
 
     with {:ok, profile} <- Profile.validate(document),
          {:ok, operations} <- operations(profile),
