@@ -30,6 +30,7 @@ defmodule ExOS.Policy.Document do
   @fingerprint ~r/\A[0-9a-f]{64}\z/
   @config_key ~r/\A[A-Za-z0-9_][A-Za-z0-9._\/:-]{0,511}\z/
   @type_name ~r/\A[a-z][a-z0-9-]{0,63}\z/
+  @prefix ~r/\A[A-Za-z0-9._:@\/+-]{1,255}:\z/
   @limit ~r/\A[a-z][a-z0-9_]{0,63}\z/
   @host_path ~r/\A(?=.{2,4096}\z)(\/[^\/\x00-\x1f\x7f*]+)+\z/
 
@@ -47,6 +48,9 @@ defmodule ExOS.Policy.Document do
     device_types: @type_name,
     host_paths: @host_path
   }
+
+  # The principal of ExOS itself.
+  @core "system:exos"
 
   # Without one of these a grant could never apply to anything.
   @grant_required [:principals, :targets, :operations]
@@ -148,10 +152,11 @@ defmodule ExOS.Policy.Document do
          true <- Enum.all?(["generation", "expires_at"], &optional_positive?(fields, &1)),
          true <- window?(Map.get(fields, "not_before", 0), fields["expires_at"]),
          {:ok, owners} <- owners(kind, fields),
-         {:ok, grants} <- entries(fields["grants"], &grant/1),
+         {:ok, grants} <- entries(fields["grants"], &grant(&1, kind)),
          true <- unique?(Enum.map(grants, & &1.id)),
          {:ok, approvers} <- entries(Map.get(fields, "approvers", []), &approver/1),
-         {:ok, readers} <- entries(Map.get(fields, "operator_readers", []), &reader/1) do
+         {:ok, readers} <- entries(Map.get(fields, "operator_readers", []), &reader/1),
+         true <- only_new?(grants, owners, approvers ++ readers) do
       {:ok,
        %__MODULE__{
          kind: kind,
@@ -180,21 +185,41 @@ defmodule ExOS.Policy.Document do
   defp owners(:baseline, fields), do: values(fields["owners"], @principal)
   defp owners(_, _), do: {:ok, []}
 
-  defp grant(%{"id" => id, "approval" => approval} = fields) do
+  defp grant(%{"id" => id, "approval" => approval} = fields, kind) do
     lists = Grant.lists()
     required = ["id", "approval" | Enum.map(@grant_required, &Atom.to_string/1)]
     optional = ["limits" | Enum.map(lists, &Atom.to_string/1)]
+    optional = if kind == :baseline, do: ["new_principals" | optional], else: optional
 
     with true <- closed?(fields, required, optional),
          true <- matches?(id, @identifier),
          {:ok, approval} <- approval(approval),
          {:ok, limits} <- limits(Map.get(fields, "limits", %{})),
+         {:ok, new} <- entries(Map.get(fields, "new_principals", []), &new_principal/1),
+         true <- unique?(new),
          {:ok, values} <- fields(fields, lists) do
-      {:ok, struct!(%Grant{id: id, approval: approval, limits: limits}, values)}
+      grant = %Grant{id: id, approval: approval, limits: limits, new_principals: new}
+      {:ok, struct!(grant, values)}
     end
   end
 
-  defp grant(_), do: :error
+  defp grant(_, _), do: :error
+
+  defp new_principal(%{"gateway" => gateway, "prefix" => prefix} = entry)
+       when map_size(entry) == 2 do
+    if matches?(gateway, @identifier) and matches?(prefix, @prefix),
+      do: {:ok, %{gateway: gateway, prefix: prefix}},
+      else: :error
+  end
+
+  defp new_principal(_), do: :error
+
+  # A prefix may not stand for a principal that has another part on this host.
+  defp only_new?(grants, owners, entries) do
+    taken = [@core | owners] ++ Enum.flat_map(entries, & &1.principals)
+    prefixes = for grant <- grants, entry <- grant.new_principals, uniq: true, do: entry.prefix
+    not Enum.any?(taken, &String.starts_with?(&1, prefixes))
+  end
 
   defp approval("always"), do: {:ok, :always}
   defp approval("restricted"), do: {:ok, :restricted}

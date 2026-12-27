@@ -40,7 +40,7 @@ defmodule ExOS.Capability.Governance do
   end
 
   defp listed?({:ok, policy}, caller, descriptor),
-    do: Policy.listed?(policy, caller.principal, caller.target, descriptor.operation_id)
+    do: Policy.listed?(policy, caller, descriptor.operation_id)
 
   defp listed?(_, _, _), do: false
 
@@ -188,6 +188,7 @@ defmodule ExOS.Capability.Governance do
     struct!(
       Request,
       Map.merge(plan, %{
+        gateway: caller.gateway,
         principal: caller.principal,
         scopes: Map.get(caller, :scopes, []),
         required_scopes: descriptor.permissions,

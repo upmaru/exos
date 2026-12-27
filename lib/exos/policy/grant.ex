@@ -21,11 +21,12 @@ defmodule ExOS.Policy.Grant do
     :host_paths
   ]
 
-  defstruct [:id, :approval, limits: %{}] ++ Enum.map(@lists, &{&1, []})
+  defstruct [:id, :approval, limits: %{}, new_principals: []] ++ Enum.map(@lists, &{&1, []})
 
   @type t :: %__MODULE__{
           id: String.t(),
           principals: [String.t()],
+          new_principals: [%{gateway: String.t(), prefix: String.t()}],
           targets: [String.t()],
           operations: [String.t()],
           projects: [String.t()],
@@ -50,11 +51,25 @@ defmodule ExOS.Policy.Grant do
   @doc "Whether the grant is about this caller, target and operation at all."
   @spec applies?(t(), Request.t()) :: boolean()
   def applies?(%__MODULE__{} = grant, %Request{} = request),
-    do: names?(grant, request.principal, request.target, request.operation)
+    do: names?(grant, Map.take(request, [:gateway, :principal, :target]), request.operation)
 
   @doc false
-  def names?(%__MODULE__{} = grant, principal, target, operation) do
-    principal in grant.principals and target in grant.targets and operation in grant.operations
+  def names?(%__MODULE__{} = grant, %{gateway: gateway} = caller, operation) do
+    (caller.principal in grant.principals or new_principal?(grant, caller.principal, gateway)) and
+      caller.target in grant.targets and operation in grant.operations
+  end
+
+  @doc """
+  Whether the owner may name `principal` under this baseline grant although the grant does
+  not list it. With a `gateway`, only an entry for that gateway counts. The prefix alone
+  names nobody.
+  """
+  @spec new_principal?(t(), String.t(), String.t() | :any) :: boolean()
+  def new_principal?(%__MODULE__{new_principals: entries}, principal, gateway \\ :any) do
+    Enum.any?(entries, fn entry ->
+      gateway in [:any, entry.gateway] and principal != entry.prefix and
+        String.starts_with?(principal, entry.prefix)
+    end)
   end
 
   @doc "What the request uses and the grant does not list. An empty list means it is covered."

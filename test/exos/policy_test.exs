@@ -78,6 +78,72 @@ defmodule ExOS.PolicyTest do
     end
   end
 
+  describe "new principals of a baseline" do
+    defp opened(principals, overrides \\ %{}) do
+      policy(:baseline, %{
+        baseline: %{"grants" => [open_grant(overrides)]},
+        owner_grants: grants(%{"principals" => principals})
+      })
+    end
+
+    defp listed?(policy, plan), do: Policy.listed?(policy, plan, plan.operation)
+
+    test "can do what both documents allow once the owner names them" do
+      policy = opened(["agent:new"])
+      new = plan(%{principal: "agent:new"})
+      assert {:allow, %{approver: nil}} = decide(policy, new)
+      assert listed?(policy, new)
+
+      assert {:deny, %{layer: :baseline, violations: [projects: ["builds"]]}} =
+               decide(policy, %{new | project: "builds"})
+
+      asked = opened(["agent:new"], %{"approval" => "always"})
+      assert {:approval_required, _} = decide(asked, new)
+      assert {:allow, _} = decide(asked, new, approval(%{principal: "agent:new"}))
+    end
+
+    test "get nothing from the baseline alone" do
+      policy = opened(["agent:new"])
+
+      for name <- ["agent:other", "agent:newer", "agent:", "agent:ne"] do
+        other = plan(%{principal: name})
+        assert {:deny, %{reason: :operation_not_granted}} = decide(policy, other)
+        refute listed?(policy, other)
+      end
+    end
+
+    test "count only behind the gateway that the baseline names" do
+      policy = opened(["agent:new"])
+      elsewhere = plan(%{principal: "agent:new", gateway: "opsmaru"})
+
+      assert {:deny, %{reason: :operation_not_granted, layer: :baseline}} =
+               decide(policy, elsewhere)
+
+      refute listed?(policy, elsewhere)
+    end
+
+    test "never include one that has another prefix or is only the prefix" do
+      for name <- ["agent:", "agents:new", "xagent:new", "Agent:new"] do
+        policy = opened([name])
+        assert {:deny, %{layer: :baseline}} = decide(policy, plan(%{principal: name}))
+        refute listed?(policy, plan(%{principal: name}))
+      end
+    end
+
+    test "do not change documents without the field, which look at no gateway" do
+      for mode <- [:baseline, :enrolled, :standalone], gateway <- ["macus", "opsmaru"] do
+        assert {:allow, _} = decide(policy(mode), plan(%{gateway: gateway}))
+        assert listed?(policy(mode), plan(%{gateway: gateway}))
+        other = plan(%{gateway: gateway, principal: "agent:other"})
+        assert {:deny, %{reason: :operation_not_granted}} = decide(policy(mode), other)
+      end
+
+      # The same holds for a name that a grant lists next to the field.
+      policy = opened(["agent:claude"], %{"principals" => ["agent:claude"]})
+      assert {:allow, _} = decide(policy, plan(%{gateway: "opsmaru"}))
+    end
+  end
+
   describe "allowlist" do
     test "an unlisted config key is denied by name" do
       nesting = %{key: "security.nesting", restricted: false}
