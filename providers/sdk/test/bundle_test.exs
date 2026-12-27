@@ -1,0 +1,79 @@
+defmodule ExOS.Provider.BundleTest do
+  use ExUnit.Case, async: true
+  import ExOS.Provider.Fixture, only: [directory: 0, provider: 0, request: 3]
+  alias ExOS.Provider.{Bundle, Digest, TestHandler}
+
+  @identity [provider: "test-provider", version: "1.2.3"]
+  @operation ["paths", "/operations/thing_create", "post"]
+
+  test "the manifest describes the provider and pins its cassette" do
+    directory = directory()
+    assert {:ok, manifest} = Bundle.build(TestHandler.contracts(), directory, @identity)
+
+    assert %{
+             "provider" => "test-provider",
+             "version" => "1.2.3",
+             "protocols" => ["exos-provider/1"],
+             "operations" => [%{"operation_id" => "thing_create", "contract_version" => "2"}]
+           } = manifest
+
+    cassette = File.read!(Path.join(directory, "cassette.sqlite3"))
+
+    assert manifest["cassette"]["sha256"] ==
+             Base.encode16(:crypto.hash(:sha256, cassette), case: :lower)
+
+    assert Jason.decode!(File.read!(Path.join(directory, "manifest.json"))) == manifest
+
+    # The same contracts give the same cassette digest.
+    {:ok, again} = Bundle.build(TestHandler.contracts(), directory(), @identity)
+    assert again["cassette"]["digest"] == manifest["cassette"]["digest"]
+  end
+
+  test "the live manifest adds the binding and the guard" do
+    provider = provider()
+    built = Jason.decode!(File.read!(Path.join(provider.directory, "manifest.json")))
+    assert {200, _, live} = request(provider.socket, "GET", "/provider/manifest")
+
+    assert {%{"target" => "host-1", "generation" => "7", "guard" => <<_::binary-size(24)>>},
+            ^built} =
+             Map.split(live, ~w(target generation guard))
+  end
+
+  test "an operation without a contract version is not packaged" do
+    contracts =
+      pop_in(TestHandler.contracts(), @operation ++ ["x-exos-contract-version"]) |> elem(1)
+
+    assert {:error, :missing_contract_version} = Bundle.build(contracts, directory(), @identity)
+  end
+
+  test "a bundle that differs from the running code is refused" do
+    directory = directory()
+    {:ok, _} = Bundle.build(TestHandler.contracts(), directory, @identity)
+    assert %Bundle{} = Bundle.load!(TestHandler.contracts(), directory, @identity)
+
+    schema = @operation ++ ["requestBody", "content", "application/json", "schema", "required"]
+    looser = put_in(TestHandler.contracts(), schema, [])
+    newer = put_in(TestHandler.contracts(), @operation ++ ["x-exos-contract-version"], "3")
+
+    for {contracts, identity} <- [
+          {looser, @identity},
+          {newer, @identity},
+          {TestHandler.contracts(), Keyword.put(@identity, :version, "1.2.4")},
+          {TestHandler.contracts(), Keyword.put(@identity, :provider, "other")}
+        ] do
+      assert_raise ArgumentError, fn -> Bundle.load!(contracts, directory, identity) end
+    end
+
+    File.write!(Path.join(directory, "cassette.sqlite3"), "x", [:append])
+
+    assert_raise ArgumentError, fn ->
+      Bundle.load!(TestHandler.contracts(), directory, @identity)
+    end
+  end
+
+  test "a digest depends on the content and not on key order" do
+    # Computed independently: printf '{"a":[1,"é"],"b":{"c":null}}' | shasum -a 256
+    assert Digest.of(%{"b" => %{"c" => nil}, "a" => [1, "é"]}) ==
+             "sha256:01c3d8c167a1d353c21737cbd02a86a36a16c0a567182a322942a347aa3bbac3"
+  end
+end

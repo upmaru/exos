@@ -6,11 +6,21 @@ node = "26.10.0"
 
 [tasks.setup]
 description = "Fetch dependencies"
-run = "mix deps.get"
+run = ["mix deps.get", "cd providers/sdk && mix deps.get"]
 
 [tasks."spec:validate"]
 description = "Validate all OpenSpec artifacts strictly"
 run = "openspec validate --all --strict --no-interactive"
+
+[tasks."check:sdk"]
+description = "The same Elixir checks for the provider SDK, a Mix project of its own"
+dir = "providers/sdk"
+run = [
+  "mix format --check-formatted",
+  "mix compile --warnings-as-errors",
+  "mix credo --strict --config-file ../../.credo.exs",
+  "MIX_ENV=test mix do compile --warnings-as-errors + test --warnings-as-errors",
+]
 
 [tasks.check]
 description = "Format, compile without warnings, run the test suite and validate OpenSpec strictly"
@@ -19,5 +29,6 @@ run = [
   "mix compile --warnings-as-errors",
   "mix credo --strict",
   "MIX_ENV=test mix do compile --warnings-as-errors + test --warnings-as-errors",
+  { task = "check:sdk" },
   "openspec validate --all --strict --no-interactive",
 ]
