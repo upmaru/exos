@@ -40,8 +40,7 @@ defmodule ExOS.AssertionTest do
       assert assertion.tls_client_sha256 == String.duplicate("ab", 32)
       assert assertion.generation == 3
 
-      payload = CanonicalJSON.encode!(claims)
-      assert assertion.sha256 == :crypto.hash(:sha256, payload) |> Base.encode16(case: :lower)
+      assert assertion.sha256 == :crypto.hash(:sha256, value) |> Base.encode16(case: :lower)
     end
 
     test "a missing header is assertion_missing" do

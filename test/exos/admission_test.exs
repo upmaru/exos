@@ -3,7 +3,7 @@ defmodule ExOS.AdmissionTest do
 
   alias ExOS.Admission
   alias ExOS.Admission.{Admitted, Error}
-  alias ExOS.Assertion
+  alias ExOS.{Assertion, CanonicalJSON}
   alias ExOS.Assertion.Headers
   alias ExOS.Gateway.Keys
   alias ExOS.Journal
@@ -22,6 +22,7 @@ defmodule ExOS.AdmissionTest do
     error
   end
 
+  defp sha256(value), do: Base.encode16(:crypto.hash(:sha256, value), case: :lower)
   defp entries(kind), do: Repo.all(from(e in Entry, where: e.kind == ^kind, order_by: e.sequence))
 
   describe "admitted requests" do
@@ -55,6 +56,66 @@ defmodule ExOS.AdmissionTest do
 
       assert Repo.get_by(AssertionUse, gateway: "macus", assertion_id: id).journal_sequence ==
                sequence
+    end
+
+    test "the journal does not confirm a guess at an omitted query", %{
+      private: private,
+      seed: seed
+    } do
+      # What someone who knows every other claim would try. One is admitted, one refused.
+      requests =
+        for scopes <- [["incus.native"], []] do
+          claims =
+            claims(%{
+              "host" => "incus.macus.internal",
+              "path" => "/1.0/operations/6d1c/websocket?secret=4711",
+              "scopes" => scopes
+            })
+
+          {claims, Assertion.sign(claims, private)}
+        end
+
+      for {claims, header} <- requests, do: admit(request(claims, header), seed)
+      assert [_] = entries("routed_request")
+      assert [_] = entries("refusal")
+
+      tables =
+        Repo.query!("SELECT name FROM sqlite_master WHERE type = 'table'").rows |> List.flatten()
+
+      stored =
+        Enum.map_join(tables, fn table ->
+          Repo.query!("SELECT * FROM \"#{table}\"").rows
+          |> inspect(limit: :infinity, printable_limit: :infinity)
+        end)
+
+      for {claims, header} <- requests do
+        ["v1", payload, signature] = String.split(header, ".")
+        guess = CanonicalJSON.encode!(claims)
+        assert Base.url_encode64(guess, padding: false) == payload
+
+        # The entry still binds the complete request.
+        assert stored =~ sha256(header)
+
+        # Without the signature, which is not stored, a right guess matches nothing.
+        for derived <- [guess, payload, "v1." <> payload, "exos-assertion/1" <> <<0>> <> guess],
+            do: refute(stored =~ sha256(derived))
+
+        for hidden <- ["4711", signature, sha256(signature)], do: refute(stored =~ hidden)
+      end
+    end
+
+    test "only the admitted assertion can be delivered, not the same claims signed again", %{
+      private: private,
+      seed: seed
+    } do
+      claims = claims()
+      {:ok, admitted} = admit(signed_request(claims, private), seed)
+      {:ok, %{assertion: again}} = Assertion.decode(Assertion.sign(claims, private))
+
+      assert %{again | sha256: admitted.assertion.sha256} == admitted.assertion
+      sequence = admitted.journal_sequence
+      assert Journal.take_delivery(again, sequence) == {:error, :assertion_replayed}
+      assert Journal.take_delivery(admitted.assertion, sequence) == :ok
     end
 
     test "an ExOS context on the apex needs no host scope", %{private: private, seed: seed} do

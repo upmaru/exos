@@ -254,6 +254,7 @@ There are two exceptions:
 
 - **Caddy `forward_auth` details.** Admission depends on Caddy passing the original headers and the three `X-Forwarded-*` values. `add-routed-workload-providers` task 1.1 qualifies this. A gap means the router config must copy the values explicitly.
 - **A compromised gateway key** can assert any principal and scope the gateway may grant until it is removed from the seed. The restricted provider credentials remain the backstop.
+- **Older journal entries.** `assertion_sha256` covers the complete header value, signature included, so that it does not confirm a guess at an omitted query. Entries written before this rule hold a digest of the payload alone and keep it, because the journal is append-only.
 - **Signer interoperability.** The shared [OpenSSL test vector](../../../test/fixtures/gateway-assertion-v1.json) covers the seed, canonical payload, header digest, detached signatures and negative cases. Its synthetic private key is public test data. Never provision it on an appliance.
 - **SQLite on the admission path.** Each admitted request costs one write transaction. #11 task 1.2 measures it on the VZ appliance.
 
