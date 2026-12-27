@@ -57,15 +57,18 @@ defmodule ExOS.Capability.Governance do
   @doc """
   Whether the active policy lets this caller read all activity on the target, under
   the signed `journal.read` scope. Host configuration can grant the same without it.
+
+  Raises `ExOS.Policy.UnavailableError` if the policy cannot be read. Answering `false`
+  would narrow the view of an operator, who would then miss events without noticing.
   """
   @spec operator_reader?(map()) :: boolean()
   def operator_reader?(%{principal: principal, target: target, scopes: scopes}) do
-    with true <- "journal.read" in scopes,
-         {:ok, policy} <- Store.current() do
-      Policy.operator_reader?(policy, principal, target)
-    else
-      _ -> false
-    end
+    "journal.read" in scopes and
+      case Store.current() do
+        {:ok, policy} -> Policy.operator_reader?(policy, principal, target)
+        {:error, :policy_unavailable} -> raise Policy.UnavailableError
+        {:error, _} -> false
+      end
   end
 
   def operator_reader?(_), do: false

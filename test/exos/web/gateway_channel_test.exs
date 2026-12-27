@@ -979,8 +979,8 @@ defmodule ExOS.Web.GatewayChannelTest do
     for topic <- [@topic, "executions:" <> id] do
       assert {:ok, %{events: [_, _, _]}} = Events.page(a, topic, 0)
       assert Events.page(%{a | generation: 3}, topic, 0) == {:error, :unsupported_execution_api}
-      refute Events.allowed?(%{a | generation: 3}, topic)
-      refute Events.allowed?(%{a | target: "exos-vz-2"}, topic)
+      assert {:error, _} = Events.allowed(%{a | generation: 3}, topic)
+      assert {:error, _} = Events.allowed(%{a | target: "exos-vz-2"}, topic)
     end
   end
 

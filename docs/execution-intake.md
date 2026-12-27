@@ -143,6 +143,24 @@ To notice the change, read a new [snapshot](#read-a-snapshot) at each renewal. R
 
 A wider view is not announced either. Events that the stream has already passed are not sent again, so you need a new snapshot for those too.
 
+### When ExOS cannot read its database
+
+A failed read is not a lost grant. The channel stays open, sends nothing and tries again every 250 ms. Once reads work again, it continues after the last event it sent. Your deadline and a replaced signing key still close it at once.
+
+If reads keep failing for more than 5 seconds, ExOS pushes `unavailable` and then closes the channel:
+
+```json
+{"error":{"code":"journal_unavailable","message":"the journal cannot be read or written at the moment","retryable":true}}
+```
+
+Wait a moment, then rejoin with a fresh assertion after the last sequence you processed. You miss nothing. If you have not received an event yet, repeat the cursor of your join. If you joined without one, read a [snapshot](#read-a-snapshot) and rejoin after its `sequence`.
+
+A join or `renew` during a failed read gets the same error as its reply. A refused `renew` leaves the channel open until its deadline. Try again with a fresh assertion, because the first one may be used up.
+
+**A grant that is withdrawn during a failure closes the channel only when reads work again, or with the `unavailable` push.** That is usually 5 to 7 seconds later at most, because a read can take a moment to fail. No event is sent in between.
+
+The same applies if ExOS cannot read the deployment policy, which may name you as an operator. This only affects callers who sign `journal.read` without an operator grant in the host configuration. Their HTTP reads get `503 journal_unavailable` until then.
+
 ### Replay over HTTP
 
 Send a signed `GET` with an empty body. Omitting `after` means `after=0`.
