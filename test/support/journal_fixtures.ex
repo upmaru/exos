@@ -64,7 +64,7 @@ defmodule ExOS.JournalFixtures do
   `:intent`, or `{:intent, more_metadata}`, and an outcome code, as far as it got.
   Returns its ID.
   """
-  def execution(dispatch, now, stages, deadline \\ 300) do
+  def execution(dispatch, now, stages, deadline \\ 300, more \\ %{}) do
     body = %{"sha256" => @digest}
     route = %{"method" => "POST", "route" => "context:executions", "body" => body}
     admission = append("routed_request", route, now)
@@ -79,6 +79,7 @@ defmodule ExOS.JournalFixtures do
       "deadline" => deadline
     }
 
+    receipt = Map.merge(receipt, more)
     append("execution_recorded", ids |> Map.merge(operation) |> Map.merge(receipt), now)
 
     Enum.each(stages, fn

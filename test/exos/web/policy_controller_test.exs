@@ -7,7 +7,7 @@ defmodule ExOS.Web.PolicyControllerTest do
 
   alias ExOS.{Admission, Dispatcher, GovernedFixture, Journal, Policy, Repo}
   alias ExOS.Assertion.Headers
-  alias ExOS.Capability.{Approvals, Audit, Registry}
+  alias ExOS.Capability.{Approvals, Audit, Governance, Registry}
   alias ExOS.Gateway.Keys
   alias ExOS.Journal.{Entry, Writer}
   alias ExOS.Policy.{OwnerGrants, Revision, Store}
@@ -22,7 +22,8 @@ defmodule ExOS.Web.PolicyControllerTest do
     :ok = Keys.put(seed(public))
     clock = :atomics.new(2, signed: true)
     Process.put(:clock, clock)
-    previous = for k <- [Approvals, Audit, Dispatcher], do: {k, Application.fetch_env(:exos, k)}
+    keys = [Approvals, Audit, Governance]
+    previous = for k <- keys, do: {k, Application.fetch_env(:exos, k)}
 
     on_exit(fn ->
       Keys.put({:error, :no_seed})
@@ -540,14 +541,13 @@ defmodule ExOS.Web.PolicyControllerTest do
       on_exit(fn -> Enum.each(GovernedFixture.operations(), &Registry.withdraw/1) end)
       projects = ["agents", "builds"]
 
-      host = fn scope ->
-        for p <- projects, do: %{permissions: [scope], resources: %{"project" => p}}
-      end
+      decide =
+        for p <- projects,
+            do: %{permissions: ["approvals.decide"], resources: %{"project" => p}}
 
-      agent = {"macus", "agent:claude", target(), "fixture.create", "1"}
       deputy = {"macus", "deputy", target(), "fixture.create", "1"}
-      Application.put_env(:exos, Dispatcher, %{agent => host.("incus.write")})
-      Application.put_env(:exos, Approvals, %{deputy => host.("approvals.decide")})
+      GovernedFixture.allow_writes(projects)
+      Application.put_env(:exos, Approvals, %{deputy => decide})
 
       people = fn names, projects ->
         %{

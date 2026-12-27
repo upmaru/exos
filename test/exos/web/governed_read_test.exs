@@ -693,6 +693,14 @@ defmodule ExOS.Web.GovernedReadTest do
       policy([], 2)
       assert %{"execution_id" => ^id} = json_response(submit(key, body), 202)
 
+      # Without the scope it says only that something is recorded.
+      hidden = submit(key, body, %{"scopes" => ["executions.submit"]})
+      assert json_response(hidden, 403)["error"]["code"] == "execution_not_readable"
+      refute hidden.resp_body =~ id
+      stranger = submit(key, body, %{"principal" => "agent:other"})
+      assert json_response(stranger, 409)["error"]["code"] == "dispatch_conflict"
+
+      assert [{_, %{"governed" => "read"}}] = entries("execution_recorded")
       other = Map.put(body, "nonce", nonce())
       assert json_response(submit(key, other), 409)["error"]["code"] == "dispatch_conflict"
       refute_received {:asked, _}
@@ -808,7 +816,8 @@ defmodule ExOS.Web.GovernedReadTest do
       Process.sleep(max(deadline - now() + 50, 0))
       :sys.resume(Journal.Writer)
       conn = Task.await(task)
-      assert json_response(conn, 403)["error"]["code"] == "execution_forbidden"
+      # The read ran, so the answer may not claim that nothing is recorded.
+      assert json_response(conn, 403)["error"]["code"] == "execution_not_readable"
       refute conn.resp_body =~ @value
       assert [{_, %{"code" => "ok"}}] = entries("capability_outcome")
     end
@@ -856,7 +865,8 @@ defmodule ExOS.Web.GovernedReadTest do
   test "many large reads leave the content of an earlier create in the journal", context do
     %{key: key} = context
     create = {"incus_instance_create", "1", @get}
-    Application.put_env(:exos, Executions, %{{"macus", @agent, host_id()} => %{submit: [create]}})
+    listed = %{read_own: true, submit: [create]}
+    Application.put_env(:exos, Executions, %{{"macus", @agent, host_id()} => listed})
     created = body("incus_instance_create", @get)
     assert json_response(submit(key, created), 202)["stage"] == "recorded"
 

@@ -52,7 +52,7 @@ defmodule ExOS.GovernedDispatchTest do
     clock = :atomics.new(1, signed: true)
     Process.put(:clock, clock)
     for module <- [Read, Write, Core], do: :ok = Registry.register(module)
-    keys = [Dispatcher, Approvals, Audit]
+    keys = [Dispatcher, Approvals, Audit, Governance]
     previous = for key <- keys, do: {key, Application.fetch_env(:exos, key)}
 
     on_exit(fn ->
@@ -68,9 +68,10 @@ defmodule ExOS.GovernedDispatchTest do
 
     operations = [
       {"fixture.status", "incus.read"},
-      {"fixture.inspect", "incus.read"},
-      {"fixture.create", "incus.write"}
+      {"fixture.inspect", "incus.read"}
     ]
+
+    GovernedFixture.allow_writes(["agents"])
 
     Application.put_env(
       :exos,

@@ -104,7 +104,13 @@ defmodule ExOS.Journal.RetentionTest do
                Enum.map(events("content_pruned"), &{&1["reason"], &1["count"]})
     end
 
-    for open <- ["a recorded receipt", "a running execution", "a local call", "an approval"] do
+    for open <- [
+          "a recorded receipt",
+          "a waiting write",
+          "a running execution",
+          "a local call",
+          "an approval"
+        ] do
       test "of #{open} that is still open stays, with everything after it" do
         finished = append("request", %{}, ago(40), "done")
         open(unquote(open))
@@ -118,6 +124,18 @@ defmodule ExOS.Journal.RetentionTest do
     end
 
     defp open("a recorded receipt"), do: execution("recorded", ago(40), [], ago(-1))
+
+    defp open("a waiting write") do
+      id = execution("waits", ago(40), [], ago(-1), %{"governed" => "write"})
+      ids = %{"approval_id" => id, "execution_id" => id, "step_id" => "step"}
+      operation = %{"operation_id" => "read", "contract_version" => "1"}
+      times = %{"issued_at" => ago(40), "expires_at" => ago(-1), "plan_sha256" => @digest}
+      metadata = ids |> Map.merge(operation) |> Map.merge(times)
+      append("approval_requested", metadata, ago(40))
+      {:ok, _} = Replay.rebuild()
+      %{current_state: "awaiting_approval"} = Repo.get!(Execution, id)
+    end
+
     defp open("a running execution"), do: execution("running", ago(40), [:intent])
     defp open("a local call"), do: append("capability_intent", %{}, ago(40), "input")
     defp open("an approval"), do: approval(ago(-1))
