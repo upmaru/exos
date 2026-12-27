@@ -257,7 +257,7 @@ The private API SHALL expose unversioned resource paths. In this slice `POST /ex
 - the active policy lists the operation for this caller and target;
 - the input names a project and fits the contract, including its size limit.
 
-Otherwise ExOS SHALL refuse the request without creating an execution and SHALL NOT tell the caller which permission is missing.
+Otherwise ExOS SHALL refuse the request without creating an execution and SHALL NOT tell the caller which permission is missing. If a scope, the host entry or the policy is missing, or the input names a project that one of them does not allow, it SHALL answer `403` with the code `execution_forbidden`. The body SHALL be the same in all these cases, and for an operation or contract version that does not exist. Only a caller who may create in at least one project SHALL get `400 invalid_input` for an input that does not fit the contract.
 
 If only the project is missing from the input, ExOS SHALL answer `project_required` in the form that “One project per read” defines. For a write, `projects` SHALL hold the projects that both the policy and the host's entries allow for this caller and operation. ExOS SHALL NOT choose the project of a write, even if there is only one. If there is none, it SHALL refuse without naming the reason.
 
@@ -273,6 +273,12 @@ Every governed write SHALL need an approval by another principal, also where the
 - **WHEN** the policy allows a caller creates in two projects, the host has an entry for one of them, and the caller submits a create that names none
 - **THEN** ExOS answers `400` with the code `project_required`, that one name in `error.projects` and `error.more` as `false`
 - **AND** it creates no execution and does not contact the provider
+
+#### Scenario: Project that is not allowed
+
+- **WHEN** a caller who may create in one project submits a create in another project that exists, in one that does not exist, and, without the scope `incus.write`, in its own
+- **THEN** each gets `403 execution_forbidden` with the same body, which names no project, scope or rule
+- **AND** ExOS creates no execution and does not contact the provider
 
 #### Scenario: Project only in the policy
 
@@ -331,7 +337,7 @@ ExOS SHALL serve authoritative execution and per-step status at `GET /executions
 
 Governed MCP writes SHALL require a caller-supplied idempotency key scoped to the authenticated principal and target. The gateway SHALL persist its binding before forwarding and exclude the key from provider input. The gateway SHALL expose a read-only `execution_status` operation through its own cassette for recorded executions.
 
-A submitter SHALL need a current own-execution read grant, except for governed executions under “Agents connected later”. An assigned approver SHALL receive only the pending decision preview, plan digest and expiry under an approval grant. Access to another caller’s history SHALL require an explicit target-scoped operator read grant. These rules SHALL apply to lookup, redelivery, event replay and live delivery.
+A submitter SHALL need a current own-execution read grant, except for governed executions under “Agents connected later”. An approver whom the policy names SHALL receive only the pending decision preview, plan digest and expiry, under “Approvers named by the policy”. Access to another caller’s history SHALL require an explicit target-scoped operator read grant. These rules SHALL apply to lookup, redelivery, event replay and live delivery.
 
 #### Scenario: Lookup after the MCP session ends
 
@@ -358,7 +364,7 @@ Every page SHALL use the same target feed sequence. Opaque continuation tokens S
 
 Each page SHALL show the state at the snapshot's sequence, whatever was committed since. The snapshot SHALL count an indeterminate execution as unfinished. ExOS SHALL refuse a continuation with `snapshot_expired` once its term from the first page has passed, the caller's read grants differ from those of the first page, a journal cut happened since, or the token was issued to another caller, target or generation. It SHALL answer a caller without any read grant as unauthorized. A later page MAY leave out a request that has expired or that the approver can no longer decide.
 
-The feed and the snapshot SHALL show an approval request by its sequence, operation, contract version, plan digest and expiry, and SHALL NOT carry its preview. The preview is content. An authorized reader obtains it sealed from the journal at that sequence. An operator reader SHALL also receive the recorded decision or expiry.
+The feed and the snapshot SHALL show an approval request by its sequence, execution ID, step ID, operation, contract version, `plan_sha256` and expiry, and SHALL NOT carry its preview. For the entry that requests an approval, a submitter SHALL receive an `execution` event with the stage `awaiting_approval`, an approver the `approval` event, and an operator reader the `approval` event with the stage. No reader SHALL receive two events with one sequence on the target's feed. The preview is content. An authorized reader obtains it sealed from the journal at that sequence. An operator reader SHALL also receive the recorded decision or expiry.
 
 A feed cursor below the latest journal cut SHALL yield an `activity_gap` error instead of events. The error SHALL carry `pruned_through`, the last removed sequence, with the same meaning as on `GET /journal`. A cursor at or above the cut SHALL NOT yield it. ExOS SHALL compare the cursor and read the events in one database snapshot. It SHALL refuse a join with this error. If a cut overtakes a joined channel, ExOS SHALL push the same error as a `gap` event and close the channel without delivering a later event. ExOS SHALL authorize the caller first and SHALL decide from the cursor and the cut alone, never from the caller's or anyone else's removed or filtered entries. After a gap the gateway SHALL replace its view from an authorized snapshot, rejoin after the snapshot's sequence and submit nothing. If the rejoin yields another gap, it SHALL start over with a new snapshot.
 
@@ -394,6 +400,11 @@ A failed read of the database SHALL NOT count as a lost grant. This includes a r
 
 - **WHEN** an assigned approver without an operator read grant subscribes and another caller's step needs approval
 - **THEN** the approver receives the approval request with its plan digest and expiry and the sequence at which its preview can be read, and no other events from that execution
+
+#### Scenario: One request, three readers
+
+- **WHEN** a create starts to wait while its submitter, a named approver and an operator reader follow the feed
+- **THEN** each receives one event with that sequence, and the submitter's names neither the approval nor `plan_sha256`
 
 #### Scenario: Gateway resumes the feed
 
@@ -580,9 +591,13 @@ Before deciding a governed create, ExOS SHALL obtain from the provider a read-on
 
 ### Requirement: Plan-bound approvals
 
-An approval SHALL bind the approver, principal, target, enrollment generation where applicable, operation, plan digest and expiry, and SHALL be single-use. The approver SHALL be authorized by the host's active policy and SHALL NOT be the requesting principal. A centrally relayed approval SHALL be a signed assertion that the host verifies against its policy. The approval preview SHALL show the planned values.
+An approval SHALL bind the approver, principal, target, enrollment generation where applicable, operation, plan digest and expiry, and SHALL be single-use. The host's active policy SHALL name the approver for the target, operation and project, and the approver SHALL NOT be the requesting principal. A centrally relayed approval SHALL be a signed assertion that the host verifies against its policy.
 
-For governed executions the ExOS database SHALL be the authoritative record of the request and requester, prepared plan, approval requests and decisions, step state, progress events, provider receipts and observed result or indeterminate outcome. ExOS SHALL persist an approval request before notifying the gateway. A gateway SHALL authenticate the human approver, display the ExOS preview and relay the signed decision through `POST /executions/{id}/approvals` for the same execution, step and plan digest. ExOS SHALL verify and record the decision and permit at most one submission under that approval.
+A request SHALL expire 5 minutes after it was made or at the submission's signed deadline, whichever is earlier. A write that ExOS has not admitted by then SHALL end as `not_submitted`. An approved write SHALL start without another submission.
+
+For governed executions the ExOS database SHALL be the authoritative record of the request and requester, approval requests and decisions, step state, progress events, provider receipts and observed result or indeterminate outcome. The input, plan and preview SHALL be stored only as sealed content. ExOS SHALL persist an approval request before notifying the gateway. A gateway SHALL authenticate the human approver, display the ExOS preview and relay the signed decision through `POST /executions/{id}/approvals`. ExOS SHALL verify and record the decision and permit at most one submission under that approval.
+
+`plan_sha256` SHALL be keyed and SHALL cover the complete input and plan, including values that the preview hides, the preview, the requester, the execution, the operation and the expiry. A gateway, the feed and the journal SHALL NOT receive the provider's own digest of the plan, which would confirm a guess at a hidden value.
 
 #### Scenario: Gateway restarts while approval is pending
 
@@ -592,8 +607,8 @@ For governed executions the ExOS database SHALL be the authoritative record of t
 
 #### Scenario: Approval for a different plan
 
-- **WHEN** an approval names a plan digest that differs from the plan being admitted
-- **THEN** no Incus mutation occurs and the agent receives an approval requirement
+- **WHEN** the plan at admission differs from the one that was approved
+- **THEN** no Incus mutation occurs and the write ends as `not_submitted`
 
 #### Scenario: Unauthorized or self approval
 
@@ -604,6 +619,122 @@ For governed executions the ExOS database SHALL be the authoritative record of t
 
 - **WHEN** a centrally relayed approval names a different target or enrollment generation
 - **THEN** the host rejects it before admission
+
+### Requirement: Approval preview
+
+The provider SHALL return, with the plan of a governed write, a preview for the approver. For `incus_instance_create` it SHALL hold the project, name, type, start flag, image remote and full fingerprint, profiles, networks, and the expanded config and devices. It SHALL mark every restricted config key and device, and SHALL show the path of a host directory or device. Other config keys and device options SHALL follow “Configuration values in reads”: values only for the listed ones, and every other key by name in `omitted`.
+
+ExOS SHALL seal the preview with the requester, target, operation, contract version and expiry as the content of the approval request. It SHALL NOT include the submitted input or a value that `omitted` names. No scope or grant SHALL change this.
+
+ExOS SHALL NOT ask for an approval if the provider returned no preview, or if the preview hides the value of a restricted config key or an option of a restricted device. The write SHALL then end as `not_submitted`, with the reason `plan_refused` or `not_permitted`.
+
+#### Scenario: Password in a create
+
+- **WHEN** an agent submits a create with `environment.DB_PASSWORD`, or a profile of the plan has it
+- **THEN** the opened preview names the key in `omitted`, and its value appears neither there nor in the feed, the snapshot, the journal's metadata or the logs
+
+#### Scenario: Hidden value differs
+
+- **WHEN** two requests differ only in the value of a hidden key
+- **THEN** their `plan_sha256` differ, and an approval of one does not start the other
+
+#### Scenario: Restricted setting that cannot be shown
+
+- **WHEN** the policy lists `raw.lxc` as allowed with an approval and a create sets it
+- **THEN** the write ends as `not_submitted` and nobody is asked
+
+### Requirement: Approval decisions
+
+`POST /executions/{id}/approvals` SHALL accept a JSON object with exactly `step_id`, `plan_sha256` and `decision`, where `decision` is `approve` or `deny`. The request SHALL carry the signed scope `approvals.decide`. A gateway SHALL sign that scope only for a person whom it authenticated for this decision, and SHALL NOT sign it for an agent, an MCP call or a schedule.
+
+ExOS SHALL decide in one journal transaction, by the first case that applies:
+
+1. A body of another form gets `400 invalid_decision`.
+2. The recorded approver who, with that scope, repeats the recorded decision for the same step and `plan_sha256` gets the first answer again, also after the expiry and after a restart. ExOS SHALL record no second decision and start nothing.
+3. A caller who may not decide gets `403 approval_refused`. This covers a missing scope, an unknown execution, one on another target or from another gateway, one without an approval request for a governed write, a caller whom the active policy does not name for it, and the requester. The answer SHALL be the same in all these cases and SHALL NOT name the case.
+4. Another step or `plan_sha256` gets `409 plan_mismatch`, and the request keeps waiting.
+5. A request that somebody decided gets `409 already_decided` with the recorded decision in `error.decision`.
+6. A request that expired, whose write ended, or whose plan ExOS no longer holds gets `409 approval_closed`.
+7. `approve` for a plan that the active policy no longer allows gets `409 plan_not_allowed`, and the write ends as `not_submitted`.
+8. Otherwise ExOS records the decision and answers `200` with `execution_id`, `step_id` and `decision`.
+
+If the journal cannot be read or written, ExOS SHALL answer with a retryable `503` and decide nothing. An answer of `200` SHALL mean only that the decision is recorded.
+
+#### Scenario: Owner approves
+
+- **WHEN** a named approver approves the waiting plan of an agent before it expires
+- **THEN** ExOS answers `200`, consumes the approval at admission and submits the plan once
+
+#### Scenario: Owner denies
+
+- **WHEN** a named approver denies a waiting plan
+- **THEN** ExOS answers `200`, the write ends as `not_submitted` with the reason `approval_denied`, and nothing is submitted
+
+#### Scenario: Answer lost
+
+- **WHEN** the answer to an approval is lost and the gateway sends the same decision again with a fresh assertion, before or after the request expired
+- **THEN** both requests get the same answer, the journal has one decision, and Incus receives one create
+
+#### Scenario: Second decision
+
+- **WHEN** an approver denies a plan that was approved, or a second named approver decides on it
+- **THEN** ExOS answers `409 already_decided` with `approve`, and the create is not affected
+
+#### Scenario: Two decisions at once
+
+- **WHEN** one named approver approves and another denies at the same time
+- **THEN** one of them gets `200` and the other `409 already_decided`, and the create runs only if the approval was first
+
+#### Scenario: Decision after the expiry
+
+- **WHEN** a named approver decides for the first time after the request expired
+- **THEN** ExOS answers `409 approval_closed` and submits nothing
+
+#### Scenario: Decision for another plan
+
+- **WHEN** a named approver sends the `plan_sha256` of another request
+- **THEN** ExOS answers `409 plan_mismatch`, and the right decision is still possible until the expiry
+
+#### Scenario: Caller who may not decide
+
+- **WHEN** the requester, a principal whom the policy does not name, an approver of another project, an approver through another gateway, and a caller without the scope each send a decision, and one of them names an execution that does not exist
+- **THEN** all get the same `403` body, the request keeps waiting, and nothing is submitted
+
+### Requirement: Approvers named by the policy
+
+For governed writes the active policy alone SHALL name approvers. ExOS SHALL NOT need or use an approval entry in the host configuration for them. Operations of ExOS core SHALL keep that entry.
+
+With the signed scope `approvals.decide`, an approver whom the policy names SHALL receive a pending request of another principal in the feed and the snapshot, and SHALL be able to read the sealed preview at its sequence without `journal.content.read`. This SHALL hold only while they can decide it, and SHALL open no other entry or content. ExOS SHALL match a request to the approver's projects without writing the project into the journal's metadata. A change of the policy SHALL count as a change of read grants.
+
+#### Scenario: Approver only in the policy
+
+- **WHEN** the policy names a principal as approver for creates in one project, the host configuration does not name them, and creates wait in two projects
+- **THEN** they see the request in their project on the feed and in the snapshot, open its preview and decide it
+- **AND** they neither see nor open the other one, nor any other entry
+
+#### Scenario: Approver withdrawn
+
+- **WHEN** the policy stops naming an approver while a request waits and they are subscribed
+- **THEN** they no longer receive the request or open its preview, and their decision gets `403 approval_refused`
+
+### Requirement: Restarts while a write waits
+
+A restart of the gateway SHALL NOT affect a waiting write. The gateway SHALL recover the request from the snapshot and the preview from the journal, without having stored either.
+
+ExOS SHALL hold the input and plan of a waiting write only in memory. When ExOS starts, it SHALL end every governed write that had not been admitted as `not_submitted` with the reason `restarted`, before it serves a request, also if it was approved. It SHALL NOT submit such a write, and SHALL NOT ask for another approval by itself. It cannot match a request from before the restart to its approvers, so a first decision on one gets `403 approval_refused`.
+
+A plan that the provider made before its own restart SHALL NOT be submitted. The write SHALL end as `not_submitted`.
+
+#### Scenario: ExOS restarts while a create waits
+
+- **WHEN** ExOS restarts while one create waits for its decision and another is approved and not yet admitted
+- **THEN** both are `not_submitted` with the reason `restarted` once ExOS serves requests, and Incus received nothing
+- **AND** a redelivery of either submission returns the ended execution, and a new submission waits for a new approval
+
+#### Scenario: Provider restarts while a create waits
+
+- **WHEN** the provider restarts while a create waits, and the owner then approves it
+- **THEN** the decision is recorded, the write ends as `not_submitted`, and Incus received nothing
 
 ### Requirement: Durable receipt per governed write
 
@@ -663,26 +794,40 @@ The provider SHALL durably claim each admitted receipt before its first possible
 
 ### Requirement: Governed outcome stages
 
-Every governed response about recorded work SHALL identify the execution, stage, target, applicable enrollment generation, dispatch and correlation IDs. It SHALL include the policy identity and plan digest when known. The envelope SHALL support a governance-only result before a native outcome exists and preserve native fields when one exists.
+Every governed response about recorded work SHALL identify the execution, stage, target, applicable enrollment generation, dispatch and correlation IDs. It SHALL include the policy identity and `plan_sha256` when known. The envelope SHALL support a governance-only result before a native outcome exists and preserve native fields when one exists.
+
+ExOS SHALL use one list of stages in its database, on every route, in the feed and in `governance.stage`, for governed operations and those of ExOS core. A gateway SHALL pass a stage on unchanged.
 
 | Stage | Meaning |
 | --- | --- |
-| `pending` | ExOS recorded the request and processing can continue. |
-| `awaiting_approval` | ExOS persisted the plan and approval request and is waiting for a decision on this step. |
-| `not_submitted` | Terminal refusal, denial or pre-admission expiry. The step will never submit. |
-| `accepted` | Incus returned a native reference and the final outcome has yet to be observed. |
-| `completed` | The native outcome was observed. The result distinguishes success from failure. |
-| `indeterminate` | A native submission may have taken effect and the outcome requires reconciliation. |
+| `recorded` | ExOS recorded the request. Nobody has been asked for an approval and nothing was sent. |
+| `awaiting_approval` | ExOS recorded an approval request and waits for the decision. Nothing was sent. |
+| `running` | ExOS admitted the step and may have sent it. The native operation ID is included once known. |
+| `succeeded` | Terminal. The work ended and did what was asked. |
+| `failed` | Terminal. The work ended and did not do what was asked. |
+| `not_submitted` | Terminal. The step never started and never will. A `reason` says why. |
+| `denied` | Terminal. A read or an operation of ExOS core was refused. A governed write SHALL NOT have this stage. |
+| `indeterminate` | The work may have taken effect and the outcome requires reconciliation. |
+
+A governed write that ends without having been sent SHALL be `not_submitted`, with one of these reasons: `approval_denied`, `expired`, `not_permitted`, `plan_refused`, `provider_refused`, `provider_unavailable`, `limit_exceeded`, `refusal_limit` or `restarted`. `not_permitted` SHALL NOT say what was missing.
+
+Entering and leaving `awaiting_approval` SHALL be transitions of the execution's lifecycle, each with its journal entry in the same transaction. The approval request SHALL be recorded in the transaction that enters it. When a write ends while its request is still pending, the same transaction SHALL close the request, and a denial SHALL end the write in the transaction that records it.
+
+#### Scenario: Create waits for its approval
+
+- **WHEN** a permitted create has its plan and an approver has been asked
+- **THEN** the submission's answer, the status, the feed and the snapshot show `awaiting_approval`
+- **AND** the snapshot counts the execution as unfinished
 
 #### Scenario: Bounded wait expires before admission
 
 - **WHEN** the gateway returns before a recorded execution is admitted
-- **THEN** it returns the execution ID and `pending` or `awaiting_approval` so the caller can read its status
+- **THEN** it returns the execution ID and `recorded` or `awaiting_approval` so the caller can read its status
 
 #### Scenario: Approval races the admission deadline
 
 - **WHEN** the original signed admission deadline is reached before the step admission transaction commits
-- **THEN** the step ends as `not_submitted`. Later approval or redelivery cannot extend the deadline or submit the plan
+- **THEN** the step ends as `not_submitted` with the reason `expired`. Later approval or redelivery cannot extend the deadline or submit the plan
 - **AND** expiry after successful admission does not cancel native work or change its recorded outcome
 
 #### Scenario: Denial reported through Dex
@@ -693,7 +838,12 @@ Every governed response about recorded work SHALL identify the execution, stage,
 #### Scenario: Native acceptance
 
 - **WHEN** Incus accepts the create and the bounded wait ends before the operation finishes
-- **THEN** the result reports `accepted` with the native operation ID
+- **THEN** the result reports `running` with the native operation ID
+
+#### Scenario: Create that fails in Incus
+
+- **WHEN** Incus accepted a create and its operation ends with an error
+- **THEN** the stage is `failed`, and one that ends without an error is `succeeded`
 
 #### Scenario: Reply lost after dispatch
 

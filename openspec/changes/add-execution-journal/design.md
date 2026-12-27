@@ -119,7 +119,7 @@ Incus doesn't replay events. If the follower disconnects, ExOS appends a `journa
 | `GET /journal/{sequence}/content` | Return the sealed content of one entry to a caller with a content-read grant for it. |
 | `GET /journal/checkpoint` | Return the latest signed checkpoint. |
 
-Metadata visibility follows `add-governed-incus-providers`: a submitter reads entries for their own executions, an assigned approver reads the approval request, and an operator read grant reads every entry on the target, including `ungoverned_change`, `policy` and `journal` entries. Content needs a separate `journal.content.read` grant. A submitter holds it for their own requests and results by default. Owner grants can give it to the owner's principals, and agents can't give it to themselves or to each other. ExOS returns sealed bytes only. The gateway decrypts them after ExOS has authorized the read, and returns plaintext only to that caller.
+Metadata visibility follows `add-governed-incus-providers`: a submitter reads entries for their own executions, an assigned approver reads the approval request, and an operator read grant reads every entry on the target, including `ungoverned_change`, `policy` and `journal` entries. Content needs a separate `journal.content.read` grant, except for the preview of a governed write that an approver can decide now. A submitter holds it for their own requests and results by default. Owner grants can give it to the owner's principals, and agents can't give it to themselves or to each other. ExOS returns sealed bytes only. The gateway decrypts them after ExOS has authorized the read, and returns plaintext only to that caller.
 
 ### 7. Bound storage with retention
 

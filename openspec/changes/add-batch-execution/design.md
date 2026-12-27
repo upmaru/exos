@@ -48,7 +48,7 @@ On `approval_required`, use the existing execution and the designated pending st
 
 ### 3a. Gateway projection
 
-Keep the private execution resource and receipt stages. The gateway maps `awaiting_approval` to `approval_required`, explicit pre-dispatch refusal to an error, accepted work without a final outcome to pending and terminal step receipts by stable ID to request order. Use the existing execution ID as the batch ID. The gateway resolves cassette and routing fields locally.
+Keep the private execution resource and receipt stages. The gateway maps `awaiting_approval` to `approval_required`, explicit pre-dispatch refusal to an error, accepted work without a final outcome to its stage and terminal step receipts by stable ID to request order. Use the existing execution ID as the batch ID. The gateway resolves cassette and routing fields locally.
 
 Use the four mutually exclusive MCP responses defined by [TamaDEX 0.3.0](https://github.com/kritama/tama-dex/blob/v0.3.0/lib/tama_dex/mcp.ex). The examples use one-based indices.
 
