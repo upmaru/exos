@@ -61,6 +61,15 @@ A registered read has no kind of its own. Its input must be durable before the h
 
 **Refused requests.** A context that refuses an admitted request journals the signed body as a `request` entry and then the `refusal` with its reason, in one transaction. No contract bounds such a body, so one over 64 KiB is left out and the refusal still recorded. The `routed_request` entry has its length.
 
+**Limit for requests without effect.** Retention removes the oldest content first. About 4,000 refused bodies of 64 KiB fill the 256 MiB budget of a Raspberry Pi and push out the content of older writes. Creates that nobody approves do the same with their plans and previews. Each caller therefore has 1 MiB for such content over 24 hours. That is at most 30 MiB in the 30 days that content is kept. The caller is the signed gateway and principal, so an agent cannot get a second share by itself. The preview counts twice from the start, because the decision stores it again and must never fail for lack of room.
+
+- *Rejected: keep only size and digest above a small limit.* With 4 KiB, a caller that is refused ten times a second still fills 256 MiB in about an hour and a half. It would also lose the larger bodies of a caller that is refused once.
+- *Rejected: never keep a refused body.* The owner could not see what an agent tried.
+
+**Choice for the owner.** Merging accepts it. The cost: once a caller has used its share, the journal shows that, when and why it was refused, but not the whole request, and it may have to wait up to a day before it can create again.
+
+This does not limit the entries themselves. They are small and stay for a year, so a caller could still fill the disk with refusals over a long time. Then ExOS removes content for space and refuses new work. Slowing such a caller down is the gateway's part.
+
 Content is bounded by the operations themselves. The exec composite caps output at 64 KiB per stream and stdin at 64 KiB, and file operations are bounded by their contracts. The journal adds no truncation of its own beyond those bounds. Metadata never includes content, so a log line, feed event or telemetry record built from metadata cannot leak it.
 
 ### 3. Seal content to the reader key

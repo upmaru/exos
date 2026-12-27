@@ -54,6 +54,34 @@ ExOS SHALL journal every governed request, plan, policy decision, approval reque
 - **WHEN** the reader key is withdrawn before the response of a running operation is recorded
 - **THEN** ExOS withholds the response, records that it was withheld, and reports a mutation as indeterminate
 
+### Requirement: Limited content of requests without effect
+
+ExOS SHALL limit the sealed content that one caller can leave in the journal through requests that changed nothing. These are requests that a context refused, and governed writes that ended as `not_submitted` or still wait. Reads that ran do not count. Everything stored for such a request SHALL count, including its plan and approval previews. This limits the 64 KiB rule for refused requests further.
+
+The limit SHALL be 1 MiB for each gateway and principal over the last 24 hours, unless the deployment configuration sets another. ExOS SHALL count from the journal, in the transaction that appends the content, so that neither a restart nor concurrent requests exceed it.
+
+- A refused request that does not fit SHALL be journaled without its body and marked `over_limit`. Its size and digest stay in `routed_request`.
+- A governed write that does not fit SHALL be refused before an execution is recorded, with the retryable error `refusal_limit`. One whose plan or preview does not fit SHALL end as `not_submitted` with that reason.
+
+Every refusal SHALL stay in the journal with its caller, time, reason and, if the request named a registered operation, that operation.
+
+#### Scenario: Caller refused often
+
+- **WHEN** one caller sends 5,000 requests of 64 KiB that are refused, after a governed create, on a host with a content budget of 256 MiB
+- **THEN** the create's sealed request, plan, approval preview and result are still in the journal
+- **AND** the journal holds 5,000 refusals, and those without a body are marked `over_limit`
+
+#### Scenario: Writes that nobody approves
+
+- **WHEN** a caller submits governed creates that are denied or expire until the limit is reached
+- **THEN** ExOS refuses the next one with `refusal_limit`, records no execution and does not contact the provider
+- **AND** it accepts creates again once enough of the content is older than 24 hours
+
+#### Scenario: Another caller
+
+- **WHEN** one caller has reached the limit
+- **THEN** requests of other callers are handled and stored as before
+
 ### Requirement: Content sealed to the reader key
 
 ExOS SHALL encrypt each entry's content to a reader public key that the gateway provisions, using a separate `exos-seal/1` envelope with a fresh X-Wing encapsulation per content item, so that ExOS cannot decrypt content after writing it. The seal context SHALL bind the host and a content ID that the entry's metadata names. The entry SHALL chain the digest of the envelope, and metadata SHALL carry the plaintext length and reader key ID. ExOS SHALL NOT store a digest that confirms a guess at sealed content. A gateway SHALL put a fresh `nonce` of at least 128 random bits in every execution and search body, so that the signed body digest cannot confirm a guess at the rest. ExOS SHALL store the nonce only in sealed content and SHALL refuse a new submission or a search without a well-formed one. Approval plan digests SHALL be keyed with a secret that ExOS never stores. ExOS SHALL refuse a seed whose reader key is not a usable X-Wing public key. When no reader key is provisioned, ExOS SHALL refuse operations, dry runs and catalog searches. A reader key rotation SHALL be journaled, and earlier content SHALL stay sealed to its original key.
