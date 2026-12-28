@@ -15,12 +15,21 @@ defmodule ExOS.Capability.Governance do
   """
 
   alias ExOS.{CanonicalJSON, Capability, Journal, Policy, Repo}
-  alias ExOS.Capability.{Approval, Budget}
+  alias ExOS.Capability.{Approval, Approvals, Budget}
   alias ExOS.Capability.Policy, as: HostPolicy
   alias ExOS.Journal.Entry
   alias ExOS.Policy.{Request, Store}
 
   @type evidence :: %{optional(String.t()) => term()}
+  @typedoc "What a provider resolved a call to. Only a write has a preview."
+  @type resolved :: %{request: Request.t(), preview: map() | nil}
+  @typedoc "What the active policy lets a caller decide: projects by operation."
+  @type approver :: %{
+          caller: map(),
+          projects: %{String.t() => [String.t(), ...]},
+          policy: map(),
+          installation: map()
+        }
   @type refusal :: {:error, {:policy, :unavailable | :approval_required, evidence()}}
 
   @spec governed?(Capability.descriptor()) :: boolean()
@@ -105,51 +114,146 @@ defmodule ExOS.Capability.Governance do
   def operator_reader?(_), do: false
 
   @doc """
+  What the active policy lets this caller decide under the signed scope
+  `approvals.decide`, or `nil` for nothing.
+
+  Raises like `operator_reader?/1`, so that an approver misses no request either.
+  """
+  @spec approver(map()) :: approver() | nil
+  def approver(%{principal: principal, target: target, scopes: scopes} = a) do
+    with true <- "approvals.decide" in scopes,
+         {:ok, policy} <- Store.current(),
+         projects when projects != %{} <- Policy.approver_projects(policy, principal, target) do
+      %{
+        caller: Map.take(a, [:gateway, :principal, :target]),
+        projects: projects,
+        policy: Policy.identity(policy),
+        installation: installation(policy)
+      }
+    else
+      {:error, :policy_unavailable} -> raise Policy.UnavailableError
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Whether this approver may decide the recorded write that an `approval_requested` entry
+  is about. The entry does not name the project, so its digest is compared with that of
+  each project the policy gives the approver.
+  """
+  @spec decides?(approver() | nil, Entry.t()) :: boolean()
+  def decides?(nil, _), do: false
+
+  def decides?(%{caller: a, projects: projects} = approver, %Entry{} = entry) do
+    m = Journal.metadata(entry)
+
+    entry.gateway == a.gateway and entry.target == a.target and entry.principal != a.principal and
+      is_map_key(m, "execution_id") and under(m) == approver.installation and
+      Enum.any?(Map.get(projects, m["operation_id"], []), fn project ->
+        digest = Approvals.resources_digest(m["approval_id"], %{"project" => project})
+        digest == m["resources_sha256"]
+      end)
+  end
+
+  @doc """
   Resolves the plan of a governed call, outside the writer because the provider may be
   slow. `lease` is the caller's dispatch reservation. A core capability has no plan.
   """
   @spec prepare(map(), map(), Capability.descriptor(), module(), map(), {reference(), map()}) ::
-          {:ok, Request.t() | nil} | refusal()
+          {:ok, resolved() | nil} | refusal()
   def prepare(caller, context, descriptor, module, input, {lease, limits}) do
     with true <- governed?(descriptor),
          :ok <- available(descriptor),
-         {:ok, plan} <- resolve(module, context, input, lease, limits.timeout_ms) do
-      {:ok, request(caller, descriptor, plan)}
+         {:ok, plan, preview} <- resolve(module, context, input, lease, limits.timeout_ms),
+         :ok <- complete(descriptor, input, plan, preview) do
+      {:ok, %{request: request(caller, descriptor, plan), preview: preview}}
     else
       false -> {:ok, nil}
+      :no_preview -> refuse(:unavailable, %{"policy_reason" => "preview_missing"})
       :unavailable -> refuse(:unavailable, %{"policy_reason" => "plan_unavailable"})
       :refused -> refuse(:unavailable, %{"policy_reason" => "plan_refused"})
       refusal -> refusal
     end
   end
 
-  @doc "The resolved plan as the approver reviews it."
-  @spec plan(Request.t()) :: map()
-  def plan(%Request{} = request), do: Map.take(request, Request.plan_fields())
+  # The approver is found by the project in the input, so the plan cannot name another one.
+  defp complete(%{effects: :destructive}, input, plan, preview) do
+    cond do
+      plan.project != input["project"] -> :unavailable
+      is_nil(preview) -> :no_preview
+      true -> :ok
+    end
+  end
 
-  # The approver reviews the plan as canonical JSON.
-  defp plan?(plan), do: Request.plan?(plan) and match?({:ok, _}, CanonicalJSON.encode(plan))
+  defp complete(_, _, _, _), do: :ok
 
-  @doc "Whether the policy would let this plan be proposed for approval."
-  @spec propose(Capability.descriptor(), Request.t() | nil, integer()) ::
+  @doc "The resolved plan and its preview, which an approval binds."
+  @spec plan(resolved()) :: %{plan: map(), preview: map() | nil}
+  def plan(%{request: request, preview: preview}),
+    do: %{plan: Map.take(request, Request.plan_fields()), preview: preview}
+
+  # The digest of an approval covers both as canonical JSON.
+  defp plan?(plan), do: Request.plan?(plan) and canonical?(plan)
+  defp preview?(preview), do: is_map(preview) and not is_struct(preview) and canonical?(preview)
+  defp canonical?(value), do: match?({:ok, _}, CanonicalJSON.encode(value))
+
+  @doc """
+  Whether the policy would let this plan be proposed for approval, and somebody can decide
+  it who sees every restricted setting.
+  """
+  @spec propose(Capability.descriptor(), resolved() | nil, integer()) ::
           {:ok, evidence()} | refusal()
-  def propose(descriptor, request, now) do
-    governing(descriptor, request, fn policy ->
+  def propose(descriptor, resolved, now) do
+    governing(descriptor, resolved, fn policy, request ->
       case Policy.evaluate(policy, request, nil, now) do
         {:deny, denial} -> deny(policy, denial)
-        _ -> {:ok, Map.merge(Policy.evidence(policy), installation(policy))}
+        _ -> askable(policy, request, resolved.preview)
       end
     end)
   end
 
+  defp askable(policy, request, preview) do
+    cond do
+      hides_restricted?(request, preview) ->
+        refuse(:unavailable, policy, "restricted_setting_hidden")
+
+      not Policy.approvable?(policy, request) ->
+        refuse(:unavailable, policy, "no_approver")
+
+      true ->
+        {:ok, Map.merge(Policy.evidence(policy), installation(policy))}
+    end
+  end
+
+  # The plan says what is restricted. A device has no name there, so the preview has to
+  # mark as many as the plan has.
+  defp hides_restricted?(request, %{
+         "config" => %{} = config,
+         "devices" => %{} = devices,
+         "restricted" => %{"devices" => names},
+         "omitted" => %{"devices" => %{} = omitted}
+       })
+       when is_list(names) do
+    keys = for {:config_key, key} <- Request.restricted(request), do: key
+    count = Enum.count(request.devices, &Request.restricted?/1)
+
+    not Enum.all?(keys, &is_map_key(config, &1)) or
+      length(Enum.uniq(names)) != count or
+      not Enum.all?(names, &(is_map_key(devices, &1) and omitted[&1] in [nil, []]))
+  end
+
+  defp hides_restricted?(_, _), do: true
+
   @doc """
-  The request behind a preview that comes back for a decision, or `nil`. A preview does
+  The request behind a plan that comes back for a decision, or `nil`. The plan does
   not hold the requester's scopes, which are checked when proposing and at admission.
   """
-  @spec reviewed(Capability.descriptor(), map()) :: Request.t() | nil
-  def reviewed(descriptor, preview) do
-    requester = Map.put(preview, :scopes, descriptor.permissions)
-    if plan?(preview[:plan]), do: request(requester, descriptor, preview.plan)
+  @spec reviewed(Capability.descriptor(), map()) :: resolved() | nil
+  def reviewed(descriptor, whole) do
+    requester = Map.put(whole, :scopes, descriptor.permissions)
+
+    if plan?(whole[:plan]) and preview?(whole[:preview]),
+      do: %{request: request(requester, descriptor, whole.plan), preview: whole.preview}
   end
 
   @doc """
@@ -159,20 +263,21 @@ defmodule ExOS.Capability.Governance do
   """
   @spec decide(
           Capability.descriptor(),
-          Request.t() | nil,
+          resolved() | nil,
           map(),
           Approval.t(),
           {:approve | :deny, integer()}
         ) :: {:ok, evidence()} | refusal()
-  def decide(descriptor, request, approver, approval, {decision, now}) do
-    governing(descriptor, request, fn policy ->
+  def decide(descriptor, resolved, approver, approval, {decision, now}) do
+    governing(descriptor, resolved, fn policy, request ->
       cond do
         given_under(approval.request_sequence) != installation(policy) or
+          approver.gateway != request.gateway or
             not Policy.approver?(policy, approver.principal, request) ->
           refuse(:approval_required, policy, "approver_not_named")
 
         decision == :approve ->
-          propose(descriptor, request, now)
+          propose(descriptor, resolved, now)
 
         true ->
           {:ok, Map.merge(Policy.evidence(policy), installation(policy))}
@@ -184,10 +289,10 @@ defmodule ExOS.Capability.Governance do
   The final check. `approval` is the recorded decision, already matched to this exact
   plan, or `nil` for a read. A policy that activates later does not change the result.
   """
-  @spec admit(Capability.descriptor(), Request.t() | nil, Approval.t() | nil, integer()) ::
+  @spec admit(Capability.descriptor(), resolved() | nil, Approval.t() | nil, integer()) ::
           {:ok, evidence()} | refusal()
-  def admit(descriptor, request, approval, now) do
-    governing(descriptor, request, fn policy ->
+  def admit(descriptor, resolved, approval, now) do
+    governing(descriptor, resolved, fn policy, request ->
       verified = verified(approval, request)
 
       # An approval has to count even where the policy would not ask for one.
@@ -203,11 +308,11 @@ defmodule ExOS.Capability.Governance do
   end
 
   # A governed operation without its plan is refused, never treated as a core one.
-  defp governing(descriptor, request, decide) do
+  defp governing(descriptor, resolved, decide) do
     cond do
       not governed?(descriptor) -> {:ok, %{}}
-      is_nil(request) -> refuse(:unavailable, %{"policy_reason" => "plan_unavailable"})
-      true -> with {:ok, policy} <- current(), do: decide.(policy)
+      is_nil(resolved) -> refuse(:unavailable, %{"policy_reason" => "plan_unavailable"})
+      true -> with {:ok, policy} <- current(), do: decide.(policy, resolved.request)
     end
   end
 
@@ -247,11 +352,8 @@ defmodule ExOS.Capability.Governance do
     }
   end
 
-  defp given_under(sequence) do
-    Repo.get!(Entry, sequence)
-    |> Journal.metadata()
-    |> Map.take(["policy_installation", "policy_generation"])
-  end
+  defp given_under(sequence), do: Entry |> Repo.get!(sequence) |> Journal.metadata() |> under()
+  defp under(metadata), do: Map.take(metadata, ["policy_installation", "policy_generation"])
 
   defp installation(%Policy{installation: id, generation: nil}),
     do: %{"policy_installation" => id}
@@ -281,7 +383,7 @@ defmodule ExOS.Capability.Governance do
       end)
 
     case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:ok, plan}} -> {:ok, plan}
+      {:ok, {:ok, plan, preview}} -> {:ok, plan, preview}
       {:ok, :refused} -> :refused
       _ -> :unavailable
     end
@@ -293,7 +395,12 @@ defmodule ExOS.Capability.Governance do
   end
 
   # Only a provider that answered has refused. Anything else says nothing about the plan.
-  defp answer({:ok, plan}), do: if(plan?(plan), do: {:ok, plan}, else: :unavailable)
+  defp answer({:ok, plan}), do: if(plan?(plan), do: {:ok, plan, nil}, else: :unavailable)
+
+  defp answer({:ok, plan, preview}) do
+    if plan?(plan) and preview?(preview), do: {:ok, plan, preview}, else: :unavailable
+  end
+
   defp answer({:error, code}) when code != :unavailable and is_atom(code), do: :refused
   defp answer(_), do: :unavailable
 end

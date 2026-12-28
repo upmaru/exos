@@ -101,9 +101,45 @@ defmodule ExOS.GovernedFixture do
     %{test: test, plan: resolve} = Agent.get(__MODULE__, & &1)
     send(test, {:planned, input})
 
-    PolicyFixtures.plan(%{project: input["project"]})
-    |> Map.take(Request.plan_fields())
-    |> resolve.()
+    plan = PolicyFixtures.plan(%{project: input["project"]}) |> Map.take(Request.plan_fields())
+
+    case resolve.(plan) do
+      {:ok, plan} -> {:ok, plan, preview(plan, input)}
+      {:without_preview, plan} -> {:ok, plan}
+      other -> other
+    end
+  end
+
+  @doc "What the approver sees. It names the config keys of the plan, and shows only limits."
+  def preview(plan, input) do
+    keys = for %{key: key} <- list(plan, :config), do: key
+    {shown, hidden} = Enum.split_with(keys, &String.starts_with?(&1, "limits."))
+
+    devices =
+      for {device, at} <- Enum.with_index(list(plan, :devices)),
+          do: {"#{device[:type]}#{at}", device}
+
+    restricted = for {name, device} <- devices, device[:restricted] != false, do: name
+
+    %{
+      "project" => input["project"],
+      "name" => input["name"],
+      "config" => Map.new(shown, &{&1, "1"}),
+      "devices" => Map.new(devices, fn {name, device} -> {name, %{"type" => device[:type]}} end),
+      "restricted" => %{
+        "config" => for(%{key: key, restricted: true} <- list(plan, :config), do: key),
+        "devices" => restricted
+      },
+      "omitted" => %{"config" => hidden, "devices" => %{}}
+    }
+  end
+
+  # A test can also resolve to something that is no plan.
+  defp list(plan, field) do
+    case Map.get(plan, field) do
+      items when is_list(items) -> for i <- items, is_map(i), do: i
+      _ -> []
+    end
   end
 
   def execute(context, input) do

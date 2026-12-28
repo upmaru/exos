@@ -585,7 +585,9 @@ defmodule ExOS.Web.PolicyControllerTest do
       {agent, input, plan} = propose("agents")
       assert {:error, :approval_required} = Approvals.decide(deputy, plan, :approve)
 
-      assert json_response(put_grants(key, grants(2, people.(["deputy"], ["agents"]))), 200)
+      both = people.(["deputy"], ["agents"])
+      both = update_in(both["approvers"], &(&1 ++ people.(["owner"], ["builds"])["approvers"]))
+      assert json_response(put_grants(key, grants(2, both)), 200)
       {_, _, builds} = propose("builds")
       assert {:error, :approval_required} = Approvals.decide(deputy, builds, :approve)
       assert {:ok, :approve} = Approvals.decide(deputy, plan, :approve)

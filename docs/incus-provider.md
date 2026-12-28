@@ -24,7 +24,7 @@ Only images in the host's own store can be used. Image remotes are not supported
 
 ## What the approver sees
 
-With the plan of a create, the provider returns a `preview`. ExOS core will show it to the person who approves. It describes the instance as Incus would get it, with the settings of its profiles.
+With the plan of a create, the provider returns a `preview`. ExOS core seals it for the [person who approves](execution-intake.md#decide-a-governed-write). It describes the instance as Incus would get it, with the settings of its profiles.
 
 ```json
 {
@@ -42,7 +42,7 @@ With the plan of a create, the provider returns a `preview`. ExOS core will show
 - **Values that may be passwords are named, not shown.** `config` and `devices` have the values that a [read](#what-a-read-returns) returns. `omitted` names every other key.
 - **A path on the host is shown**, also when it is the `source` of a device. Any other `source`, such as a storage volume, is only named.
 - **The description is shown as the agent wrote it.** Do not put secrets there. `ephemeral` says that Incus deletes the instance when it stops.
-- **`restricted`** names each setting that `opsmaru_incus` calls restricted. Some of them, such as `raw.lxc`, are also in `omitted`. The approver could then not see what they approve, so ExOS must not ask for that approval.
+- **`restricted`** names each setting that `opsmaru_incus` calls restricted. Some of them, such as `raw.lxc`, are also in `omitted`. The approver could then not see what they approve, so ExOS does not ask for that approval.
 - **The digest of the plan covers all of it**, also the values that are not shown.
 
 ## What a read returns

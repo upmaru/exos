@@ -25,6 +25,7 @@ defmodule ExOS.Web.LaterAgentTest do
   @scopes ~w(executions.mutate executions.read executions.submit incus.read incus.write)
   @follow ["/executions", "/activity?after=0", "/journal"]
   @result %{"items" => []}
+  @owner %{"principal" => "owner", "scopes" => ["approvals.decide"]}
 
   setup do
     {public, key} = keypair()
@@ -47,11 +48,9 @@ defmodule ExOS.Web.LaterAgentTest do
       end)
     end)
 
-    for k <- [Dispatcher, Executions], do: Application.delete_env(:exos, k)
+    # Only the policy names the approver, who is `owner` in both documents.
+    for k <- [Dispatcher, Executions, Approvals, Audit], do: Application.delete_env(:exos, k)
     GovernedFixture.allow_writes(["agents"])
-    decide = %{permissions: ["approvals.decide"], resources: %{"project" => "agents"}}
-    owner = {"macus", "owner", host_id(), "fixture.create", "1"}
-    Application.put_env(:exos, Approvals, %{owner => [decide]})
     provider()
 
     start_supervised!({Store, mode: :baseline, issuer: "macus", target: host_id()})
@@ -222,11 +221,13 @@ defmodule ExOS.Web.LaterAgentTest do
 
   defp input(name), do: %{"project" => "agents", "name" => name}
 
-  defp approve(id) do
-    owner = %{gateway: "macus", principal: "owner", target: host_id()}
+  defp decide(key, id, choice, claims \\ %{}) do
     plan = Repo.get!(Approval, id).plan_sha256
-    decision = %{step_id: "step", plan_sha256: plan, decision: :approve}
-    Pending.decide(id, Map.put(owner, :scopes, ["approvals.decide"]), decision)
+    body = Jason.encode!(%{"step_id" => "step", "plan_sha256" => plan, "decision" => choice})
+    claims = Map.merge(@owner, claims)
+    conn = signed(key, "POST", "/executions/#{id}/approvals", body, claims)
+    answer = Jason.decode!(conn.resp_body)
+    {conn.status, answer["decision"] || answer["error"]["code"]}
   end
 
   defp ended(id) do
@@ -297,7 +298,7 @@ defmodule ExOS.Web.LaterAgentTest do
     assert_push "execution", %{execution_id: ^id, stage: "awaiting_approval"}, 2_000
     assert %{"stage" => "awaiting_approval"} = seen(key, "/executions/" <> id)
     refute_received {:called, _, _}
-    assert approve(id) == {:ok, :approve}
+    assert decide(key, id, "approve") == {200, "approve"}
     assert ended(id) == "succeeded"
     assert_push "execution", %{execution_id: ^id, stage: "succeeded"}, 2_000
     assert_received {:called, _, %{"name" => "a-name-of-its-choice"}}
@@ -308,14 +309,14 @@ defmodule ExOS.Web.LaterAgentTest do
   end
 
   test "an agent that lost its grant keeps its past and starts nothing", %{key: key} do
-    Application.put_env(:exos, :approval_ttl_ms, 1_500)
-    on_exit(fn -> Application.delete_env(:exos, :approval_ttl_ms) end)
     name(key, granted(@agent))
     finished = create(key, "one")
-    assert approve(finished) == {:ok, :approve}
+    assert decide(key, finished, "approve") == {200, "approve"}
     assert ended(finished) == "succeeded"
     assert_received {:called, _, _}
-    [waiting, approved] = for name <- ["two", "three"], do: create(key, name)
+    Application.put_env(:exos, :approval_ttl_ms, 1_500)
+    on_exit(fn -> Application.delete_env(:exos, :approval_ttl_ms) end)
+    waiting = create(key, "two")
     assert {:ok, _, _} = subscribe(key, "activity:" <> host_id())
 
     name(key, [])
@@ -323,36 +324,83 @@ defmodule ExOS.Web.LaterAgentTest do
 
     for {operation, input} <- [
           {"incus_instance_list", %{"project" => "agents"}},
-          {"fixture.create", input("four")}
+          {"fixture.create", input("three")}
         ],
         do: assert(json_response(submit(key, operation, input), 403))
 
-    # An approval does not bring it back.
-    assert {:error, _} = approve(approved)
-    for id <- [waiting, approved], do: assert(ended(id) == "not_submitted")
+    assert ended(waiting) == "not_submitted"
     refute_received {:called, _, _}
     assert_push "execution", %{execution_id: ^waiting, stage: "not_submitted"}, 2_000
+    past(key, finished, "succeeded")
+    past(key, waiting, "not_submitted")
+  end
 
-    for id <- [finished, waiting, approved] do
-      %{"stage" => stage} = shown = seen(key, "/executions/" <> id)
-      assert stage == if(id == finished, do: "succeeded", else: "not_submitted")
-      assert shown in seen(key, "/executions")["executions"]
-      events = seen(key, "/executions/#{id}/events?after=0")["events"]
-      assert List.last(events)["payload"]["stage"] == stage
-      assert Enum.all?(events, &(&1 in seen(key, "/activity?after=0")["events"]))
-      entries = seen(key, "/journal")["entries"]
+  test "nobody can approve a write of an agent that lost its grant", %{key: key} do
+    name(key, granted(@agent))
+    [id, denied] = for name <- ["one", "two"], do: create(key, name)
+    assert {:ok, _, _} = subscribe(key, "activity:" <> host_id())
+    name(key, [])
 
-      assert %{"sequence" => request} =
-               Enum.find(entries, &(&1["kind"] == "request" and id == execution(&1)))
+    # The approver has no content grant, and still sees and opens both requests.
+    %{"approvals" => asked} = seen(key, "/executions", @owner)
+    assert Enum.sort(for a <- asked, do: a["execution_id"]) == Enum.sort([id, denied])
+    previews = for a <- asked, do: "/journal/#{a["sequence"]}/content"
+    for path <- previews, do: assert(seen(key, path, @owner)["sealed"])
 
-      assert seen(key, "/journal/#{request}/content")["sealed"]
+    # The agent reads that its writes wait, not what the approver is shown.
+    past(key, id, "awaiting_approval")
+    for path <- previews, do: assert(look(key, path).status == 404)
 
-      # Not after the gateway stops signing for it.
-      unsigned = %{"scopes" => @scopes -- ["executions.read"]}
+    # Nobody else ends the write by trying.
+    for who <- [@agent, "agent:other"],
+        do: assert(decide(key, id, "approve", %{"principal" => who}) == {403, "approval_refused"})
 
-      for path <- ["/executions/#{id}", "/journal/#{request}/content" | @follow],
-          do: assert(look(key, path, unsigned).status in [403, 404])
-    end
+    past(key, id, "awaiting_approval")
+
+    assert decide(key, id, "approve") == {409, "plan_not_allowed"}
+    assert ended(id) == "not_submitted"
+    assert_push "execution", %{execution_id: ^id, stage: "not_submitted"}, 2_000
+    assert decide(key, denied, "deny") == {200, "deny"}
+    assert ended(denied) == "not_submitted"
+
+    assert seen(key, "/executions/" <> id)["reason"] == "not_permitted"
+    assert seen(key, "/executions/" <> denied)["reason"] == "approval_denied"
+    for id <- [id, denied], do: past(key, id, "not_submitted")
+    assert seen(key, "/executions", @owner)["approvals"] == []
+    for path <- previews, do: assert(look(key, path, @owner).status == 404)
+
+    # Also not after the agent gets its grant back.
+    name(key, granted(@agent))
+    assert decide(key, id, "approve") == {409, "approval_closed"}
+    past(key, id, "not_submitted")
+    assert %Approval{decision_sequence: nil} = Repo.get!(Approval, id)
+    refute_received {:called, _, _}
+  end
+
+  # The agent reads its execution through every route, while the gateway signs for it.
+  defp past(key, id, stage) do
+    shown = seen(key, "/executions/" <> id)
+    assert shown["stage"] == stage
+    assert shown in seen(key, "/executions")["executions"]
+    events = all(key, "/executions/#{id}/events", "events")
+    assert List.last(events)["payload"]["stage"] == stage
+    assert events -- all(key, "/activity", "events") == []
+    entries = all(key, "/journal", "entries")
+
+    assert %{"sequence" => request} =
+             Enum.find(entries, &(&1["kind"] == "request" and id == execution(&1)))
+
+    assert seen(key, "/journal/#{request}/content")["sealed"]
+    unsigned = %{"scopes" => @scopes -- ["executions.read"]}
+
+    for path <- ["/executions/#{id}", "/journal/#{request}/content" | @follow],
+        do: assert(look(key, path, unsigned).status in [403, 404])
+  end
+
+  # Every page, as a gateway reads them. One covers a limited part of the journal.
+  defp all(key, path, field, cursor \\ 0) do
+    page = seen(key, "#{path}?after=#{cursor}")
+    if page["more"], do: page[field] ++ all(key, path, field, page["after"]), else: page[field]
   end
 
   defp execution(entry), do: entry["metadata"]["execution_id"]

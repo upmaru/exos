@@ -622,7 +622,7 @@ defmodule ExOS.GovernedDispatchTest do
       assert {:ok, _} = create(plan.approval_id)
     end
 
-    test "is hidden from the approver's journal, which cannot match it to a project" do
+    test "of a local call is hidden from the approver's journal, since no gateway decides it" do
       baseline()
       {:ok, _} = propose()
       entry = Repo.get_by!(Entry, kind: "approval_requested")
