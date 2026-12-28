@@ -840,6 +840,64 @@ defmodule ExOS.Provider.RelayTest do
     finish(events)
   end
 
+  # Nothing but the part was lost, so no gap waits that would show that writing fails.
+  @tag :capture_log
+  test "a part that cannot be written is enough to refuse upgrades", context do
+    context = start(context, part_ms: 20)
+    connection = connect_to(context, "/terminal", 1)
+    {_, context} = opened(context, 1, "terminal")
+
+    change(
+      context,
+      "CREATE TRIGGER broken BEFORE INSERT ON outcomes BEGIN SELECT RAISE(ABORT, 'full'); END"
+    )
+
+    print(connection, "lost")
+    store = outcomes(context)
+    eventually(fn -> :sys.get_state(store).retry != nil end)
+    assert :sys.get_state(store).lost == nil
+    assert Outcomes.ready(store) == {:error, :storage_low}
+
+    # Trying again after some seconds has to write, or it would find out nothing.
+    send(store, :retry)
+    assert :sys.get_state(store).retry != nil
+    client = connect(context.socket)
+    :ok = :gen_tcp.send(client, upgrade_head("/sftp", 2, []))
+    assert read_to_end(client) =~ "storage_low"
+    refute_received {:called, "/sftp"}
+    eventually(fn -> :sys.get_state(store).lost != nil end)
+
+    change(context, "DROP TRIGGER broken")
+    transfer = connect_to(context, "/sftp", 3)
+    # From now on it does not have to try before each request.
+    assert :sys.get_state(store).failing == false
+    # The refusal has its outcome in the gap, and finding out has left no record.
+    {%{"type" => "gap", "first_sequence" => 2, "count" => 1}, context} = record(context)
+    {_, context} = opened(context, 3, "transfer")
+    finish(transfer)
+    {_, context} = closed(context, 3)
+    finish(connection)
+    assert {%{"sent" => %{"left_out" => %{"not_stored" => 4}}}, _} = closed(context, 1)
+  end
+
+  # As on a disk that takes longer than a call to a process usually waits.
+  test "a part that is stored late is not counted as missing", context do
+    context = start(context, part_ms: 20)
+    connection = connect_to(context, "/terminal", 1)
+    {_, context} = opened(context, 1, "terminal")
+    store = outcomes(context)
+    # The acknowledgement of the opening is through, so nothing else waits for the store.
+    eventually(fn -> Outcomes.pending(store) == [] end)
+    :ok = :sys.suspend(store)
+    print(connection, "slow")
+    Process.sleep(5_500)
+    :ok = :sys.resume(store)
+    assert {[{1, "slow"}], context} = part(context, 1, 1)
+    finish(connection)
+    assert {%{"sent" => sent}, _} = closed(context, 1)
+    assert sent == %{"length" => 4}
+  end
+
   defp until(context, done?) do
     {record, context} = record(context)
     if done?.(record), do: [record], else: [record | until(context, done?)]

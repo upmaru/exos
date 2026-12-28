@@ -82,11 +82,12 @@ defmodule ExOS.Provider.Outcomes do
   @doc """
   Keeps the opening, the closing or a part of an upgraded connection. `fields` are those of
   the `stream` record, without its type, sequence and time. An error means what it does for
-  `report/4`, but a part is never in a gap.
+  `report/4`, but a part is never in a gap. So this waits as long as the disk takes: a part
+  that is written later must not be counted as missing.
   """
   @spec stream(GenServer.server(), pos_integer(), map()) :: :ok | {:error, :not_stored}
   def stream(server, sequence, fields) do
-    GenServer.call(server, {:stream, sequence, fields})
+    GenServer.call(server, {:stream, sequence, fields}, :infinity)
   catch
     :exit, _ -> {:error, :not_stored}
   end
@@ -143,6 +144,8 @@ defmodule ExOS.Provider.Outcomes do
       # What is not on disk yet: this start, and the range and number of lost outcomes.
       start: %{start: Base.url_encode64(:crypto.strong_rand_bytes(18)), at: now()},
       lost: nil,
+      # Whether the last write failed. A part that fails leaves nothing else to write.
+      failing: false,
       retry_ms: Keyword.get(opts, :retry_ms, @retry_ms),
       retry: nil
     }
@@ -168,10 +171,10 @@ defmodule ExOS.Provider.Outcomes do
   def handle_call(:ready, _, %{reader: nil} = state),
     do: {:reply, {:error, :reader_key_unavailable}, state}
 
-  def handle_call(:ready, _, %{start: nil, lost: nil} = state), do: {:reply, :ok, state}
+  def handle_call(:ready, _, %{failing: false} = state), do: {:reply, :ok, state}
 
   def handle_call(:ready, _, state) do
-    case store(state, fn -> :ok end) do
+    case store(state, fn -> try_write(state.db) end) do
       {:ok, state} ->
         Observer.publish(state.observers, :outcomes)
         {:reply, :ok, state}
@@ -228,8 +231,8 @@ defmodule ExOS.Provider.Outcomes do
   def handle_info(:retry, state) do
     state = %{state | retry: nil}
 
-    with true <- state.start != nil or state.lost != nil,
-         {:ok, state} <- store(state, fn -> :ok end) do
+    with true <- state.failing,
+         {:ok, state} <- store(state, fn -> try_write(state.db) end) do
       Observer.publish(state.observers, :outcomes)
       {:noreply, state}
     else
@@ -266,12 +269,20 @@ defmodule ExOS.Provider.Outcomes do
         fun.()
       end)
 
-    {result, %{state | start: nil, lost: nil}}
+    {result, %{state | start: nil, lost: nil, failing: false}}
   rescue
     error in Database.Error ->
       Logger.error("Outcomes cannot be stored: #{error.message}")
       retry = state.retry || Process.send_after(self(), :retry, state.retry_ms)
-      {{:error, :not_stored}, %{state | retry: retry}}
+      {{:error, :not_stored}, %{state | retry: retry, failing: true}}
+  end
+
+  # A transaction that changes nothing also succeeds on a full disk. This one writes, and
+  # leaves no record.
+  defp try_write(db) do
+    :ok = insert(db, "try", %{})
+    Database.query!(db, "DELETE FROM outcomes WHERE type = 'try'")
+    :ok
   end
 
   defp lost(nil, sequence), do: %{sequence: sequence, last_sequence: sequence, count: 1}

@@ -196,7 +196,7 @@ These come before the body is read, and again before the handler starts. The han
 | --- | --- | --- |
 | `403 admission_required` | The request has no valid `exos-journal-sequence`, so it did not come through the router. It leaves no outcome | Every method |
 | `503 reader_key_unavailable`, retryable | The provider has no reader key | Every method but `GET`, `HEAD` and `OPTIONS`, and every upgrade that does not [only report](#upgraded-connections) |
-| `503 storage_low`, retryable | The last outcome could not be written, and writing still fails | The same |
+| `503 storage_low`, retryable | The last outcome, or opening, closing or part of an upgraded connection, could not be written, and writing still fails | The same |
 
 A [body](#bodies-of-routed-requests) has refusals of its own.
 
