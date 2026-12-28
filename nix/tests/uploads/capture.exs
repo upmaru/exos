@@ -6,6 +6,8 @@
 # The signing key lives in a temporary directory and is deleted at the end, so
 # only its public half exists afterwards. Bodies are not stored. `body/1` and
 # the replaying script build the same bytes, and `wire_sha256` proves it.
+#
+# Macus refuses streamed bodies by default. `streamed_bodies` is for this check.
 
 alias Macus.Configuration
 alias Macus.ExOS.{Client, Key}
@@ -14,6 +16,7 @@ alias Macus.ExOS.{Client, Key}
 
 defmodule Capture do
   @chunk 65_536
+  @record 3_365
 
   def body(length) do
     0..div(length, 32)
@@ -51,7 +54,7 @@ defmodule Capture do
       [head, rest] ->
         case Regex.run(~r/\r\ncontent-length: (\d+)/, head) do
           [_, length] -> byte_size(rest) == String.to_integer(length)
-          nil -> tail(rest) != nil and String.ends_with?(rest, "\r\n\r\n")
+          nil -> end_record(rest) != nil
         end
 
       [_] ->
@@ -59,14 +62,15 @@ defmodule Capture do
     end
   end
 
-  # The last chunk and the trailers, which are plain text. A trailer value may
-  # end in 0, so the chunk is told apart by the line break before it.
-  def tail("0\r\nexos-body-" <> _ = rest), do: rest
-
-  def tail(rest) do
-    case :binary.matches(rest, "\r\n0\r\nexos-body-") do
-      [{at, _}] -> binary_part(rest, at + 2, byte_size(rest) - at - 2)
-      [] -> nil
+  # The end record, which Macus writes as a chunk of its own before the last one.
+  def end_record(rest) do
+    with size when size >= 0 <- byte_size(rest) - @record - 12,
+         <<_::binary-size(size), "D25\r\n", record::binary-size(@record), "\r\n0\r\n\r\n">> <-
+           rest,
+         "exos-body-end/1\0" <> _ <- record do
+      record
+    else
+      _ -> nil
     end
   end
 end
@@ -86,7 +90,8 @@ try do
       gateway: "macus",
       audience: "exos-test",
       target: "exos-test",
-      domain: "macus.internal"
+      domain: "macus.internal",
+      streamed_bodies: true
     )
 
   path = Configuration.exos_socket(state)
@@ -124,12 +129,15 @@ try do
 
       wire = Task.await(recorder)
       [head, rest] = :binary.split(wire, "\r\n\r\n")
+      streamed? = kind == :unknown or length > limit
+      record = if streamed?, do: Capture.end_record(rest)
+      true = streamed? == is_binary(record)
 
       %{
         name: name,
         body_length: length,
         head: head,
-        tail: Capture.tail(rest),
+        end_record: record && Base.url_encode64(record, padding: false),
         wire_length: byte_size(wire),
         wire_sha256: Base.encode16(:crypto.hash(:sha256, wire), case: :lower)
       }
