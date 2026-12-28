@@ -61,6 +61,13 @@ defmodule ExOS.Capability.Policy do
 
   def can_decide?(_, _, _), do: false
 
+  @doc """
+  Whether the host lets this principal approve. The deployment policy alone names the
+  approvers of a governed write, so the host allows everybody there, and
+  `ExOS.Capability.Governance` decides.
+  """
+  def approver_granted?(_, %{governed: true}, _), do: true
+
   def approver_granted?(identity, descriptor, input) do
     decision = %{descriptor | permissions: ["approvals.decide"]}
 

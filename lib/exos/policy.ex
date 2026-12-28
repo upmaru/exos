@@ -197,6 +197,34 @@ defmodule ExOS.Policy do
       end)
   end
 
+  @doc "Whether anybody can approve this request: every document names one other principal."
+  @spec approvable?(t(), Request.t()) :: boolean()
+  def approvable?(%__MODULE__{layers: [first | _]} = policy, %Request{} = request) do
+    first.approvers
+    |> Enum.flat_map(& &1.principals)
+    |> Enum.any?(&approver?(policy, &1, request))
+  end
+
+  @doc """
+  The projects for which every document names `principal` as an approver on `target`, by
+  operation. An operation without such a project is left out.
+  """
+  @spec approver_projects(t(), String.t(), String.t()) :: %{String.t() => [String.t(), ...]}
+  def approver_projects(%__MODULE__{layers: layers}, principal, target) do
+    layers
+    |> Enum.map(fn layer ->
+      for entry <- layer.approvers,
+          principal in entry.principals and target in entry.targets,
+          operation <- entry.operations,
+          project <- entry.projects,
+          into: MapSet.new(),
+          do: {operation, project}
+    end)
+    |> Enum.reduce(&MapSet.intersection/2)
+    |> Enum.sort()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  end
+
   @doc """
   Whether every document has a grant for this caller, target and operation. That is
   enough to show the operation, not to run it.

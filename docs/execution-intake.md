@@ -133,7 +133,8 @@ What a caller sees depends on current host grants as well as the signed scopes.
 | --- | --- | --- | --- |
 | Submitter | `executions.read` and `read_own` | Their own executions. Entries that name an approval are left out | Their own requests, output and results, including those of approved operations |
 | Submitter without `read_own` | `executions.read` | Their own [governed writes](#governed-writes) and [reads of a provider](#reads-of-a-provider) | Their own requests and results of these |
-| Approver | `approvals.decide` and an approval grant for the same resources | A request by someone else, while they could still decide it | With the content grant |
+| Approver of ExOS core | `approvals.decide` and an approval grant for the same resources | A request by someone else, while they could still decide it | With the content grant |
+| Approver of [governed writes](#decide-a-governed-write) | `approvals.decide` and a policy that names them for the project | The same | The preview of that request, without the content grant |
 | Operator | `journal.read`, and the [audit grant](capability-dispatch.md#operator-lookup) or a [policy that names them](deployment-policy.md#who-the-owner-can-name) | Every entry on the target | With the content grant |
 
 The content grant is `journal.content.read`, both as a signed scope and in the caller's `ExOS.Capability.Audit` entry. It makes no further entries visible. Only host configuration can give it, so an agent cannot. For an operator:
@@ -163,7 +164,7 @@ After the [signed WebSocket upgrade](linux-bootstrap.md#forwarding-to-core), joi
 | --- | --- | --- |
 | Submitter | `executions.read`, and `read_own` for executions of core | `execution` events of their own executions |
 | Operator | `journal.read` and an operator grant, as for [the journal](#read-the-journal) | `execution` and `approval` events of every caller on the target |
-| Approver | `approvals.decide` and an approval grant for the same resources | On `activity:{target}`, the `pending` event of a request by someone else, while they can still decide it |
+| Approver | `approvals.decide`, and for a governed write a [policy that names them](deployment-policy.md#who-the-owner-can-name), otherwise an approval grant for the same resources | On `activity:{target}`, the `pending` event of a request by someone else, while they can still decide it |
 
 The operator view needs the signed scope and the grant together. With only one of them, a caller sees what their other grants allow.
 
@@ -191,7 +192,7 @@ An `approval` event reports a request for a decision. The first has everything n
 
 The request of a [governed write](#governed-writes) also has the `execution_id` and the `step_id`. It is the same journal entry that moves the execution to `awaiting_approval`, and nobody gets two events for one entry on `activity:{target}`. The submitter gets the `execution` event. An operator gets the `approval` event, with the new `stage` of the execution in it. An approver's event has no `stage`. On `executions:{id}` everybody gets the `execution` event.
 
-Treat a request as closed at `expires_at`. For a governed write ExOS records the expiry, or any other end of the write, in both. For another request an expiry is recorded only if someone acts on it afterwards. The preview is sealed content: read it at `GET /journal/{sequence}/content`, which needs the content grant. An approver whom only the [deployment policy](deployment-policy.md) names does not receive governed requests yet. Operators do.
+Treat a request as closed at `expires_at`. For a governed write ExOS records the expiry, or any other end of the write, in both. For another request an expiry is recorded only if someone acts on it afterwards. The preview is sealed content: read it at `GET /journal/{sequence}/content`. This needs the content grant, except for the approver of a governed write. No event names the project.
 
 Save the sequence after processing each event. The same number orders the feed and the events of one execution. Jumps in the sequence are normal because the journal also contains unrelated entries. Use `after: 0` for all visible history if nothing was removed, or start a single-execution stream at the `journal_sequence` from a status response. Events omit arguments, results and raw audit metadata.
 
@@ -201,7 +202,7 @@ Replay and live delivery read the same committed journal in windows of 64 entrie
 
 ### When your grants change
 
-Once you may no longer read an event, it is not pushed, even if it was committed before the change. The same holds for an approver when a request is decided, expires or loses its operation. Only a push that ExOS had already sent can still arrive. If no grant is left, the channel closes. If another one remains, the channel stays open with what that one allows. A renewal with other scopes has the same effect.
+Once you may no longer read an event, it is not pushed, even if it was committed before the change. The same holds for an approver when a request is decided, expires or loses its operation. Only a push that ExOS had already sent can still arrive. A change of the policy counts as a change for every approver whom it names. If no grant is left, the channel closes. If another one remains, the channel stays open with what that one allows. A renewal with other scopes has the same effect.
 
 **The channel does not tell you that your view became narrower.** The missing events look like a quiet target, and `renew` succeeds as usual. What you received before stays in your view until you replace it.
 
@@ -334,7 +335,7 @@ Send the usual single-step body, signed with `executions.submit`, `executions.re
 
 A write that passes gets its receipt. ExOS then has the provider resolve the plan, checks it against the policy and asks for an approval. The answer comes once that is done: a 202 with stage `awaiting_approval`, or `not_submitted` with a [`reason`](#read-the-response). Nobody is asked about a refused plan. Follow the execution for what happens next.
 
-The approval request has the ID of the execution. The approver needs the [host grant for approvers](capability-dispatch.md#preview-and-approve-a-destructive-operation), has to be named by the policy, and cannot be the requester. **No route takes the decision yet**, so a governed write that is submitted today ends as `expired`. No operation that ships with ExOS is a governed write.
+The approval request has the ID of the execution. The [deployment policy](deployment-policy.md#who-the-owner-can-name) names who can [decide it](#decide-a-governed-write), and the requester never can. If the policy names nobody else for the project, the write ends at once with `not_permitted`. Only an operator finds the cause, `no_approver`, in the journal. No operation that ships with ExOS is a governed write.
 
 After an approval ExOS resolves the plan again and checks the scopes, the host's entry, the policy and the approval once more. The write starts only if all of them still hold and the plan is the approved one. No other approval counts, neither one that a [local adapter](capability-dispatch.md#preview-and-approve-a-destructive-operation) obtained nor one in the host configuration.
 
@@ -345,6 +346,41 @@ After an approval ExOS resolves the plan again and checks the scopes, the host's
 A write that ended never starts again, and a [repeated submission](#repeat-a-submission) returns its end. To try again, submit it under a new dispatch ID, which needs a new approval.
 
 The caller can read the receipt and events of these executions with `executions.read` alone, also after the policy stops naming them.
+
+### Decide a governed write
+
+An approver finds the request in the [feed](#follow-execution-progress) or the [snapshot](#read-a-snapshot). Its `sequence` leads to the preview at `GET /journal/{sequence}/content`, which the gateway opens with its reader key and shows. The gateway does not have to store either.
+
+`omitted` in the preview names the settings whose values the provider keeps back, such as `environment.DB_PASSWORD`. **Show these names to the approver.** `plan_sha256` covers the hidden values too, so a request with another value needs its own approval.
+
+Send the decision with exactly these fields, signed as the approver with the scope `approvals.decide`:
+
+```http
+POST /executions/{execution_id}/approvals
+
+{"step_id":"create","plan_sha256":"9c1f…","decision":"approve"}
+```
+
+`decision` is `approve` or `deny`. **Sign `approvals.decide` only for a person whom you authenticated for this decision**, never for an agent, an MCP call or a schedule.
+
+```json
+{"execution_id":"019b7f41-e442-7072-b0d1-7ef86f2c4314","step_id":"create","decision":"approve"}
+```
+
+A 200 means only that the decision is recorded. An approved write then starts by itself, and its execution says how it went. The first case that applies gives the answer:
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_decision` | The JSON body is not an object with exactly these fields and values |
+| 200 | | You repeated your own recorded decision. This also works after the expiry and after a restart, and starts nothing |
+| 403 | `approval_refused` | You cannot decide this. The answer is the same for a missing scope, an unknown execution, one of another gateway or target, one that asked for no decision, your own request, and an approver whom the policy does not name for it. An operator finds the case in the journal under `refused_because` |
+| 409 | `plan_mismatch` | The step or `plan_sha256` is another one. The request still waits |
+| 409 | `already_decided` | Somebody decided first. `error.decision` has their decision |
+| 409 | `approval_closed` | The request expired, the write ended, or ExOS no longer has its plan |
+| 409 | `plan_not_allowed` | The policy no longer allows this plan, so the approval ended the write as `not_submitted`. A denial never gets this answer |
+| 503 | `journal_unavailable`, `reader_key_unavailable` | Nothing was decided. Retry |
+
+After a lost answer send the same decision again with a fresh assertion. After a restart of ExOS a first decision on an older request gets `approval_refused`, because its write has ended.
 
 ## Approved writes
 

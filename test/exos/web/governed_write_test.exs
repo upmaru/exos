@@ -3,25 +3,19 @@ defmodule ExOS.Web.GovernedWriteTest do
   A governed write from the signed submission to its end, with a scripted provider.
   `{:planned, _}` and `{:called, _, _}` count every contact with it.
   """
-  use ExOS.ConnCase
-
-  import Ecto.Query, only: [from: 2]
+  use ExOS.GovernedWriteCase
 
   alias ExOS.{
-    Admission,
     Capability,
     Dispatcher,
     Executions,
     GovernedFixture,
-    Journal,
     PolicyFixtures,
     Repo
   }
 
-  alias ExOS.Assertion.Headers
   alias ExOS.Capability.{Approval, Approvals, Audit, Budget, Governance, Registry}
   alias ExOS.Executions.{Execution, Pending}
-  alias ExOS.Gateway.Keys
   alias ExOS.Journal.{Entry, Replay}
   alias ExOS.Policy.Store
 
@@ -56,203 +50,6 @@ defmodule ExOS.Web.GovernedWriteTest do
 
   @submit ~w(executions.mutate executions.read executions.submit incus.write)
   @input %{"project" => "agents", "name" => "private-name"}
-
-  setup do
-    {public, key} = keypair()
-    :ok = Keys.put(seed(public))
-    start_supervised!({GovernedFixture, self()})
-    :ok = Registry.register(GovernedFixture.Write)
-    keys = [Dispatcher, Executions, Approvals, Governance]
-    previous = for k <- keys, do: {k, Application.fetch_env(:exos, k)}
-
-    on_exit(fn ->
-      for pid <- waiting(), do: DynamicSupervisor.terminate_child(Pending.Supervisor, pid)
-      Registry.withdraw("fixture.create")
-      Keys.put({:error, :no_seed})
-
-      Enum.each(previous, fn
-        {k, {:ok, value}} -> Application.put_env(:exos, k, value)
-        {k, :error} -> Application.delete_env(:exos, k)
-      end)
-    end)
-
-    # No entry of the host names a caller, except the approvers.
-    for k <- [Dispatcher, Executions], do: Application.delete_env(:exos, k)
-    GovernedFixture.allow_writes(["agents"])
-
-    Application.put_env(
-      :exos,
-      Approvals,
-      for name <- ["owner", "deputy", "agent:claude"], into: %{} do
-        grant = %{permissions: ["approvals.decide"], resources: %{"project" => "agents"}}
-        {{"macus", name, host_id(), "fixture.create", "1"}, [grant]}
-      end
-    )
-
-    start_supervised!({Store, mode: :baseline, issuer: "macus", target: host_id()})
-    projects = ["agents", "builds" | for(n <- 10..42, do: "p#{n}")]
-    people = ["agent:claude", "agent:pi"]
-    wide = GovernedFixture.grant(%{"projects" => projects, "principals" => people})
-
-    {:ok, :activated} =
-      Store.activate(GovernedFixture.document("baseline", %{"grants" => [wide]}))
-
-    grants()
-    {:ok, key: key}
-  end
-
-  defp grants(overrides \\ %{}) do
-    # Also called by the scripted provider, in a process of ExOS.
-    revision = System.unique_integer([:positive, :monotonic])
-    bytes = GovernedFixture.document("owner_grants", Map.put(overrides, "revision", revision))
-    {:ok, :activated} = Store.activate_owner_grants(bytes, "owner")
-  end
-
-  defp waiting do
-    for {_, pid, _, _} <- DynamicSupervisor.which_children(Pending.Supervisor), do: pid
-  end
-
-  defp signed(key, method, path, body, claims) do
-    bytes = if body, do: Jason.encode!(body), else: ""
-    headers = if body, do: [{"content-type", "application/json"}], else: []
-    digest = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
-
-    request =
-      %{
-        "host" => "macus.internal",
-        "method" => method,
-        "path" => path,
-        "api_version" => "1",
-        "headers_sha256" => Headers.sha256(headers),
-        "body" => %{"length" => byte_size(bytes), "sha256" => digest}
-      }
-      |> Map.merge(claims)
-      |> claims()
-      |> signed_request(key, headers)
-
-    {:ok, admitted} = Admission.admit(request)
-
-    conn =
-      build_conn()
-      |> Map.put(:host, "macus.internal")
-      |> put_req_header("exos-assertion", request.assertion)
-      |> put_req_header("exos-journal-sequence", to_string(admitted.journal_sequence))
-      |> put_req_header("content-length", to_string(byte_size(bytes)))
-
-    conn = Enum.reduce(headers, conn, fn {k, v}, acc -> put_req_header(acc, k, v) end)
-    if method == "GET", do: get(conn, path), else: post(conn, path, bytes)
-  end
-
-  # A submission that passed admission and has not reached the intake.
-  defp admitted(key, body, claims \\ %{}) do
-    bytes = Jason.encode!(body)
-    headers = [{"content-type", "application/json"}]
-    digest = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
-
-    {:ok, admitted} =
-      %{
-        "host" => "macus.internal",
-        "method" => "POST",
-        "path" => "/executions",
-        "api_version" => "1",
-        "headers_sha256" => Headers.sha256(headers),
-        "body" => %{"length" => byte_size(bytes), "sha256" => digest}
-      }
-      |> Map.merge(%{"principal" => "agent:claude", "scopes" => @submit})
-      |> Map.merge(claims)
-      |> claims()
-      |> signed_request(key, headers)
-      |> Admission.admit()
-
-    admitted
-  end
-
-  defp body(input, changes \\ %{}, dispatch \\ assertion_id()) do
-    step = %{
-      "step_id" => "create",
-      "operation_id" => "fixture.create",
-      "contract_version" => "1",
-      "input" => input
-    }
-
-    %{"dispatch_id" => dispatch, "nonce" => nonce(), "steps" => [Map.merge(step, changes)]}
-  end
-
-  defp submit(key, body, claims \\ %{}) do
-    agent = %{"principal" => "agent:claude", "scopes" => @submit}
-    signed(key, "POST", "/executions", body, Map.merge(agent, claims))
-  end
-
-  defp submitted(key, input \\ @input) do
-    receipt = json_response(submit(key, body(input)), 202)
-    assert_received {:planned, ^input}
-    receipt["execution_id"]
-  end
-
-  # What an approver has seen and answers. No route carries it yet.
-  defp decision(id, choice, changes \\ %{}) do
-    plan = Repo.get!(Approval, id).plan_sha256
-    Map.merge(%{step_id: "create", plan_sha256: plan, decision: choice}, changes)
-  end
-
-  defp decide(id, decision, changes \\ %{}) do
-    owner = %{gateway: "macus", principal: "owner", target: host_id()}
-
-    Pending.decide(
-      id,
-      owner |> Map.put(:scopes, ["approvals.decide"]) |> Map.merge(changes),
-      decision
-    )
-  end
-
-  defp approve(id), do: assert(decide(id, decision(id, :approve)) == {:ok, :approve})
-
-  # Every answer about the execution, now and to a repeated submission, says the same.
-  defp status(key, id) do
-    host = {"macus", "agent:claude", host_id()}
-    Application.put_env(:exos, Executions, %{host => %{read_own: true}})
-    claims = %{"principal" => "agent:claude", "scopes" => ["executions.read"]}
-    shown = json_response(signed(key, "GET", "/executions/" <> id, nil, claims), 200)
-    listed = json_response(signed(key, "GET", "/executions", nil, claims), 200)
-    assert shown in listed["executions"]
-
-    %{"events" => events} =
-      json_response(signed(key, "GET", "/activity?after=0", nil, claims), 200)
-
-    Application.delete_env(:exos, Executions)
-
-    last = List.last(for %{"payload" => %{"execution_id" => ^id} = e} <- events, do: e)
-    stage = Map.take(shown, ["stage", "reason"])
-    assert Map.take(last, ["stage", "reason"]) == stage
-    assert [step] = shown["steps"]
-    assert Map.delete(step, "step_id") == stage
-    shown
-  end
-
-  # The write goes on after the approver's answer.
-  defp ended(id) do
-    case Elixir.Registry.lookup(Pending.Names, id) do
-      [{pid, _}] ->
-        ref = Process.monitor(pid)
-        assert_receive {:DOWN, ^ref, _, _, _}, 2_000
-
-      [] ->
-        :ok
-    end
-
-    Repo.get!(Execution, id).current_state
-  end
-
-  defp refused(conn, status, code) do
-    assert %{"error" => %{"code" => ^code} = error} = json_response(conn, status)
-    assert %{"code" => ^code} = List.last(entries("refusal"))
-    error
-  end
-
-  defp entries(kind) do
-    for e <- Repo.all(from e in Entry, where: e.kind == ^kind, order_by: e.sequence),
-        do: Journal.metadata(e)
-  end
 
   defp nothing_happened do
     assert Repo.aggregate(Execution, :count) == 0
@@ -333,12 +130,12 @@ defmodule ExOS.Web.GovernedWriteTest do
       refute_received {:called, _, _}
 
       # One decision counts for one write.
-      approve(second)
+      approve(key, second)
       assert ended(second) == "succeeded"
       input = List.last(inputs)
       assert_received {:called, %{principal: "agent:claude", correlation_id: ^second}, ^input}
       assert Repo.get!(Execution, first).current_state == "awaiting_approval"
-      approve(first)
+      approve(key, first)
       assert ended(first) == "succeeded"
       assert_received {:called, %{correlation_id: ^first}, _}
       refute_received {:called, _, _}
@@ -346,7 +143,7 @@ defmodule ExOS.Web.GovernedWriteTest do
 
     test "leaves its plan and policy in the journal, and names only sealed", %{key: key} do
       id = submitted(key)
-      approve(id)
+      approve(key, id)
       assert ended(id) == "succeeded"
       {:ok, policy} = Store.current()
       %{"policy" => identity} = ExOS.Policy.evidence(policy)
@@ -367,7 +164,7 @@ defmodule ExOS.Web.GovernedWriteTest do
       assert %{principal: "owner"} = Repo.get_by!(Entry, kind: "approval_decided")
       for e <- Repo.all(Entry), do: refute(e.metadata =~ "private-name" or e.metadata =~ "done")
       preview = Repo.get_by!(Entry, kind: "approval_requested") |> open_content()
-      assert preview =~ "private-name" and preview =~ "plan_digest"
+      assert preview =~ "private-name" and not (preview =~ "plan_digest")
       assert Repo.get_by!(Entry, kind: "capability_outcome") |> open_content() =~ "done"
 
       # The operator finds all of it under one ID.
@@ -399,7 +196,7 @@ defmodule ExOS.Web.GovernedWriteTest do
       refused(submit(key, changed), 409, "dispatch_conflict")
       refused(submit(key, body, %{"principal" => "agent:pi"}), 409, "dispatch_conflict")
 
-      approve(id)
+      approve(key, id)
       assert ended(id) == "succeeded"
       assert %{"stage" => "succeeded"} = json_response(submit(key, body), 202)
       assert_received {:called, _, _}
@@ -424,7 +221,7 @@ defmodule ExOS.Web.GovernedWriteTest do
       # Answers once it has asked for the approval.
       :sys.get_state(pid)
       %{id: id} = Repo.one!(Execution)
-      approve(id)
+      approve(key, id)
       assert ended(id) == "succeeded"
       assert_received {:called, _, _}
     end
@@ -637,11 +434,10 @@ defmodule ExOS.Web.GovernedWriteTest do
         fn -> Application.delete_env(:exos, Governance) end,
         fn -> GovernedFixture.allow_writes(["builds"]) end,
         fn -> grants(%{"grants" => []}) end,
-        fn -> Application.delete_env(:exos, Approvals) end
+        fn -> grants(%{"approvers" => []}) end
       ]
 
       for change <- withdraw do
-        approvals = Application.get_env(:exos, Approvals)
         id = submitted(key)
 
         # The provider resolves the plan again after the decision and before admission.
@@ -650,41 +446,35 @@ defmodule ExOS.Web.GovernedWriteTest do
           {:ok, plan}
         end)
 
-        approve(id)
+        approve(key, id)
         not_run(key, id, "not_permitted")
         assert_received {:planned, _}
         assert Repo.get!(Approval, id).intent_sequence == nil
         GovernedFixture.resolve_with(&{:ok, &1})
         GovernedFixture.allow_writes(["agents"])
-        Application.put_env(:exos, Approvals, approvals)
         grants()
       end
     end
 
     test "if the host entry or the operation goes away while it waits", %{key: key} do
-      for change <- [
-            fn -> Application.delete_env(:exos, Governance) end,
-            fn -> Registry.withdraw("fixture.create") end
-          ] do
-        id = submitted(key)
-        body = decision(id, :approve)
-        change.()
+      # The host entry is not the approver's concern. The check for admission finds it.
+      id = submitted(key)
+      Application.delete_env(:exos, Governance)
+      approve(key, id)
+      not_run(key, id, "not_permitted")
+      GovernedFixture.allow_writes(["agents"])
 
-        # The approver may still decide. The write then ends at the check for admission.
-        case decide(id, body) do
-          {:ok, :approve} -> not_run(key, id, "not_permitted")
-          refused -> assert refused == {:error, :approval_refused}
-        end
-
-        refute_received {:called, _, _}
-        GovernedFixture.allow_writes(["agents"])
-      end
+      # Without the operation nobody has the plan any more.
+      id = submitted(key)
+      Registry.withdraw("fixture.create")
+      assert decide(key, id, decision(id, "approve")) == {409, "approval_closed"}
+      not_run(key, id, "not_permitted")
     end
 
     test "if the provider resolves it to another plan than the approved one", %{key: key} do
       id = submitted(key)
       GovernedFixture.resolve_with(&{:ok, %{&1 | profiles: []}})
-      approve(id)
+      approve(key, id)
       not_run(key, id, "not_permitted")
     end
 
@@ -693,10 +483,10 @@ defmodule ExOS.Web.GovernedWriteTest do
       conn = submit(key, body(@input), %{"deadline" => deadline})
       %{"execution_id" => id, "stage" => "awaiting_approval"} = json_response(conn, 202)
       assert [%{"expires_at" => ^deadline}] = entries("approval_requested")
-      late = decision(id, :approve)
+      late = decision(id, "approve")
       not_run(key, id, "expired")
       assert now() >= deadline
-      assert decide(id, late) == {:error, :approval_refused}
+      assert decide(key, id, late) == {409, "approval_closed"}
 
       # The same write closes the request.
       assert %{current_state: "expired", expiry_sequence: closed} = Repo.get!(Approval, id)
@@ -732,8 +522,8 @@ defmodule ExOS.Web.GovernedWriteTest do
 
     test "if the approver denies it, and that is final", %{key: key} do
       id = submitted(key)
-      body = decision(id, :deny)
-      assert decide(id, body) == {:ok, :deny}
+      body = decision(id, "deny")
+      assert decide(key, id, body) == {:ok, "deny"}
 
       # The denial and the end are one write.
       %{decision_sequence: decided} = Repo.get!(Approval, id)
@@ -743,7 +533,7 @@ defmodule ExOS.Web.GovernedWriteTest do
 
       assert ended == decided + 1
       not_run(key, id, "approval_denied")
-      assert decide(id, %{body | decision: :approve}) == {:error, :approval_refused}
+      assert decide(key, id, %{body | "decision" => "approve"}) == {409, "already_decided"}
       assert [%{"decision" => "deny"}] = entries("approval_decided")
       assert entries("approval_expired") == []
     end
@@ -757,7 +547,7 @@ defmodule ExOS.Web.GovernedWriteTest do
       WHEN NEW.current_state = 'running' BEGIN SELECT RAISE(ABORT, 'failed projection'); END
       """)
 
-      approve(id)
+      approve(key, id)
       # Nobody knows a cause that ExOS could not record. It waits until its time is over.
       not_run(key, id, "expired")
       assert %{intent_sequence: nil, current_state: "approved"} = Repo.get!(Approval, id)
@@ -771,12 +561,12 @@ defmodule ExOS.Web.GovernedWriteTest do
       WHEN NEW.current_state = 'not_submitted' BEGIN SELECT RAISE(ABORT, 'failed projection'); END
       """)
 
-      assert {:error, _} = decide(id, decision(id, :deny))
+      assert decide(key, id, decision(id, "deny")) == {503, "journal_unavailable"}
       assert Repo.get!(Approval, id).current_state == "pending"
       assert Repo.get!(Execution, id).current_state == "awaiting_approval"
       assert entries("approval_decided") == []
       Repo.query!("DROP TRIGGER block_stage")
-      assert decide(id, decision(id, :deny)) == {:ok, :deny}
+      assert decide(key, id, decision(id, "deny")) == {:ok, "deny"}
     end
 
     test "if a check between the admission and the call to the provider fails", %{key: key} do
@@ -793,17 +583,15 @@ defmodule ExOS.Web.GovernedWriteTest do
 
       for {change, reason} <- [
             {fn _ -> Application.delete_env(:exos, Governance) end, "not_permitted"},
-            {fn _ -> Application.delete_env(:exos, Approvals) end, "not_permitted"},
             {fn _ -> Registry.withdraw("fixture.create") end, "not_permitted"},
             {&Process.sleep(max(&1 - now() + 1, 0)), "expired"},
             {fn _ -> fill.() end, "limit_exceeded"}
           ] do
-        approvals = Application.get_env(:exos, Approvals)
         conn = submit(key, body(@input), %{"deadline" => now() + 1_500})
         id = json_response(conn, 202)["execution_id"]
         %{expires_at: expiry} = Repo.get!(Approval, id)
         after_intent(fn -> change.(expiry) end)
-        approve(id)
+        approve(key, id)
         assert ended(id) == "not_submitted"
         :telemetry.detach("after-intent")
         for pid <- filled(), do: Task.Supervisor.terminate_child(ExOS.DispatchWorkers, pid)
@@ -817,7 +605,6 @@ defmodule ExOS.Web.GovernedWriteTest do
         refute is_map_key(shown, "error")
         assert Repo.get!(Approval, id).current_state == "consumed"
         GovernedFixture.allow_writes(["agents"])
-        Application.put_env(:exos, Approvals, approvals)
         Registry.register(GovernedFixture.Write)
       end
 
@@ -834,85 +621,13 @@ defmodule ExOS.Web.GovernedWriteTest do
 
       # A place is free again after a decision.
       [first | _] = ids
-      assert decide(first, decision(first, :deny)) == {:ok, :deny}
+      assert decide(key, first, decision(first, "deny")) == {:ok, "deny"}
       assert ended(first) == "not_submitted"
       submitted(key)
     end
   end
 
   describe "a decision" do
-    test "counts only from another principal whom the host and the policy name", %{key: key} do
-      id = submitted(key)
-      body = decision(id, :approve)
-      refused = {:error, :approval_refused}
-      assert decide(ExOS.UUIDv7.generate(), body) == refused
-
-      people = %{
-        "approvers" => [
-          %{
-            "principals" => ["owner", "agent:claude", "stranger"],
-            "targets" => [host_id()],
-            "operations" => GovernedFixture.operations(),
-            "projects" => ["agents"]
-          }
-        ]
-      }
-
-      grant = GovernedFixture.grant(%{"projects" => ["agents", "builds"]})
-
-      {:ok, :activated} =
-        people
-        |> Map.merge(%{"revision" => 2, "grants" => [grant]})
-        |> then(&GovernedFixture.document("baseline", &1))
-        |> Store.activate()
-
-      grants(people)
-
-      for claims <- [
-            # The requester, whom both name.
-            %{principal: "agent:claude"},
-            # Only the host names this one, and only the policy the next.
-            %{principal: "deputy"},
-            %{principal: "stranger"},
-            %{gateway: "opsmaru"},
-            %{target: "elsewhere"},
-            %{scopes: ["executions.mutate"]}
-          ] do
-        assert decide(id, body, claims) == refused
-      end
-
-      assert entries("approval_decided") == []
-      approve(id)
-      assert ended(id) == "succeeded"
-    end
-
-    test "counts only for the step and the plan it names", %{key: key} do
-      [id, other] = for _ <- 1..2, do: submitted(key)
-
-      for changes <- [
-            %{step_id: "other"},
-            %{plan_sha256: String.duplicate("0", 64)},
-            %{plan_sha256: Repo.get!(Approval, other).plan_sha256}
-          ],
-          choice <- [:approve, :deny] do
-        assert decide(id, decision(id, choice, changes)) == {:error, :approval_refused}
-      end
-
-      assert entries("approval_decided") == []
-      assert length(waiting()) == 2
-    end
-
-    test "is used once when several arrive together", %{key: key} do
-      id = submitted(key)
-      body = decision(id, :approve)
-      tasks = for _ <- 1..5, do: Task.async(fn -> decide(id, body) end)
-      answers = tasks |> Task.await_many() |> Enum.frequencies()
-      assert answers == %{{:ok, :approve} => 1, {:error, :approval_refused} => 4}
-      assert ended(id) == "succeeded"
-      assert_received {:called, _, _}
-      refute_received {:called, _, _}
-    end
-
     test "given for a local call or named by the host does not count", %{key: key} do
       agent = %{gateway: "macus", principal: "agent:claude", target: host_id(), scopes: @submit}
       owner = %{agent | principal: "owner", scopes: ["approvals.decide"]}
@@ -941,17 +656,6 @@ defmodule ExOS.Web.GovernedWriteTest do
       Application.put_env(:exos, Executions, %{host => %{read_own: true}})
       Application.put_env(:exos, Audit, %{{"macus", "owner", host_id()} => ["journal.read"]})
       on_exit(fn -> Application.delete_env(:exos, Audit) end)
-    end
-
-    defp feed(key, principal, scopes, path \\ "/activity") do
-      claims = %{"principal" => principal, "scopes" => scopes}
-
-      %{"events" => events} =
-        json_response(signed(key, "GET", path <> "?after=0", nil, claims), 200)
-
-      sequences = for e <- events, do: e["payload"]["sequence"]
-      assert sequences == Enum.uniq(sequences)
-      for e <- events, do: {e["event"], e["payload"]}
     end
 
     test "has one event of the approval request for each reader", %{key: key} do
@@ -990,7 +694,7 @@ defmodule ExOS.Web.GovernedWriteTest do
 
     test "gives the reason of every end to everybody who may read it", %{key: key} do
       id = submitted(key)
-      assert decide(id, decision(id, :deny)) == {:ok, :deny}
+      assert decide(key, id, decision(id, "deny")) == {:ok, "deny"}
       own = feed(key, "agent:claude", ["executions.read"])
       last = %{"stage" => "not_submitted", "reason" => "approval_denied"}
       assert {"execution", ended} = List.last(own)
@@ -1017,13 +721,13 @@ defmodule ExOS.Web.GovernedWriteTest do
       for _ <- 1..12 do
         body = body(@input)
         id = json_response(submit(key, body), 202)["execution_id"]
-        [yes, no] = for choice <- [:approve, :deny], do: decision(id, choice)
+        [yes, no] = for choice <- ["approve", "deny"], do: decision(id, choice)
         again = admitted(key, body)
 
         [approved, denied | _] =
           [
-            fn -> decide(id, yes) end,
-            fn -> decide(id, no) end,
+            fn -> decide(key, id, yes) end,
+            fn -> decide(key, id, no) end,
             fn -> Executions.close(id, "restarted") end,
             fn -> Executions.submit(again, body) end
           ]
@@ -1040,9 +744,9 @@ defmodule ExOS.Web.GovernedWriteTest do
         assert state in ["succeeded", "not_submitted"]
         # Both decisions never count.
         refute match?({{:ok, _}, {:ok, _}}, {approved, denied})
-        if state == "succeeded", do: assert(approved == {:ok, :approve})
+        if state == "succeeded", do: assert(approved == {:ok, "approve"})
         reason = Repo.get!(Execution, id).reason
-        assert reason == "approval_denied" == (denied == {:ok, :deny})
+        assert reason == "approval_denied" == (denied == {:ok, "deny"})
         refute Repo.get!(Approval, id).current_state == "pending"
         {state, reason}
       end
@@ -1159,8 +863,8 @@ defmodule ExOS.Web.GovernedWriteTest do
         receive do: (:go -> {:ok, plan})
       end)
 
-      late = decision(hd(ids), :approve)
-      approve(second)
+      late = decision(hd(ids), "approve")
+      approve(key, second)
       assert_receive {:resolving, _}, 2_000
       assert Repo.get!(Approval, second).current_state == "approved"
       assert Repo.get!(Execution, second).current_state == "awaiting_approval"
@@ -1174,7 +878,7 @@ defmodule ExOS.Web.GovernedWriteTest do
       # Nobody can decide on it any more, and the approved one keeps its decision.
       assert [%{"approval_id" => closed}] = entries("approval_expired")
       assert closed == hd(ids)
-      assert decide(hd(ids), late) == {:error, :approval_refused}
+      assert decide(key, hd(ids), late) == {403, "approval_refused"}
       assert Repo.get!(Approval, second).current_state == "approved"
 
       :ok = Registry.register(GovernedFixture.Write)
@@ -1195,7 +899,7 @@ defmodule ExOS.Web.GovernedWriteTest do
       Application.put_env(:exos, Executions, %{host => listed})
       core = json_response(submit(key, body(@input, %{"operation_id" => "plain"})), 202)
       done = submitted(key)
-      approve(done)
+      approve(key, done)
       assert ended(done) == "succeeded"
       assert_received {:called, _, _}
       test = self()
@@ -1242,24 +946,18 @@ defmodule ExOS.Web.GovernedWriteTest do
     end
   end
 
-  defp restart do
-    :ok = Elixir.Supervisor.terminate_child(ExOS.Supervisor, ExOS.Capability.Runtime)
-    {:ok, _} = Elixir.Supervisor.restart_child(ExOS.Supervisor, ExOS.Capability.Runtime)
-    :ok
-  end
-
   test "a lost answer of the provider leaves the write indeterminate and never repeats it",
        %{key: key} do
     Registry.withdraw("fixture.create")
     :ok = Registry.register(LostReply)
     body = body(@input)
     id = json_response(submit(key, body), 202)["execution_id"]
-    approve(id)
+    approve(key, id)
     assert ended(id) == "indeterminate"
     assert_received {:called, _, _}
     assert %{"stage" => "indeterminate"} = receipt = json_response(submit(key, body), 202)
     refute is_map_key(receipt, "reason")
-    assert decide(id, decision(id, :approve)) == {:error, :approval_refused}
+    assert decide(key, id, decision(id, "approve")) == {:ok, "approve"}
     refute_received {:called, _, _}
     assert {:ok, _} = Replay.verify()
   end

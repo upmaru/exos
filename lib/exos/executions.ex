@@ -15,7 +15,7 @@ defmodule ExOS.Executions do
   alias ExOS.Admission.Admitted
   alias ExOS.{Capability, Dispatcher, Journal, Repo, UUIDv7}
   alias ExOS.Capability.Approval
-  alias ExOS.Executions.{Execution, Pending, Submission, Unsent, Write}
+  alias ExOS.Executions.{Decision, Execution, Pending, Submission, Unsent, Write}
   alias ExOS.Journal.{Content, Projection, Retention, Visibility}
   alias ExOS.Providers.Reads
 
@@ -208,6 +208,21 @@ defmodule ExOS.Executions do
 
     can_read?(a, grants) and can_submit?(a, step, grants) and
       binding(a, step, grants) == approval
+  end
+
+  @doc """
+  Records an approver's decision on a governed write that waits. A repeated decision gets
+  the first answer again. The answer says nothing about the write itself.
+  """
+  @spec decide(Admitted.t(), String.t(), map()) ::
+          {:ok, %{execution_id: String.t(), step_id: String.t(), decision: atom()}}
+          | {:error, atom() | Decision.refusal()}
+  def decide(%Admitted{assertion: assertion}, id, body) do
+    with {:ok, decision} <- Decision.parse(body),
+         :ok <- protocol(assertion),
+         {:ok, choice} <- Pending.decide(assertion, id, decision) do
+      {:ok, %{execution_id: id, step_id: decision.step_id, decision: choice}}
+    end
   end
 
   def fetch(%Admitted{assertion: assertion}, id) do

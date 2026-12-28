@@ -1,8 +1,12 @@
 defmodule ExOS.Capability.Approvals do
   @moduledoc """
-  One-use decisions for trusted local adapters. The approver reviews the entire
-  preview. Its digest and lifecycle metadata are persisted, and the preview itself
-  only as content sealed to the reader key.
+  One-use decisions. A trusted local adapter gives its approver the entire plan and
+  returns it with the decision. A gateway decides a recorded write through
+  `ExOS.Executions.Decision`. The digest of the plan and lifecycle metadata are persisted.
+
+  What the approver sees is persisted only as content sealed to the reader key. For an
+  operation of ExOS core that is the entire plan. A governed write has the preview of its
+  provider instead, because its input and its plan can hold passwords.
 
   The digest is keyed with a secret that never leaves memory. A plain digest would
   let anyone with a copy of the database confirm a guess at the input. After a
@@ -43,7 +47,7 @@ defmodule ExOS.Capability.Approvals do
       resolved = governed && Governance.plan(governed)
       # A recorded execution cannot start after its deadline, so nobody is asked longer.
       expiry = min(now + ttl, Map.get(context, :deadline, now + ttl))
-      plan = preview(context, descriptor, input, context.correlation_id, expiry, resolved)
+      plan = whole(context, descriptor, input, context.correlation_id, expiry, resolved)
 
       if Budget.fits?(plan, limits),
         do: save_preview(context, plan, descriptor, module, now, governed),
@@ -68,7 +72,7 @@ defmodule ExOS.Capability.Approvals do
 
     saved =
       plan
-      |> CanonicalJSON.encode!()
+      |> shown()
       |> Content.with_sealed(fn content ->
         Journal.Writer.run(fn -> store_request(context, metadata, content, now, propose) end)
       end)
@@ -113,32 +117,21 @@ defmodule ExOS.Capability.Approvals do
     |> Audit.append_and_project(now)
   end
 
-  @doc """
-  Decide the exact preview as a separately authenticated, authorized principal. An
-  approver who does not send the preview itself names it by its digest in `reviewed`.
-  """
-  def decide(approver, plan, decision, reviewed \\ nil)
-
-  def decide(
-        approver,
-        %{approval_id: id, operation_id: op, input: input} = plan,
-        decision,
-        reviewed
-      )
+  @doc "Decide the exact plan as a separately authenticated, authorized local principal."
+  def decide(approver, %{approval_id: id, operation_id: op, input: input} = plan, decision)
       when decision in [:approve, :deny] and byte_size(id) == 36 and byte_size(op) <= 128 do
     with {:ok, ^id} <- UUIDv7.cast(id),
          {:ok, {%{effects: :destructive} = descriptor, module}} <-
            Registry.resolve(op, plan[:target], input),
-         true <- reviewable?(approver, plan, descriptor),
-         hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at),
-         true <- reviewed in [nil, hash] do
+         true <- reviewable?(approver, plan, descriptor) do
+      hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
       resources = Map.take(input, descriptor.resource_fields)
 
       binding = {descriptor, module, Governance.reviewed(descriptor, plan)}
       record = &record_decision(approver, binding, resources, id, hash, decision, &1)
 
       plan
-      |> CanonicalJSON.encode!()
+      |> shown()
       |> Content.with_sealed(&transaction(fn -> record.(&1) end))
       |> case do
         {:error, {:policy, _, _}} -> @required
@@ -151,7 +144,7 @@ defmodule ExOS.Capability.Approvals do
     :exit, _ -> {:error, :unavailable}
   end
 
-  def decide(_, _, _, _), do: @required
+  def decide(_, _, _), do: @required
 
   defp reviewable?(approver, %{expires_at: expiry} = plan, descriptor)
        when is_integer(expiry) and expiry in 1..9_007_199_254_740_991 do
@@ -159,7 +152,7 @@ defmodule ExOS.Capability.Approvals do
          true <- Capability.accepts?(descriptor, plan.input),
          true <- Policy.can_decide?(approver, descriptor, plan.input) do
       requester.target == approver.target and requester.principal != approver.principal and
-        plan == preview(requester, descriptor, plan.input, plan.approval_id, expiry, plan[:plan])
+        plan == whole(requester, descriptor, plan.input, plan.approval_id, expiry, plan)
     else
       _ -> false
     end
@@ -178,26 +171,53 @@ defmodule ExOS.Capability.Approvals do
          {:active, now} <- check_expiry(approval, approver, descriptor),
          {:ok, evidence} <-
            Governance.decide(descriptor, governed, approver, approval, {decision, now}) do
-      metadata =
-        Map.merge(evidence, %{
-          "correlation_id" => id,
-          "approval_id" => id,
-          "operation_id" => descriptor.operation_id,
-          "contract_version" => descriptor.contract_version,
-          "decision" => Atom.to_string(decision),
-          "request_sequence" => approval.request_sequence,
-          "plan_sha256" => hash
-        })
-
-      append = fn -> append(approver, "approval_decided", metadata, content, now) end
-
-      with {:ok, _} <- Projection.move(approval, "approval_decided", metadata, append),
-           {:ok, _} <- end_denied(id, decision, now),
-           do: {:ok, decision}
+      record(approver, approval, descriptor, {decision, evidence, content}, now)
     else
       {:ok, :expired} = result -> result
       {:error, _} = error -> error
       _ -> @required
+    end
+  end
+
+  @doc """
+  Records the first decision, and with a denial the end of the write that waits for it.
+  Only inside the writer, and only after every check.
+  """
+  @spec record(map(), Approval.t(), Capability.descriptor(), tuple(), integer()) ::
+          {:ok, :approve | :deny} | {:error, term()}
+  def record(approver, approval, descriptor, {decision, evidence, content}, now) do
+    metadata =
+      Map.merge(evidence, %{
+        "correlation_id" => approval.id,
+        "approval_id" => approval.id,
+        "operation_id" => descriptor.operation_id,
+        "contract_version" => descriptor.contract_version,
+        "decision" => Atom.to_string(decision),
+        "request_sequence" => approval.request_sequence,
+        "plan_sha256" => approval.plan_sha256
+      })
+
+    append = fn -> append(approver, "approval_decided", metadata, content, now) end
+
+    with {:ok, _} <- Projection.move(approval, "approval_decided", metadata, append),
+         {:ok, _} <- end_denied(approval.id, decision, now),
+         do: {:ok, decision}
+  end
+
+  @doc """
+  The contract of the operation, if `plan` is exactly what this request is about and the
+  operation is still the one it was made for.
+  """
+  @spec held(map() | nil, Approval.t()) :: {:ok, Capability.descriptor()} | :error
+  def held(nil, _), do: :error
+
+  def held(%{operation_id: op, input: input} = plan, approval) do
+    with {:ok, {descriptor, module}} <- Registry.resolve(op, plan.target, input),
+         hash = digest(plan, descriptor, module) |> bind_expiry(approval.expires_at),
+         true <- hash == approval.plan_sha256 do
+      {:ok, descriptor}
+    else
+      _ -> :error
     end
   end
 
@@ -213,7 +233,7 @@ defmodule ExOS.Capability.Approvals do
       {:ok, ^id} ->
         # The plan resolved now has to be the one that was approved.
         plan = governed && Governance.plan(governed)
-        hash = preview(context, descriptor, input, id, nil, plan) |> digest(descriptor, module)
+        hash = whole(context, descriptor, input, id, nil, plan) |> digest(descriptor, module)
         resources = Map.take(input, descriptor.resource_fields)
         transaction(fn -> admit(context, descriptor, resources, id, hash, content, governed) end)
 
@@ -351,8 +371,9 @@ defmodule ExOS.Capability.Approvals do
     end
   end
 
-  defp preview(context, descriptor, input, id, expiry, plan) do
-    preview = %{
+  # `resolved` holds the plan and the preview of a governed write.
+  defp whole(context, descriptor, input, id, expiry, resolved) do
+    plan = %{
       gateway: context.gateway,
       principal: context.principal,
       target: context.target,
@@ -365,8 +386,29 @@ defmodule ExOS.Capability.Approvals do
       expires_at: expiry
     }
 
-    if Governance.governed?(descriptor), do: Map.put(preview, :plan, plan), else: preview
+    if Governance.governed?(descriptor),
+      do: Map.merge(plan, Map.take(resolved, [:plan, :preview])),
+      else: plan
   end
+
+  @governed_shown [
+    :gateway,
+    :principal,
+    :target,
+    :operation_id,
+    :contract_version,
+    :effects,
+    :approval_id,
+    :expires_at,
+    :preview
+  ]
+
+  @doc "The bytes that are sealed for the approver. A governed plan has more than they may show."
+  @spec shown(map()) :: binary()
+  def shown(%{plan: _} = plan),
+    do: plan |> Map.take(@governed_shown) |> CanonicalJSON.encode!()
+
+  def shown(plan), do: CanonicalJSON.encode!(plan)
 
   defp digest(plan, descriptor, module) do
     binding = :erlang.term_to_binary({module, descriptor}, [:deterministic])

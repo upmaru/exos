@@ -1,7 +1,7 @@
 defmodule ExOS.Web.ExecutionController do
   @moduledoc """
-  Single-step submissions, receipts, the target snapshot and replay of committed events
-  for admitted gateway calls.
+  Single-step submissions, receipts, decisions of approvers, the target snapshot and
+  replay of committed events for admitted gateway calls.
   """
   use Phoenix.Controller, formats: [:json], log: false
 
@@ -20,6 +20,12 @@ defmodule ExOS.Web.ExecutionController do
     execution_not_readable: {403, "the submission is recorded, but you may not read it"},
     execution_not_found: {404, "execution not found"},
     dispatch_conflict: {409, "dispatch ID is unavailable"},
+    invalid_decision: {400, "expected a step, the digest of its plan and a decision"},
+    approval_refused: {403, "you cannot decide on this execution"},
+    plan_mismatch: {409, "the request is about another step or plan"},
+    already_decided: {409, "the request was decided already"},
+    approval_closed: {409, "the request no longer waits for a decision"},
+    plan_not_allowed: {409, "the policy no longer allows this plan"},
     invalid_cursor: {400, "the query does not hold a valid cursor"},
     snapshot_expired: {410, "start again from the first page"}
   }
@@ -51,6 +57,15 @@ defmodule ExOS.Web.ExecutionController do
   end
 
   def show(conn, _), do: refuse(conn, :forwarded_request_invalid)
+
+  def decide(%{assigns: %{admitted: admission}} = conn, _) do
+    case Executions.decide(admission, conn.path_params["id"], conn.body_params) do
+      {:ok, decision} -> conn |> put_resp_header("cache-control", "no-store") |> json(decision)
+      {:error, code} -> refuse(conn, code)
+    end
+  end
+
+  def decide(conn, _), do: refuse(conn, :forwarded_request_invalid)
 
   def index(%{assigns: %{admitted: %{assertion: a}}} = conn, _) do
     result =
@@ -141,7 +156,7 @@ defmodule ExOS.Web.ExecutionController do
   # The journal gets the evidence and never the names of the projects.
   defp refuse(conn, %{code: code, evidence: evidence} = refusal) do
     Admission.refused(conn.assigns.admitted, code, evidence)
-    answer(conn, code, Map.take(refusal, [:projects, :more]))
+    answer(conn, code, Map.take(refusal, [:projects, :more, :decision]))
   end
 
   defp refuse(conn, code) when is_map_key(@errors, code) do

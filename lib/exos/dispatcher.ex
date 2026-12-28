@@ -222,7 +222,10 @@ defmodule ExOS.Dispatcher do
   defp reason(:journal_unavailable, _), do: nil
   defp reason(code, _) when code in [:limit_exceeded, :storage_low], do: "limit_exceeded"
   defp reason(_, %{"policy_reason" => "plan_unavailable"}), do: "provider_unavailable"
-  defp reason(_, %{"policy_reason" => "plan_refused"}), do: "plan_refused"
+
+  defp reason(_, %{"policy_reason" => reason}) when reason in ["plan_refused", "preview_missing"],
+    do: "plan_refused"
+
   defp reason(_, _), do: "not_permitted"
 
   # The refusal ends an execution. A governed write ends as `not_submitted` instead, with

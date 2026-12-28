@@ -99,11 +99,11 @@ defmodule ExOS.Policy.Request do
   def restricted(%__MODULE__{config: config, devices: devices}) do
     keys = for item <- config, item.restricted != false, do: {:config_key, item.key}
 
-    types =
-      for item <- devices,
-          item.restricted != false or item.host_path != nil,
-          do: {:device_type, item.type}
-
+    types = for item <- devices, restricted?(item), do: {:device_type, item.type}
     Enum.uniq(keys ++ types)
   end
+
+  @doc "Whether this device of a request needs an approval on top of a grant."
+  @spec restricted?(map()) :: boolean()
+  def restricted?(device), do: device.restricted != false or device.host_path != nil
 end
