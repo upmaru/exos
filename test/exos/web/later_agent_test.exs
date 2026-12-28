@@ -11,9 +11,11 @@ defmodule ExOS.Web.LaterAgentTest do
 
   alias ExOS.{Admission, Assertion, Dispatcher, Executions, GovernedFixture, Providers, Repo}
   alias ExOS.Assertion.Headers
-  alias ExOS.Capability.{Approval, Approvals, Governance, Registry}
+  alias ExOS.Capability.{Approval, Approvals, Audit, Governance, Registry}
+  alias ExOS.Crypto.Seal
   alias ExOS.Executions.{Execution, Pending}
   alias ExOS.Gateway.{Keys, Seed}
+  alias ExOS.Journal.{Content, Routed}
   alias ExOS.Policy.Store
   alias ExOS.{PolicyFixtures, ProviderFixture, SealReader}
   alias ExOS.Web.GatewaySocket
@@ -29,7 +31,7 @@ defmodule ExOS.Web.LaterAgentTest do
     :ok = Keys.put(two_gateways(public))
     start_supervised!({GovernedFixture, self()})
     :ok = Registry.register(GovernedFixture.Write)
-    keys = [Dispatcher, Executions, Approvals, Governance]
+    keys = [Dispatcher, Executions, Approvals, Audit, Governance]
     previous = for k <- keys, do: {k, Application.fetch_env(:exos, k)}
 
     on_exit(fn ->
@@ -390,6 +392,75 @@ defmodule ExOS.Web.LaterAgentTest do
     assert asked == never
     assert {:ok, _, _} = subscribe(key, "activity:" <> host_id(), claims)
     refute_push "execution", _, 600
+  end
+
+  # What the router admits for an agent, and what the provider reports about it.
+  defp routed(key, principal) do
+    [plain, upgraded] =
+      for _ <- 1..2 do
+        claims = %{"method" => "POST", "path" => "/v1.51/containers/create"}
+        host = %{"host" => "docker.macus.internal", "principal" => principal}
+        {:ok, admitted} = Admission.admit(signed_request(claims(Map.merge(claims, host)), key))
+        admitted.journal_sequence
+      end
+
+    provider = %{id: "exos-containers-gateway", label: "docker"}
+    bodies = %{"request" => sealed("asked"), "response" => sealed("answered")}
+    outcome = %{"type" => "outcome", "sequence" => plain, "status" => 201, "ended_at" => 1}
+    opened = %{"type" => "stream", "sequence" => upgraded, "event" => "opened", "at" => 1}
+    unknown = %{outcome | "sequence" => 1_000_000 + plain}
+    assert {:ok, :recorded} = Routed.record(provider, Map.merge(outcome, bodies))
+    assert {:ok, :recorded} = Routed.record(provider, opened)
+    assert {:ok, :gap} = Routed.record(provider, unknown)
+  end
+
+  defp sealed(text) do
+    {reader, _} = reader()
+    id = ExOS.UUIDv7.generate()
+    {:ok, sealed} = Seal.seal(reader, Content.context(host_id(), id), text)
+    {:ok, %{reader: %{key_id: key_id}}} = Keys.current()
+    content = %{"id" => id, "key_id" => key_id, "sealed" => sealed}
+    %{"length" => byte_size(text), "content" => content}
+  end
+
+  test "routed requests stay with the operator, also those of the agent itself", %{key: key} do
+    other = "agent:other"
+    name(key, granted(@agent))
+    assert {:ok, _, _} = subscribe(key, "activity:" <> host_id())
+    for principal <- [@agent, other], do: routed(key, principal)
+
+    journal = ["journal.content.read", "journal.read"]
+    Application.put_env(:exos, Audit, %{{"macus", "owner", host_id()} => journal})
+    operator = %{"principal" => "owner", "scopes" => journal}
+    kinds = ~w(request routed_outcome routed_request routed_stream)
+    routed = Enum.filter(seen(key, "/journal", operator)["entries"], &(&1["kind"] in kinds))
+    ours = Enum.filter(routed, &(&1["principal"] in [@agent, other]))
+
+    for principal <- [@agent, other] do
+      found = for e <- ours, e["principal"] == principal, uniq: true, do: e["kind"]
+      assert Enum.sort(found) == kinds
+    end
+
+    # Not even with the scopes, which grant nothing without the host's configuration.
+    for scopes <- [@scopes, Enum.sort(journal ++ @scopes)] do
+      claims = %{"scopes" => scopes}
+      assert follow(key, claims) == [{200, []}, {200, []}, {200, []}]
+      never = look(key, "/journal/999999/content", claims)
+      assert never.status == 404
+
+      for %{"kind" => kind, "sequence" => sequence} <- ours do
+        path = "/journal/#{sequence}/content"
+
+        if kind in ["request", "routed_outcome"],
+          do: assert(seen(key, path, operator)["sealed"])
+
+        asked = look(key, path, claims)
+        assert {asked.status, asked.resp_body} == {never.status, never.resp_body}
+      end
+    end
+
+    refute_push "execution", _, 600
+    refute_push "approval", _, 0
   end
 
   describe "a caller without any execution" do
