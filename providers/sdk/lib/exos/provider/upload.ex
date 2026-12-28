@@ -9,9 +9,9 @@ defmodule ExOS.Provider.Upload do
 
     * An **inline** body has at most 4 MiB. It must have the length and the SHA-256 that the
       assertion names. It waits in memory, so that no small secret is written to the disk.
-    * A **streamed** body ends with a signed record of 3,365 bytes. The body is written to a
-      file and those last bytes are held back. The request gets a body of known length,
-      without the record.
+    * A **streamed** body ends with a signed record of 3,365 bytes. Those last bytes are held
+      back, and the request gets a body of known length without them. The body waits in memory
+      up to 64 KiB, for the same reason, and is written to a file only once it is larger.
 
   A routed request with a body and no assertion is refused. The requests of core under
   `/provider/` have no assertion. Their body needs a declared length and is not checked.
@@ -25,9 +25,14 @@ defmodule ExOS.Provider.Upload do
   and the rest of the body is not wanted. If the connection ends before the body does, there
   is nobody to answer. No handler starts in any of these cases.
 
-  So this handler reports the outcome of such a request to the `ExOS.Provider.Outcomes` in
-  the Cowboy option `:exos_outcomes`: with the status that was sent, or none if the body
-  never ended. A handler that did start reports for itself.
+  If the Cowboy option `:exos_outcomes` names an `ExOS.Provider.Outcomes`, every routed
+  request also needs an admission, or it is refused with `403 admission_required`. One that
+  changes something is refused with `503 reader_key_unavailable` while ExOS has given no
+  reader key, and with `503 storage_low` while outcomes cannot be written. Both are checked
+  before the body and again before the handler starts.
+
+  When the handler starts, the command `{:exos_started, body}` tells `ExOS.Provider.Recorder`
+  so, which reports the outcomes and always stands in front.
 
   The Cowboy option `:exos_uploads` has the directory for the files, the most bytes that all
   of them together may have, and a counter of what they have now (`uploads/1`). Without it
@@ -38,7 +43,7 @@ defmodule ExOS.Provider.Upload do
   @behaviour :cowboy_stream
 
   require Logger
-  alias ExOS.Provider.Outcomes
+  alias ExOS.Provider.{Body, Outcomes, Routed}
 
   @magic "exos-body-end/1" <> <<0>>
   @signature_bytes 3_309
@@ -46,14 +51,14 @@ defmodule ExOS.Provider.Upload do
   @key_bytes 1_952
   @max_inline 4_194_304
   @empty_sha256 Base.encode16(:crypto.hash(:sha256, ""), case: :lower)
-  # A path with an escape or a dot may lead somewhere else, so it does not count.
-  @protocol_path ~r"\A/provider/[^.%]*\z"
   # What `:auto` reads at once.
   @chunk_bytes 65_536
 
   # The messages are core's.
   @refusals %{
+    admission_required: {403, "the request was not admitted by ExOS", false},
     body_integrity: {403, "the request body does not match the signed descriptor", false},
+    reader_key_unavailable: {503, "no reader key is provisioned to seal the request", true},
     storage_low: {503, "the host has too little free storage for new work", true}
   }
 
@@ -63,11 +68,27 @@ defmodule ExOS.Provider.Upload do
 
   @impl true
   def init(id, req, opts) do
-    if req.path =~ @protocol_path do
-      if req.body_length == :undefined, do: refuse(:body_integrity), else: pass(id, req, opts)
+    if Routed.request?(req) do
+      case allowed(req, opts) do
+        :ok -> routed(id, req, opts)
+        {:error, code} -> refuse(code)
+      end
     else
-      {commands, state} = routed(id, req, opts)
-      {commands, Map.put(state, :report, {opts[:exos_outcomes], sequence(req)})}
+      if req.body_length == :undefined,
+        do: refuse(:body_integrity),
+        else: start(id, req, opts, %{phase: :passing, file: nil})
+    end
+  end
+
+  # A provider without outcomes has nothing to report to.
+  defp allowed(req, opts) do
+    outcomes = opts[:exos_outcomes]
+
+    cond do
+      is_nil(outcomes) -> :ok
+      is_nil(Routed.sequence(req)) -> {:error, :admission_required}
+      Routed.changes?(req) -> Outcomes.ready(outcomes)
+      true -> :ok
     end
   end
 
@@ -81,7 +102,11 @@ defmodule ExOS.Provider.Upload do
     end
   end
 
-  defp pass(id, req, opts), do: start(id, req, opts, %{phase: :passing, file: nil})
+  defp pass(id, req, opts),
+    do: id |> start(req, opts, %{phase: :passing, file: nil}) |> started(Body.new())
+
+  # `Recorder` takes this command out again.
+  defp started({commands, state}, body), do: {[{:exos_started, body} | commands], state}
 
   @impl true
   def data(id, fin, data, %{phase: :receiving} = state) do
@@ -90,9 +115,13 @@ defmodule ExOS.Provider.Upload do
         {[flow: byte_size(data)], state}
 
       {:ok, state} ->
-        if verified?(state, :crypto.hash_final(state.hash)),
-          do: serve(id, state),
-          else: refuse(:body_integrity, state)
+        with {:verified, true} <- {:verified, verified?(state, Body.digest(state.body))},
+             :ok <- allowed(state.req, state.opts) do
+          serve(id, state)
+        else
+          {:verified, false} -> refuse(:body_integrity, state)
+          {:error, code} -> refuse(code, state)
+        end
 
       {:error, reason} ->
         Logger.warning("Could not store an upload: #{inspect(reason)}")
@@ -125,36 +154,12 @@ defmodule ExOS.Provider.Upload do
   @impl true
   def terminate(id, reason, state) do
     close(state)
-    report(state)
     :cowboy_stream.terminate(id, reason, Map.get(state, :next, :undefined))
   end
 
   @impl true
   def early_error(id, reason, request, response, opts),
     do: :cowboy_stream.early_error(id, reason, request, response, opts)
-
-  # The admission, which the router names. Without one ExOS could not match an outcome.
-  defp sequence(req) do
-    with text when is_binary(text) <- req.headers["exos-journal-sequence"],
-         true <- text =~ ~r/\A[1-9][0-9]{0,15}\z/,
-         sequence = String.to_integer(text),
-         true <- sequence <= Outcomes.max_sequence() do
-      sequence
-    else
-      _ -> nil
-    end
-  end
-
-  # Cowboy ends each stream once, after it has sent the answer.
-  defp report(%{phase: phase, report: {outcomes, sequence}} = state)
-       when phase in [:receiving, :refused] and outcomes != nil and sequence != nil do
-    Outcomes.report(outcomes, sequence, state[:status])
-  catch
-    # Cowboy would log the state with the exit, and the state has bytes of the body.
-    :exit, _ -> Logger.error("The outcome of request #{sequence} could not be reported.")
-  end
-
-  defp report(_), do: :ok
 
   # Unverified. It only says how the body has to be checked.
   defp assertion(%{headers: headers}) do
@@ -173,34 +178,27 @@ defmodule ExOS.Provider.Upload do
          body: %{"length" => length, "sha256" => sha256}
        })
        when length <= @max_inline do
-    {continue(req), receiving(req, opts, %{sha256: sha256, file: nil, bytes: []})}
+    {continue(req), receiving(req, opts, %{sha256: sha256})}
   end
 
   defp receive_inline(_, _, _), do: refuse(:body_integrity)
 
   defp receive_streamed(req, opts, assertion) do
-    with %{directory: directory} = uploads <- opts[:exos_uploads],
+    with %{} = uploads <- opts[:exos_uploads],
          true <- req.has_body and is_binary(assertion.id),
          {:ok, <<key::binary-size(@key_bytes)>>} <- decode(req.headers["exos-gateway-key"]),
          {:ok, signature} <- decode(assertion.signature),
          true <- signed?("exos-assertion/1", assertion.payload, signature, key) do
-      case open(directory) do
-        {:ok, file} ->
-          state = %{id: assertion.id, key: key, file: file, uploads: uploads, held: ""}
-          {continue(req), receiving(req, opts, state)}
-
-        {:error, reason} ->
-          Logger.warning("Could not store an upload: #{inspect(reason)}")
-          refuse(:storage_low)
-      end
+      state = %{id: assertion.id, key: key, uploads: uploads, held: ""}
+      {continue(req), receiving(req, opts, state)}
     else
       _ -> refuse(:body_integrity)
     end
   end
 
   defp receiving(req, opts, state) do
-    hash = :crypto.hash_init(:sha256)
-    Map.merge(state, %{phase: :receiving, hash: hash, length: 0, req: req, opts: opts})
+    common = %{phase: :receiving, file: nil, room: 0, bytes: [], req: req, opts: opts}
+    state |> Map.merge(common) |> Map.put(:body, Body.new())
   end
 
   # Cowboy asks for the body only when a handler reads it, and there is none yet.
@@ -223,43 +221,60 @@ defmodule ExOS.Provider.Upload do
     end
   end
 
-  defp write(%{file: nil} = state, data),
-    do: {:ok, taken(%{state | bytes: [state.bytes | data]}, data)}
-
   # Everything but the last bytes, which may be the record.
-  defp write(state, data) do
-    held = state.held <> data
+  defp write(%{held: held} = state, data) do
+    held = held <> data
 
     case byte_size(held) - @record_bytes do
       size when size > 0 ->
         <<bytes::binary-size(^size), held::binary>> = held
-
-        with :ok <- stage(state, bytes, size), do: {:ok, taken(%{state | held: held}, bytes)}
+        with {:ok, state} <- stage(%{state | held: held}, bytes), do: {:ok, taken(state, bytes)}
 
       _ ->
         {:ok, %{state | held: held}}
     end
   end
 
+  # An inline body.
+  defp write(state, data), do: {:ok, taken(%{state | bytes: [state.bytes | data]}, data)}
+
+  # A short body is not written to the disk.
+  defp stage(%{file: nil} = state, bytes) do
+    kept = [state.bytes | bytes]
+
+    if state.body.length + byte_size(bytes) <= Body.kept() do
+      {:ok, %{state | bytes: kept}}
+    else
+      with {:ok, file} <- open(state.uploads.directory),
+           {:error, _} = error <- stage(%{state | file: file, bytes: []}, kept) do
+        :file.close(file)
+        error
+      end
+    end
+  end
+
   # The room is taken before the bytes are written, for all uploads together.
-  defp stage(%{file: file, uploads: %{staged: staged, limit: limit}}, bytes, size) do
+  defp stage(%{file: file, uploads: %{staged: staged, limit: limit}} = state, bytes) do
+    size = IO.iodata_length(bytes)
+
     result =
       if :atomics.add_get(staged, 1, size) > limit,
         do: {:error, :limit},
         else: :file.write(file, bytes)
 
-    if result != :ok, do: :atomics.sub(staged, 1, size)
-    result
+    if result == :ok do
+      {:ok, %{state | room: state.room + size}}
+    else
+      :atomics.sub(staged, 1, size)
+      result
+    end
   end
 
-  defp taken(state, bytes) do
-    hash = :crypto.hash_update(state.hash, bytes)
-    %{state | hash: hash, length: state.length + byte_size(bytes)}
-  end
+  defp taken(state, bytes), do: %{state | body: Body.add(state.body, bytes)}
 
   defp verified?(%{sha256: sha256}, digest), do: Base.encode16(digest, case: :lower) == sha256
 
-  defp verified?(%{length: length} = state, digest) do
+  defp verified?(%{body: %{length: length}} = state, digest) do
     case state.held do
       <<@magic, ^length::64, ^digest::binary-size(32), signature::binary>> ->
         signed = [state.id, 0, Integer.to_string(length), 0, Base.encode16(digest, case: :lower)]
@@ -275,7 +290,7 @@ defmodule ExOS.Provider.Upload do
       :crypto.verify(:mldsa65, :none, IO.iodata_to_binary([domain, 0, message]), signature, key)
   end
 
-  defp serve(id, %{req: req, opts: opts, length: length} = state) do
+  defp serve(id, %{req: req, opts: opts, body: %{length: length} = body} = state) do
     headers =
       req.headers
       |> Map.drop(~w(expect exos-gateway-key))
@@ -285,10 +300,11 @@ defmodule ExOS.Provider.Upload do
 
     state =
       state
-      |> Map.take([:file, :uploads, :length])
-      |> Map.merge(%{phase: :serving, read: 0, bytes: IO.iodata_to_binary(state[:bytes] || [])})
+      |> Map.take([:file, :uploads, :room])
+      |> Map.merge(%{phase: :serving, read: 0, length: length})
+      |> Map.put(:bytes, IO.iodata_to_binary(state.bytes))
 
-    start(id, req, opts, state)
+    id |> start(req, opts, state) |> started(body)
   end
 
   defp read(%{file: nil} = state, size), do: {:ok, binary_part(state.bytes, state.read, size)}
@@ -323,17 +339,14 @@ defmodule ExOS.Provider.Upload do
       "connection" => "close"
     }
 
-    state =
-      state |> Map.take([:report]) |> Map.merge(%{phase: :refused, status: status, file: nil})
-
-    {[{:response, status, headers, body}, :stop], state}
+    {[{:response, status, headers, body}, :stop], %{phase: :refused, file: nil}}
   end
 
   defp close(%{file: nil}), do: :ok
 
-  defp close(%{file: file, uploads: %{staged: staged}, length: length}) do
+  defp close(%{file: file, uploads: %{staged: staged}, room: room}) do
     :file.close(file)
-    :atomics.sub(staged, 1, length)
+    :atomics.sub(staged, 1, room)
   end
 
   defp next({commands, next}, state), do: {commands, %{state | next: next}}
