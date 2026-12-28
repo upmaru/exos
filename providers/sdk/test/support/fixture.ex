@@ -3,7 +3,7 @@ defmodule ExOS.Provider.Fixture do
   A provider listener on a temporary Unix socket, scripted Unix-socket backends and
   a raw client. Nothing here reaches a real Incus or Docker.
   """
-  alias ExOS.Provider.{Bundle, Listener, PeerCheck, Server, TestHandler}
+  alias ExOS.Provider.{Bundle, Listener, Outcomes, PeerCheck, Server, TestHandler}
 
   @socket [:binary, active: false, exit_on_close: false, send_timeout: 5_000]
 
@@ -242,6 +242,25 @@ defmodule ExOS.Provider.Fixture do
       Process.sleep(10)
       eventually(done?, tries - 1)
     end
+  end
+
+  @doc """
+  Sends the reader key as ExOS does, or that there is none. Waits until the provider has it.
+  Returns the message's `reader`.
+  """
+  def put_reader(provider, observer, public) do
+    reader =
+      if public,
+        do: %{
+          "host_id" => "host-1",
+          "key_id" => Base.encode16(:crypto.hash(:sha256, public), case: :lower),
+          "public_key" => Base.url_encode64(public, padding: false)
+        }
+
+    :ok = send_frame(observer, %{"type" => "reader_key", "reader" => reader})
+    outcomes = Server.outcomes(provider.name)
+    eventually(fn -> (Outcomes.reader(outcomes) || %{})[:key_id] == reader["key_id"] end)
+    reader
   end
 
   @doc "Reads the next record, which is not a receipt, and acknowledges it as ExOS does."

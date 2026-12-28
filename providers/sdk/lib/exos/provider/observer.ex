@@ -10,10 +10,14 @@ defmodule ExOS.Provider.Observer do
   Outcomes and starts are sent in batches from the oldest, and stay on disk until ExOS answers
   `{"type":"acknowledge","id":...}` with the last ID it has journalled. The next batch
   follows then. An outcome can arrive twice, after a reconnect.
+
+  ExOS sends `{"type":"reader_key","reader":...}` first and after each change, with the host
+  ID, the key ID and the public key that bodies are sealed to, or with `null` if there is no
+  key. The provider keeps the last one also while ExOS is away.
   """
   @behaviour :cowboy_websocket
   alias ExOS.Provider
-  alias ExOS.Provider.{Envelope, Error, Outcomes}
+  alias ExOS.Provider.{Envelope, Error, Outcomes, Seal}
 
   @ping_ms 20_000
   # The most that ExOS takes in one message.
@@ -64,12 +68,31 @@ defmodule ExOS.Provider.Observer do
         Outcomes.acknowledge(state.config.outcomes, id)
         if state.waiting_for && id >= state.waiting_for, do: batch(state), else: {[], state}
 
+      {:ok, %{"type" => "reader_key", "reader" => reader} = frame} when map_size(frame) == 2 ->
+        reader(reader, state)
+
       _ ->
         {[{:close, 1008, "unknown frame"}], state}
     end
   end
 
   def websocket_handle(_, state), do: {[], state}
+
+  defp reader(nil, state) do
+    :ok = Outcomes.put_reader(state.config.outcomes, nil)
+    {[], state}
+  end
+
+  defp reader(reader, state) do
+    case Seal.reader(reader) do
+      {:ok, reader} ->
+        :ok = Outcomes.put_reader(state.config.outcomes, reader)
+        {[], state}
+
+      :error ->
+        {[{:close, 1008, "invalid reader key"}], state}
+    end
+  end
 
   @impl true
   def websocket_info({:receipt, receipt}, state) do

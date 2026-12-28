@@ -11,7 +11,8 @@ defmodule ExOS.Provider.Listener do
     * `:socket` (required) - the socket's path. Its directory must exist, because
       whoever provisions the provider decides which users can reach it.
     * `:provider` (required) - the options of `ExOS.Provider.Router`. Its `:outcomes` gets
-      the outcome of each request whose body is refused or never ends.
+      the outcome of each routed request (`ExOS.Provider.Recorder`), and its `:open` is the
+      registry of those that are open.
     * `:peers` (required) - the user IDs that may connect.
     * `:routed` - `{handler, options}` for every path outside `/provider`. Without
       it those paths are 404.
@@ -21,7 +22,7 @@ defmodule ExOS.Provider.Listener do
     * `:mode` - the socket's mode, `0o660` by default.
     * `:name` - the Ranch reference.
   """
-  alias ExOS.Provider.{Envelope, NotFound, Observer, PeerCheck, Router, Upload}
+  alias ExOS.Provider.{Envelope, NotFound, Observer, PeerCheck, Recorder, Router, Upload}
 
   def child_spec(opts) do
     %{
@@ -55,9 +56,10 @@ defmodule ExOS.Provider.Listener do
           connection_type: :supervisor,
           protocols: [:http],
           # A routed handler starts only after the body has verified.
-          stream_handlers: [Upload, :cowboy_stream_h],
+          stream_handlers: [Recorder, Upload, :cowboy_stream_h],
           exos_uploads: uploads(opts[:uploads]),
           exos_outcomes: Keyword.fetch!(opts, :provider)[:outcomes],
+          exos_open: Keyword.fetch!(opts, :provider)[:open],
           invalid_response_headers: :error_terminate,
           # Core accepts an assertion of up to 20,480 bytes, and an ordinary one is over
           # Cowboy's 4,096. Cowboy also counts a CR whose LF has not arrived yet.

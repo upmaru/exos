@@ -34,7 +34,11 @@ defmodule ExOS.Provider.UploadFixture do
           do: {name, value}
 
     path = Keyword.get(opts, :path, "/images/load")
-    [head("POST", path, headers ++ Keyword.get(opts, :headers, [])), body]
+
+    [
+      head(Keyword.get(opts, :method, "POST"), path, headers ++ Keyword.get(opts, :headers, [])),
+      body
+    ]
   end
 
   defp chunks("", _), do: []
