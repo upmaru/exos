@@ -20,6 +20,12 @@ defmodule ExOS.Provider.RelayTest do
       path = :cowboy_req.path(req)
       send(test, {:called, path})
       if path =~ "terminal", do: :ok = Routed.terminal(req)
+
+      if path =~ "waits" do
+        send(test, {:waits, self()})
+        receive do: (:go -> :ok)
+      end
+
       send(test, {:offer, :cowboy_req.header("sec-websocket-extensions", req)})
       upgrade = :cowboy_req.header("upgrade", req, "none")
       headers = %{"connection" => "Upgrade", "upgrade" => upgrade}
@@ -350,6 +356,21 @@ defmodule ExOS.Provider.RelayTest do
       assert silent?(context.observer)
       finish(connection)
       assert {%{"sent" => %{"length" => 18}}, _} = closed(context, 1)
+    end
+
+    test "has no part that ends early, because the one before it was full", context do
+      context = start(context)
+      connection = connect_to(context, "/terminal", 1)
+      {_, context} = opened(context, 1, "terminal")
+      print(connection, String.duplicate("x", @kept))
+      {_, context} = part(context, 1, 1)
+      # The time of the first part is over.
+      send(relay(context, 1), {:part, 1})
+      type(connection, "typed")
+      finish(connection)
+      {pieces, context} = part(context, 1, 2)
+      assert {joined(pieces, 1), joined(pieces, 0)} == {String.duplicate("x", 13), "typed"}
+      assert {%{"event" => "closed"}, _} = closed(context, 1)
     end
 
     test "keeps the start of a flood, and what is typed after it", context do
@@ -693,6 +714,42 @@ defmodule ExOS.Provider.RelayTest do
     end
   end
 
+  # `Drain` may have looked for connections already.
+  test "a connection that is upgraded while the provider stops is closed at once", context do
+    context = start(context)
+    client = connect(context.socket)
+    :ok = :gen_tcp.send(client, upgrade_head("/waits", 1, []))
+    assert_receive {:waits, handler}, 5_000
+    :ok = Registry.put_meta(Module.concat(context.name, Open), :stopping, true)
+    send(handler, :go)
+    assert "HTTP/1.1 101" <> _ = read_to_end(client)
+    {_, context} = opened(context, 1, "transfer")
+    assert {%{"reason" => "provider_stopped"}, _} = closed(context, 1)
+  end
+
+  test "a relay that crashes closes the connection and logs none of its bytes", context do
+    context = start(context)
+    connection = connect_to(context, "/terminal", 1)
+    {_, context} = opened(context, 1, "terminal")
+
+    log =
+      capture_log(fn ->
+        send(relay(context, 1), {:bytes, self(), :no_direction, "hunter2"})
+        assert read_to_end(connection.client) == ""
+        assert read_to_end(connection.library) == ""
+      end)
+
+    assert log =~ "The connection of request 1 could not be recorded."
+    refute log =~ "hunter2"
+    # What had passed is not known any more.
+    assert Outcomes.pending(outcomes(context)) == []
+  end
+
+  defp relay(context, sequence) do
+    [{pid, _}] = Registry.lookup(Module.concat(context.name, Open), {:connection, sequence})
+    pid
+  end
+
   # What a kill leaves is what the disk has at that moment.
   test "after a kill, the parts that were stored are there, and no closing", context do
     context = start(context, part_ms: 20)
@@ -816,6 +873,22 @@ defmodule ExOS.Provider.RelayTest do
     # It is in a part, so the closing does not count it.
     assert {%{"sent" => %{"length" => 3} = sent}, _} = closed(context, 1)
     assert map_size(sent) == 1
+  end
+
+  test "parts that wait take the room of later ones", context do
+    # One sealed part of a few bytes has about 1.6 KB.
+    context = start(context, part_ms: 20, content_limit: 2_000)
+    connection = connect_to(context, "/terminal", 1)
+    {_, context} = opened(context, 1, "terminal")
+    :gen_tcp.close(elem(context.observer, 0))
+    pending = fn -> Outcomes.pending(outcomes(context)) end
+    print(connection, "one")
+    eventually(fn -> length(pending.()) == 1 end)
+    print(connection, "two")
+    eventually(fn -> length(pending.()) == 2 end)
+    finish(connection)
+    assert [%{"part" => %{"content" => _}}, %{"part" => two} | _] = pending.()
+    assert two == %{"length" => 16, "omitted" => "over_limit"}
   end
 
   test "nothing plain is in the state directory or in the log", context do
