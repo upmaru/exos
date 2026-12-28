@@ -10,7 +10,7 @@ The results further down decided for the end record, and Macus sends it since co
 - **17 cases**, each first without a proxy and then through the router: 5 inline and 12 streamed, with the same expected results as in the table below. The ten cases with trailers are gone, because neither side uses them any more.
 - **Macus sends such a body only for this capture.** Its client refuses it unless `streamed_bodies` is set.
 
-All 17 cases gave the expected result on a development Mac, without a proxy and through Caddy 2.7.5 with a static configuration. The run through the router module with the packaged Caddy is still to be done in CI.
+[CI ran it](https://github.com/upmaru/exos/actions/runs/52250091425) on x86_64 at commit `3645f40` with **Caddy 2.11.7** from nixpkgs `9aa1957a97793db1ac0df0b9f6a9d1da286a24f9`. All 17 cases gave the expected result, both directly and through the router. Each request arrived once, and only the valid uploads were committed.
 
 ## What the first check did
 
