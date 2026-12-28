@@ -95,7 +95,7 @@ defmodule ExOS.Provider.Receipts do
 
   @impl true
   def init(opts) do
-    db = Database.open!(Path.join(opts[:directory], "receipts.sqlite3"), @schema)
+    db = Database.open!(Path.join(opts[:directory], "receipts.sqlite3"), @schema, 1)
 
     Database.query!(
       db,

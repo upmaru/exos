@@ -8,6 +8,7 @@ REQUEST is a JSON object. Everything in it is optional:
     signed                             false sends no assertion
     assertion                          an assertion to send instead of a new one
     claims                             changes to the claims of the new assertion
+    claims_size                        another scope fills the claims up to this many bytes
     size                               a body of this many letters
     pause                              "body" waits before it sends the body, "answer"
                                        before it reads the answer, longer than a minute
@@ -44,7 +45,13 @@ def assertion(openssl, key, request, headers, body):
         "body": {"length": len(body), "sha256": hashlib.sha256(body).hexdigest()},
         **request.get("claims", {}),
     }
-    return sign(openssl, key, secrets.token_hex(16), changes=claims)
+    signed = sign(openssl, key, secrets.token_hex(16), changes=claims)
+    if size := request.get("claims_size"):
+        # 4 characters for 3 bytes. The new scope also needs a comma and two quotes.
+        missing = size - len(signed.split(".")[1]) * 3 // 4
+        claims["scopes"] = [*claims["scopes"], "z" * (missing - 3)]
+        signed = sign(openssl, key, secrets.token_hex(16), changes=claims)
+    return signed
 
 
 def frame(text):

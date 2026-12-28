@@ -13,7 +13,11 @@ defmodule ExOS.Journal.Routed do
     * `request` holds a sealed request body and is written in the same transaction.
     * `routed_stream` holds the opening or the closing, with the bytes of each direction.
     * A `journal` entry with the event `routed_gap` stands for a record that matches no
-      admission of this provider, or for outcomes that the provider could not keep.
+      admission of this provider, for outcomes that the provider could not keep, or for a
+      record that breaks the protocol.
+    * A `journal` entry with the event `routed_start` stands for a start of the provider.
+      An admission or an opening before it that has no end ended in an unknown way, because
+      the provider reports everything from before a start first.
 
   A body of at most 64 KiB is sealed by the provider, and a larger one is a length and a
   digest. A short one never has a digest, which would confirm a guess at it. The answer to
@@ -50,7 +54,8 @@ defmodule ExOS.Journal.Routed do
   Journals one record. After any `:ok` the provider can forget it: `:recorded`, `:known`
   for a repeated one and `:gap` for one that matches no admission.
 
-  `:invalid_record` means that the provider breaks the protocol. Nothing was stored.
+  `:invalid_record` means that the provider breaks the protocol. Nothing was stored, and
+  sending it again would not help. `refuse/2` journals that instead.
   """
   @spec record(provider(), map()) ::
           {:ok, :recorded | :known | :gap} | {:error, :invalid_record | :journal_unavailable}
@@ -61,7 +66,27 @@ defmodule ExOS.Journal.Routed do
          do: {:error, :journal_unavailable}
   end
 
+  @doc """
+  Journals a gap in place of a record that breaks the protocol, so that the provider can
+  forget it. Only its sequence is kept, if it has one.
+  """
+  @spec refuse(provider(), map()) :: {:ok, :known | :gap} | {:error, :journal_unavailable}
+  def refuse(%{id: _, label: _} = provider, record) do
+    gap = %{"count" => 1, "reason" => "invalid_record"}
+    sequence = record["sequence"]
+
+    gap =
+      if sequence?(sequence),
+        do: Map.merge(gap, %{"first_sequence" => sequence, "last_sequence" => sequence}),
+        else: gap
+
+    with {:error, _} <-
+           Writer.run(fn -> gap(provider, gap, System.os_time(:millisecond)) end),
+         do: {:error, :journal_unavailable}
+  end
+
   defp store({:gap, gap}, provider, now), do: gap(provider, gap, now)
+  defp store({:start, start}, provider, now), do: start(provider, start, now)
 
   defp store({_, sequence, fields} = record, provider, now) do
     case admission(sequence, provider.label) do
@@ -195,8 +220,13 @@ defmodule ExOS.Journal.Routed do
           where: fragment("? = 'journal'", e.kind),
           where: fragment("json_extract(?, '$.event') = 'routed_gap'", e.metadata),
           where: fragment("json_extract(?, '$.provider')", e.metadata) == ^provider.id,
+          # IS also finds the gaps without a sequence.
           where:
-            fragment("json_extract(?, '$.first_sequence')", e.metadata) == ^gap["first_sequence"]
+            fragment(
+              "json_extract(?, '$.first_sequence') IS ?",
+              e.metadata,
+              ^gap["first_sequence"]
+            )
       )
 
     if Enum.any?(stored, &(Journal.metadata(&1) == metadata)) do
@@ -204,6 +234,26 @@ defmodule ExOS.Journal.Routed do
     else
       with {:ok, _} <- Journal.append_in_transaction(Journal.maintenance(metadata), now),
            do: {:ok, :gap}
+    end
+  end
+
+  defp start(provider, start, now) do
+    metadata = Map.merge(start, %{"event" => "routed_start", "provider" => provider.id})
+
+    known? =
+      Repo.exists?(
+        from e in Entry,
+          where: fragment("? = 'journal'", e.kind),
+          where: fragment("json_extract(?, '$.event') = 'routed_start'", e.metadata),
+          where: fragment("json_extract(?, '$.provider')", e.metadata) == ^provider.id,
+          where: fragment("json_extract(?, '$.start')", e.metadata) == ^start["start"]
+      )
+
+    if known? do
+      {:ok, :known}
+    else
+      with {:ok, _} <- Journal.append_in_transaction(Journal.maintenance(metadata), now),
+           do: {:ok, :recorded}
     end
   end
 
@@ -250,6 +300,12 @@ defmodule ExOS.Journal.Routed do
          true <- sequence?(first) and sequence?(last) and first <= last,
          true <- sequence?(record["count"]) and time?(record["ended_at"]),
          do: {:ok, {:gap, Map.put(record, "reason", "not_kept")}}
+  end
+
+  defp fields("start", %{"start" => start, "started_at" => at} = record) do
+    with :ok <- only(record, ~w(start started_at)),
+         true <- matches?(start, ~r/\A[A-Za-z0-9_-]{16,64}\z/) and time?(at),
+         do: {:ok, {:start, record}}
   end
 
   defp fields(_, _), do: :error

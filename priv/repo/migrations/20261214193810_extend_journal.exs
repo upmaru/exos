@@ -26,6 +26,13 @@ defmodule ExOS.Repo.Migrations.ExtendJournal do
     WHERE kind = 'journal' AND json_extract(metadata, '$.event') = 'routed_gap'
     """
 
+    # Each start of a provider once, however often it reports it.
+    execute """
+    CREATE UNIQUE INDEX journal_routed_starts ON journal_entries(
+      json_extract(metadata, '$.provider'), json_extract(metadata, '$.start'))
+    WHERE kind = 'journal' AND json_extract(metadata, '$.event') = 'routed_start'
+    """
+
     # INSERT OR REPLACE can bypass DELETE triggers on SQLite connections
     # without recursive_triggers.
     execute """
@@ -42,6 +49,11 @@ defmodule ExOS.Repo.Migrations.ExtendJournal do
         SELECT 1 FROM journal_entries WHERE kind IN ('routed_outcome', 'routed_stream')
         AND json_extract(metadata, '$.admission_sequence') = json_extract(NEW.metadata, '$.admission_sequence')
         AND ifnull(json_extract(metadata, '$.event'), '') = ifnull(json_extract(NEW.metadata, '$.event'), '')))
+      OR (NEW.kind = 'journal' AND json_extract(NEW.metadata, '$.event') = 'routed_start' AND EXISTS (
+        SELECT 1 FROM journal_entries WHERE kind = 'journal'
+        AND json_extract(metadata, '$.event') = 'routed_start'
+        AND json_extract(metadata, '$.provider') = json_extract(NEW.metadata, '$.provider')
+        AND json_extract(metadata, '$.start') = json_extract(NEW.metadata, '$.start')))
     BEGIN SELECT RAISE(ABORT, 'journal entries are append-only'); END
     """
 
@@ -57,6 +69,7 @@ defmodule ExOS.Repo.Migrations.ExtendJournal do
   def down do
     drop table(:journal_checkpoints)
     execute "DROP TRIGGER journal_entries_no_replace"
+    execute "DROP INDEX journal_routed_starts"
     execute "DROP INDEX journal_routed_gaps"
     execute "DROP INDEX journal_routed"
     execute "DROP INDEX journal_dispatch"

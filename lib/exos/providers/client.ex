@@ -22,6 +22,8 @@ defmodule ExOS.Providers.Client do
   # Every answer but the one that was asked for is a short error.
   @max_error 65_536
   @max_line 8_192
+  # RFC 6455, section 1.3.
+  @websocket "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
   @max_headers 64
 
   @typedoc """
@@ -79,7 +81,52 @@ defmodule ExOS.Providers.Client do
     end
   end
 
-  defp request(path, method, route, body, {max_bytes, timeout}) when timeout in 1..@longest_ms do
+  @doc """
+  Opens the WebSocket on which the provider reports. The caller owns the socket, which is
+  passive and carries `ExOS.Providers.WebSocket` frames. `timeout` covers the handshake.
+  """
+  @spec observe(Path.t(), pos_integer()) :: {:ok, :gen_tcp.socket()} | {:error, failure()}
+  def observe(path, timeout) do
+    key = Base.encode64(:crypto.strong_rand_bytes(16))
+    accept = Base.encode64(:crypto.hash(:sha, key <> @websocket))
+
+    upgrade = [
+      "connection: Upgrade\r\nupgrade: websocket\r\n",
+      "sec-websocket-version: 13\r\nsec-websocket-key: #{key}\r\n"
+    ]
+
+    with {:ok, socket, deadline, until} <- connect(path, timeout) do
+      _ = :gen_tcp.send(socket, head("GET", "/provider/observe", deadline, upgrade))
+
+      with {:ok, {:http_response, _, 101, _}} <- receive_packet(socket, until),
+           {:ok, %{"exos-protocol" => @protocol, "sec-websocket-accept" => ^accept}} <-
+             headers(socket, until, %{}, 0),
+           :ok <- :inet.setopts(socket, packet: :raw) do
+        {:ok, socket}
+      else
+        error ->
+          :gen_tcp.close(socket)
+          failure(error)
+      end
+    end
+  end
+
+  defp request(path, method, route, body, {max_bytes, timeout}) do
+    with {:ok, socket, deadline, until} <- connect(path, timeout) do
+      fields = [
+        "connection: close\r\ncontent-type: application/json\r\n",
+        "content-length: #{byte_size(body)}\r\n"
+      ]
+
+      try do
+        exchange(socket, [head(method, route, deadline, fields), body], max_bytes, until)
+      after
+        :gen_tcp.close(socket)
+      end
+    end
+  end
+
+  defp connect(path, timeout) when timeout in 1..@longest_ms do
     # The provider gets a time of day. Core's own clock for it cannot jump.
     deadline = System.system_time(:millisecond) + timeout
     until = System.monotonic_time(:millisecond) + timeout
@@ -94,20 +141,8 @@ defmodule ExOS.Providers.Client do
     ]
 
     case :gen_tcp.connect({:local, path}, 0, options, timeout) do
-      {:ok, socket} ->
-        try do
-          exchange(
-            socket,
-            [head(method, route, deadline, byte_size(body)), body],
-            max_bytes,
-            until
-          )
-        after
-          :gen_tcp.close(socket)
-        end
-
-      {:error, _} ->
-        {:error, :not_sent}
+      {:ok, socket} -> {:ok, socket, deadline, until}
+      {:error, _} -> {:error, :not_sent}
     end
   end
 
@@ -123,17 +158,20 @@ defmodule ExOS.Providers.Client do
          {:ok, bytes} <- body(socket, length, until) do
       answer(status, Jason.decode(bytes))
     else
-      {:error, reason} when reason in [:closed, :timeout] -> {:error, :no_answer}
-      _ -> {:error, :invalid_answer}
+      error -> failure(error)
     end
   end
 
-  defp head(method, route, deadline, length) do
+  defp failure({:error, reason}) when reason in [:closed, :timeout], do: {:error, :no_answer}
+  defp failure(_), do: {:error, :invalid_answer}
+
+  defp head(method, route, deadline, fields) do
     [
-      "#{method} #{route} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n",
+      "#{method} #{route} HTTP/1.1\r\nhost: localhost\r\n",
       "exos-protocol: #{@protocol}\r\nexos-request-id: #{UUIDv7.generate()}\r\n",
-      "exos-deadline: #{deadline}\r\ncontent-type: application/json\r\n",
-      "content-length: #{length}\r\n\r\n"
+      "exos-deadline: #{deadline}\r\n",
+      fields,
+      "\r\n"
     ]
   end
 

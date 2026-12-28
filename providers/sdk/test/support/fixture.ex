@@ -223,14 +223,32 @@ defmodule ExOS.Provider.Fixture do
   @doc "Reads one text frame."
   def read_frame({socket, buffer}) do
     <<0x81, length, _::binary>> = buffer = read(socket, buffer, 2)
-    {skip, size} = if length == 126, do: {4, nil}, else: {2, length}
+    # A longer length is in the next two or eight bytes.
+    extra = %{126 => 2, 127 => 8}[length] || 0
+    skip = 2 + extra
     buffer = read(socket, buffer, skip)
-    size = size || :binary.decode_unsigned(binary_part(buffer, 2, 2))
+    size = if extra == 0, do: length, else: :binary.decode_unsigned(binary_part(buffer, 2, extra))
 
     <<_::binary-size(skip), text::binary-size(size), rest::binary>> =
       read(socket, buffer, skip + size)
 
     {Jason.decode!(text), {socket, rest}}
+  end
+
+  @doc "Waits until `done?` returns true."
+  def eventually(done?, tries \\ 200) do
+    unless done?.() do
+      if tries == 0, do: ExUnit.Assertions.flunk("it did not happen")
+      Process.sleep(10)
+      eventually(done?, tries - 1)
+    end
+  end
+
+  @doc "Reads the next record, which is not a receipt, and acknowledges it as ExOS does."
+  def acknowledge_frame(observer) do
+    {%{"id" => id} = record, observer} = read_frame(observer)
+    :ok = send_frame(observer, %{"type" => "acknowledge", "id" => id})
+    {record, observer}
   end
 
   @doc "Whether no frame arrives for a moment."

@@ -17,14 +17,6 @@ defmodule ExOS.Provider.ReadTest do
 
   defp part(provider, name), do: Module.concat(provider.name, name)
 
-  defp eventually(done?, tries \\ 200) do
-    unless done?.() do
-      assert tries > 0
-      Process.sleep(10)
-      eventually(done?, tries - 1)
-    end
-  end
-
   # Every file with its content and the time it last changed in any way.
   defp state(provider) do
     for name <- File.ls!(provider.directory), name != "http.sock", into: %{} do
