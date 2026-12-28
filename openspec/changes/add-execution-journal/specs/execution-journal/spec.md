@@ -185,7 +185,7 @@ ExOS SHALL follow the Incus lifecycle and operation events for the governed proj
 
 ### Requirement: Journal read routes and grants
 
-ExOS SHALL serve journal metadata, sealed content and checkpoints on private routes under the visibility rules of the governed execution API: a submitter reads entries for their own executions, an assigned approver reads the approval request, and an operator read grant reads every entry on the target. Content SHALL require a `journal.content.read` grant, which a submitter holds for their own requests and results and which owner grants MAY give to the owner's principals. Agents SHALL NOT grant it. ExOS SHALL return content only sealed. Content SHALL NOT appear in feed events, logs or telemetry.
+ExOS SHALL serve journal metadata, sealed content and checkpoints on private routes under the visibility rules of the governed execution API: a submitter reads entries for their own executions, an assigned approver reads the approval request, and an operator read grant reads every entry on the target. Content SHALL require a `journal.content.read` grant, which a submitter holds for their own requests and results and which owner grants MAY give to the owner's principals. An approver whom the policy names SHALL need no such grant for the preview of a governed write while they can decide it. Agents SHALL NOT grant it. ExOS SHALL return content only sealed. Content SHALL NOT appear in feed events, logs or telemetry.
 
 #### Scenario: Owner reads an agent's output
 

@@ -184,20 +184,20 @@ Agents connect to their gateway rather than to each ExOS host. The gateway alrea
 | `POST /catalog/search` | Search ExOS's Dex index for the verified caller and return bounded matches with operation IDs, descriptions, usage documentation and input schemas. Gateways serve their MCP `search` from it, and Macus merges the results with its own host operations. |
 | `POST /executions` | Submit an ordered `steps` list with stable step IDs. This slice accepts exactly one step. Return HTTP 202 with an `execution_id` and status location only after ExOS durably records the submission and its dispatch ID. |
 | `GET /executions/{id}` | Return the authoritative execution and per-step state, including native references and governed outcomes when known. |
-| `POST /executions/{id}/approvals` | Relay the authenticated human’s signed decision for the pending step and plan digest. The host records the decision against the existing execution. |
+| `POST /executions/{id}/approvals` | Relay an authenticated person's signed decision on the waiting step. [Decision 5](#5-prepare-approve-and-submit-one-exact-plan) defines the body and the answers. |
 | `GET /executions/{id}/events?after={sequence}` | Return committed events in sequence order after the exclusive cursor. The `executions:{id}` channel streams them live from a cursor. |
 | `GET /executions` | Return one bounded page of a consistent snapshot of the unfinished and recent executions on the bound target that the caller may read, with the target feed sequence at which it was taken. |
 | `GET /activity?after={sequence}` | Return committed events across every execution on the bound target that the caller may read, in target feed order after the exclusive cursor. The `activity:{target}` channel streams them live from a cursor. |
 | `GET /policy` | Return the active policy identity, the baseline and the owner grants, as far as the caller may read them. |
 | `PUT /policy/owner-grants` | In `baseline` mode, replace the owner grants with a new revision declared by a designated owner. |
 
-Route paths carry no version prefix. The bootstrap response from `GET /catalog` advertises `execution_api_versions` for the execution, approval, status and event envelopes, separately from the per-operation contract versions. A gateway selects a common API version for subsequent private requests and binds it in the assertion. The submission body includes the selected operation version. An incompatible peer or unknown envelope version gets a protocol error before an execution is created. HTTP 202 acknowledges host receipt. The existing governed stage `accepted` requires Incus to have returned a native operation ID. The gateway maps host outcomes to the agent-facing Dex examples below.
+Route paths carry no version prefix. The bootstrap response from `GET /catalog` advertises `execution_api_versions` for the execution, approval, status and event envelopes, separately from the per-operation contract versions. A gateway selects a common API version for subsequent private requests and binds it in the assertion. The submission body includes the selected operation version. An incompatible peer or unknown envelope version gets a protocol error before an execution is created. HTTP 202 acknowledges host receipt and says nothing about the outcome, which the stage gives. The gateway passes the stage on unchanged, as in the Dex examples below.
 
 The host assigns one execution ID per authenticated dispatch. The durable record binds the original request digest and caller to this ID. A matching redelivery returns that execution even if its step is already complete. The step’s admission transaction still owns approval consumption and the mutation intent. Closing the HTTP connection does not cancel the execution. The first submission fixes an admission deadline. Fresh assertion expiry authenticates a redelivery but cannot extend that deadline. At the admission transaction the host checks the deadline again. If it has elapsed, an unadmitted step closes as `not_submitted`. Once admitted, work is observed or reconciled independently of that deadline.
 
 ExOS records committed state transitions with a monotonically increasing sequence per execution. Status, event replay and live subscriptions check current access to the caller’s execution on the bound target and generation. The gateway resumes after its last processed sequence and deduplicates by execution ID and sequence. If the cursor has aged out, it reads the authoritative status and resumes from the sequence in that snapshot. Macus and Opsmaru can relay these events on an authorized Phoenix Channel for UI clients or as MCP progress notifications for an active agent request. An outbound-only host can carry the same messages over the Opsmaru connector.
 
-A submitter reads their own governed executions with the signed scope `executions.read`, also after the policy stopped naming them (see [decision 6](#6-claim-a-durable-receipt-before-submission)). An assigned approver can read the pending preview, digest and expiry for their decision. Reading other callers’ full histories requires an explicit operator grant scoped to the target. Apply the same visibility rules to catalog search, lookup, replay and live delivery. An execution ID alone grants no access.
+A submitter reads their own governed executions with the signed scope `executions.read`, also after the policy stopped naming them (see [decision 6](#6-claim-a-durable-receipt-before-submission)). An approver whom the policy names can read the pending preview, digest and expiry for their decision. Reading other callers’ full histories requires an explicit operator grant scoped to the target. Apply the same visibility rules to catalog search, lookup, replay and live delivery. An execution ID alone grants no access.
 
 **Target activity feed.** A UI that shows what every agent is doing on a host would otherwise have to discover execution IDs and subscribe to each one. ExOS also assigns each committed execution event a monotonically increasing sequence in a per-target feed, alongside its per-execution sequence. `GET /activity?after={sequence}` replays that feed and the `activity:{target}` channel streams it, filtered per event by the visibility rules above: an operator read grant sees every execution, a submitter sees their own, and an assigned approver sees only the approval-requested event. That event names the sequence at which the sealed preview can be read from the journal, because feed events carry no content. `GET /executions` returns a paged snapshot of all unfinished and a bounded set of recent visible executions together with the feed sequence it reflects. A gateway resumes the feed from its last processed sequence. When the cursor has aged out the host signals the gap (below), and the gateway reads all pages at one sequence before resuming from that sequence. Each continuation rechecks visibility and binds the caller, target and generation. An expired or invalidated snapshot requires a fresh first page. The journal sequence serves as both the feed and the per-execution sequence, since it increases in each. Macus relays the feed to its owner app on an authorized Phoenix Channel. The feed is a view of the execution history and adds no authority.
 
@@ -258,18 +258,18 @@ For that call, the private `POST /executions` body on the selected host is:
 
 ExOS checks the inline body against `gateway-assertions` before creating an execution. After recording the request, ExOS returns HTTP 202 with `Location: /executions/ex_42` and `{"execution_id":"ex_42"}`. The gateway uses that resource to recover the execution and render the following MCP outcomes.
 
-If the bounded MCP wait expires before admission, the response still identifies the recorded execution:
+A create that waits for its approval, or whose bounded MCP wait ends earlier, still identifies the recorded execution:
 
 ```json
 {
   "cassette": "opsmaru_incus",
   "operation_id": "incus_instance_create",
   "source": "opsmaru_incus",
-  "result": { "governance": { "execution_id": "ex_42", "stage": "pending", "target_id": "tgt_7c1f9e", "enrollment_generation": 3, "dispatch_id": "dsp_51a0…", "correlation_id": "cor_93d2…" } }
+  "result": { "governance": { "execution_id": "ex_42", "stage": "awaiting_approval", "target_id": "tgt_7c1f9e", "enrollment_generation": 3, "dispatch_id": "dsp_51a0…", "correlation_id": "cor_93d2…" } }
 }
 ```
 
-Native acceptance, observed to completion:
+A create that worked:
 
 ```json
 {
@@ -283,11 +283,11 @@ Native acceptance, observed to completion:
     "waited_seconds": 4,
     "governance": {
       "execution_id": "ex_42",
-      "stage": "completed",
+      "stage": "succeeded",
       "target_id": "tgt_7c1f9e",
       "enrollment_generation": 3,
       "policy": { "issuer": "opsmaru", "revision": 18, "digest": "sha256:…" },
-      "plan_digest": "sha256:…",
+      "plan_sha256": "9c1f…",
       "dispatch_id": "dsp_51a0…",
       "correlation_id": "cor_93d2…"
     }
@@ -305,9 +305,9 @@ Denial before native submission:
   "dispatched": true,
   "operation_error": {
     "error": {
-      "kind": "policy_denied",
-      "message": "config key security.nesting is not granted",
-      "governance": { "execution_id": "ex_42", "stage": "not_submitted", "enrollment_generation": 3, "target_id": "tgt_7c1f9e", "policy": { "…": "…" }, "dispatch_id": "dsp_51a0…", "correlation_id": "cor_93d2…" }
+      "kind": "not_submitted",
+      "message": "the deployment policy does not allow this plan",
+      "governance": { "execution_id": "ex_42", "stage": "not_submitted", "reason": "not_permitted", "enrollment_generation": 3, "target_id": "tgt_7c1f9e", "policy": { "…": "…" }, "dispatch_id": "dsp_51a0…", "correlation_id": "cor_93d2…" }
     }
   }
 }
@@ -325,12 +325,70 @@ Uncertain submission:
     "operation_id": null,
     "operation": null,
     "waited_seconds": 0,
-    "governance": { "execution_id": "ex_42", "stage": "indeterminate", "enrollment_generation": 3, "policy": { "issuer": "opsmaru", "revision": 18, "digest": "sha256:…" }, "target_id": "tgt_7c1f9e", "plan_digest": "sha256:…", "dispatch_id": "dsp_51a0…", "correlation_id": "cor_93d2…" }
+    "governance": { "execution_id": "ex_42", "stage": "indeterminate", "enrollment_generation": 3, "policy": { "issuer": "opsmaru", "revision": 18, "digest": "sha256:…" }, "target_id": "tgt_7c1f9e", "plan_sha256": "9c1f…", "dispatch_id": "dsp_51a0…", "correlation_id": "cor_93d2…" }
   }
 }
 ```
 
-Dex sets `dispatched: true` on every executor error, because it only knows that the gateway executor ran. `governance.stage` is the authoritative outcome for governed calls. `pending` means durably recorded work has no observed native outcome yet and can still proceed. `awaiting_approval` identifies a paused step and its expiring plan-bound approval request. `not_submitted` is terminal and means the work will never be sent. `accepted` means Incus returned an operation ID that was not yet observed to finish. `completed` means the outcome was observed. `indeterminate` means a native request may have been accepted. Operation documentation tells agents to read the stage. The governed stage works with the existing Dex error contract.
+Dex sets `dispatched: true` on every executor error, because it only knows that the gateway executor ran. `governance.stage` is the authoritative outcome for governed calls. Operation documentation tells agents to read the stage. The governed stage works with the existing Dex error contract.
+
+**One list of stages.** The intake and this change used to have a list each. There is now one, for reads, governed writes and operations of ExOS core. It is the same in the database, on every route, in the feed and in `governance.stage`.
+
+| Stage | Meaning | Final |
+| --- | --- | --- |
+| `recorded` | ExOS has the request. For a governed write, the provider is preparing the plan | No |
+| `awaiting_approval` | Somebody has been asked to approve the plan. Nothing has been sent | No |
+| `running` | ExOS admitted the step and may have sent it. The native operation ID is shown once it is known | No |
+| `succeeded` | The work ended and did what was asked | Yes |
+| `failed` | The work ended and did not | Yes |
+| `not_submitted` | A step that never started and never will, with a `reason` | Yes |
+| `denied` | A read or an operation of ExOS core was refused. A governed write never has this stage | Yes |
+| `indeterminate` | The work may have taken effect. ExOS never repeats it | Until it is reconciled |
+
+`pending`, `accepted` and `completed` are gone as stages. `pending` was `recorded`. `accepted` is `running` with a native operation ID. `completed` did not say whether the create had worked, so a caller had to look inside the result. A provider's own receipt keeps its stages (`claimed`, `accepted`, `completed`), which no gateway sees. In [batches](../add-batch-execution/design.md), `pending` is the name of an MCP answer and not a stage.
+
+A governed write that was not sent always ends as `not_submitted`, whoever or whatever stopped it, because the caller has to know one thing: nothing was created. The `reason` tells the cases apart.
+
+| `reason` | Cause |
+| --- | --- |
+| `approval_denied` | The approver said no |
+| `expired` | It had not started by the expiry |
+| `not_permitted` | The policy does not allow the plan or names nobody who could approve it, or a scope, the host entry, the grant or the approver's right was withdrawn |
+| `plan_refused` | The provider cannot plan it, for example because the image is unknown |
+| `provider_refused` | The provider or Incus certainly refused it before it had any effect |
+| `provider_unavailable` | The provider could not be asked |
+| `limit_exceeded`, `refusal_limit` | Too many writes of this caller wait, or it left too much [content of refused requests](../add-execution-journal/design.md#2-journal-every-action-and-response) |
+| `restarted` | ExOS restarted while it waited |
+
+`not_permitted` does not say what was missing. The journal has the rule and the document for the owner.
+
+**Where the reason is.** `reason` stands beside `stage` wherever the stage is `not_submitted`, and nowhere else: in the answers of `POST /executions` and `GET /executions/{id}`, in the snapshot, in the `execution` event, in each of their `steps` and in `governance`. For example:
+
+```json
+{
+  "execution_id": "ex_42", "stage": "not_submitted", "reason": "approval_denied",
+  "deadline": 1798335374543, "journal_sequence": 57,
+  "steps": [{ "step_id": "create", "stage": "not_submitted", "reason": "approval_denied" }]
+}
+```
+
+It has only the values above. A cause such as `no_approver` is in the journal alone.
+
+**The HTTP status of a governed write.** `POST /executions` answers `202` as soon as the write waits for its approval or has ended, and does not wait for the decision. It is `202` for every stage, also `not_submitted` and also when the submission is repeated, because the status says only that ExOS has recorded the request. `GET /executions/{id}` answers `200`. Reads and operations of ExOS core keep the statuses that they have.
+
+**State changes.** `awaiting_approval` is a new state of an execution in [the Eventful graph](../adopt-eventful-state-machines/design.md). No table is added.
+
+| Event | From | To | Journal entry |
+| --- | --- | --- | --- |
+| `await` | `recorded` | `awaiting_approval` | `approval_requested`, which then names the execution. The same write creates the approval |
+| `dispatch` | also `awaiting_approval` | `running` | `capability_intent`, which also consumes the approval |
+| `expire` | also `awaiting_approval` | `not_submitted` | `execution_not_submitted`, without a `reason`. It means `expired` |
+| `withhold` | `recorded`, `awaiting_approval` | `not_submitted` | `execution_not_submitted` with a `reason` |
+| `void` | `running` | `not_submitted` | `capability_outcome` with `"submitted": false` and a `reason` |
+
+An approval that is still pending when its write ends is closed in the same transaction, and a denial ends the write in the transaction that records it. An execution keeps at most four entries, which is what the projection accepts: receipt, approval request, intent and outcome. The sweep of overdue receipts and the snapshot's unfinished executions include `awaiting_approval`.
+
+`approval_requested` now concerns two readers. The submitter gets an `execution` event with the stage and nothing about the approval. An approver gets the `approval` event. An operator gets only the `approval` event, which also has the execution ID and the stage. Each reader therefore gets one event for each sequence on the target's feed, and a reconnect after that sequence loses none.
 
 ### 5. Prepare, approve and submit one exact plan
 
@@ -342,7 +400,91 @@ Execution has three steps.
 
 Moving an alias after approval therefore cannot change what reaches Incus. If the approved fingerprint is no longer available, the submission fails without falling back to the alias.
 
-**Approvals.** An approval binds the approver, principal, target, enrollment generation, operation, plan digest and expiry, and is single-use. The approver must be authorized by the host's active policy. A requester cannot approve their own request. When a step needs approval, ExOS persists the request, preview, plan digest and expiry under its execution ID, then emits an approval-requested event. Macus or Opsmaru displays that preview to an authenticated human and relays their signed approve or deny decision for that execution and step. ExOS verifies the approver and plan, records the decision, and rechecks current authority and expiry before admitting the step. Denial or expiry closes the step without provider submission. After a gateway restart, the prompt and outcome can be reconstructed from ExOS.
+**Approvals.** An approval binds the approver, principal, target, enrollment generation, operation, plan digest and expiry, and is single-use. The active policy must name the approver. A requester cannot approve their own request. When a step needs approval, ExOS records the request with its sealed preview, digest and expiry, then emits an event. Macus or Opsmaru shows the preview to an authenticated person and relays the signed decision. ExOS verifies the approver and the plan, records the decision, and rechecks current authority and expiry before it admits the step. An approved step starts at once, without another call from the agent.
+
+The request expires after five minutes or at the submission's signed deadline, whichever is earlier. The create must have started by then. Nothing extends it.
+
+#### What the owner decides on
+
+An approver finds a waiting request in the feed or in the `GET /executions` snapshot. The item has `sequence`, `execution_id`, `step_id`, `operation_id`, `contract_version`, `plan_sha256` and `expires_at`. The preview is sealed content at `GET /journal/{sequence}/content`, which the gateway opens with its reader key. For a create it holds:
+
+```json
+{
+  "gateway": "macus", "principal": "agent:build", "target": "tgt_7c1f9e",
+  "operation_id": "incus_instance_create", "contract_version": "1", "effects": "destructive",
+  "approval_id": "ex_42", "expires_at": 1798335374543,
+  "preview": {
+    "project": "agents", "name": "build-42", "type": "container", "start": true,
+    "image": { "remote": "images", "fingerprint": "…" },
+    "profiles": ["default"], "networks": ["agents0"],
+    "config": { "limits.cpu": "2", "limits.memory": "1GiB" },
+    "devices": { "root": { "type": "disk", "path": "/", "pool": "default" } },
+    "restricted": { "config": [], "devices": [] },
+    "omitted": { "config": ["cloud-init.user-data", "environment.DB_PASSWORD"], "devices": {} }
+  }
+}
+```
+
+- **Values that may be passwords are named, not shown.** `config` and `devices` are the expanded ones, and follow the rule for [reads](#9-read-instances-without-a-plan-or-receipt): known harmless keys have their value, and `omitted` names all others. The path of a host directory or device is shown as well, because the policy judges it.
+- **The agent's input is not in the preview.** Today's preview of a governed write has the complete input, and with it every password that the agent sent. It also has the provider's digest of the plan. That is a plain SHA-256, so a reader could test a guess at a password with it. Both go.
+- **`plan_sha256` still covers everything**: the complete input and plan with the hidden values, the preview, the requester, the execution and the expiry. What starts is what was approved, also where the approver saw only a name. It is keyed, so it confirms no guess. It is the only plan digest that a gateway, the feed or the journal gets.
+- **The provider makes the preview.** `POST /provider/plans` returns it beside `plan`, `digest`, `effects` and `guard`, so ExOS core needs no list of Incus keys. A provider that returns none gets no approval request.
+
+#### The decision
+
+`POST /executions/{id}/approvals` has exactly these three fields. `decision` is `approve` or `deny`.
+
+```json
+{ "step_id": "create", "plan_sha256": "9c1f…", "decision": "approve" }
+```
+
+The gateway signs it with the scope `approvals.decide` as the person who decided. It signs that scope only for a person whom it authenticated for this decision, never for an agent, an MCP call or a schedule. ExOS cannot check that a person was there, which belongs to the trust assumptions of [decision 3](#3-keep-the-gateway-thin-and-let-exos-own-the-operations). On Macus the person is the owner.
+
+ExOS checks in this order, inside one journal transaction:
+
+| Case | Answer |
+| --- | --- |
+| The body is not exactly these fields and values | `400 invalid_decision` |
+| The scope is there, and this approver already made this decision on this plan | `200`, the same as the first time. Nothing new is decided |
+| The scope is missing, the execution is unknown, on another target or from another gateway, it is not a governed write or was never up for approval, the policy does not name the caller, or the caller is the requester | `403 approval_refused` |
+| Another step or `plan_sha256` | `409 plan_mismatch`. The request keeps waiting |
+| Somebody decided already, differently or as another approver | `409 already_decided`, with the recorded decision in `error.decision` |
+| The request expired, or the write ended or can no longer run | `409 approval_closed` |
+| `approve`, but the policy no longer allows this plan | `409 plan_not_allowed`. The write ends as `not_submitted` |
+| Otherwise | `200` with `{"execution_id": "…", "step_id": "create", "decision": "approve"}` |
+| The journal cannot be read or written | `503`, retryable, as on every route |
+
+- **One answer for everybody who may not decide.** `403 approval_refused` is always the same body and does not say which case it was, so nobody can find out which executions exist. The journal records the case.
+- **The first decision is final.** An approval starts the create, so there is nothing to take back, and a denial has ended it. A new request needs a new submission.
+- **After a lost answer the gateway sends the same decision again**, with a fresh assertion. It gets `200` if the first one was recorded, also after the expiry or a restart. ExOS compares the stored digest for that and needs no key. `200` says that the decision is recorded, not that the create worked. That is in the feed and the status.
+- **Two approvers at once** are taken one after the other. The second gets `409 already_decided`, also if both agree.
+
+#### Who may approve
+
+Today the host configuration must name an approver as well as the policy, and an approver whom only the policy names sees no request. The metadata of `approval_requested` holds only a keyed digest of the project, not its name. For governed writes this changes:
+
+- The policy alone names approvers. Every active document must name them for the target, operation and project, as today.
+- To find out whether an approver may see a request, ExOS computes the digest for each project that the policy gives this approver, and compares. The entry stays as it is, and no project name is added to the journal.
+- The approver sees the request in the feed and the snapshot, and can open this one preview, with the scope `approvals.decide` alone. This lasts while they can decide it. `journal.content.read` stays necessary for all other content.
+- Visibility is checked at each delivery, and a policy change counts as a change of read grants.
+- If the policy names nobody but the requester for this target, operation and project, nobody is asked. The write ends at once as `not_submitted` with the reason `not_permitted`, instead of waiting five minutes for nobody. ExOS checks this in the transaction that would record the request. The agent does not learn the cause. The journal has it for the owner, as `no_approver` in a `capability_denied` entry. That entry has the correlation ID and not the execution ID, so the submitter cannot read it. If the last approver is withdrawn while a request waits, the request expires as usual, because the owner can name another in that time.
+- Operations of ExOS core keep the approval entry in the host configuration.
+
+#### Restarts
+
+| What restarts | What happens |
+| --- | --- |
+| **The gateway** | Nothing is lost. The request waits in ExOS. The gateway reads the snapshot, opens the preview at its sequence and relays the decision for the same execution. It has to store nothing about it. The five minutes go on |
+| **ExOS** | Every write that waits ends. At start, before it serves a request, ExOS ends each one as `not_submitted` with the reason `restarted`, also one that was approved and had not started. Nothing was sent to Incus. The agent learns it from the status and asks again with a new idempotency key, and the owner approves again. A first decision that arrives after the restart gets `403 approval_refused`, because ExOS can no longer match the request to its approvers. The feed shows an operator that the request has ended |
+| **The provider** | A plan is valid only until the provider restarts. The provider refuses an older one, so the write ends as `not_submitted` with the reason `provider_refused` when it is approved. ExOS does not ask again by itself |
+
+ExOS cannot continue a waiting write, because it has the input and the plan only in memory. It stores both sealed to the gateway's key and cannot open them. The key of `plan_sha256` is also only in memory. The [journal's design](../add-execution-journal/design.md) expected provider plans to survive a restart with a random value of their own. This replaces that, and 2.16 corrects the sentence there.
+
+**Choices for the owner.** Merging this plan accepts them.
+
+- *A restart of ExOS ends the waiting requests.* The cost: the agent has to ask again, and the owner to approve again, for at most five minutes of waiting. Rejected: storing the input and the plan so that ExOS can read them. Passwords would then lie in its database next to the key that opens them, to save a repeat that is rare. The provider's plan would often be void as well, because the whole appliance restarts together.
+- *For governed writes the policy alone says who may approve.* The host's list would have to name the same person again and needs a new host generation for each change. The provisioner's baseline still limits who can be named, and the gateway signs `approvals.decide` only for a person. The cost: on a host with one policy document (`standalone`), a mistake in it is enough to name a wrong approver. Rejected: naming approvers in both places, and copying the project's name into the journal.
+- *Nobody is asked to approve a restricted setting that they cannot see.* Most hidden values, such as `environment.*` and `cloud-init.*`, act inside the instance, so the name is enough. `raw.*`, `volatile.*` and `linux.kernel_modules` can affect the host. A plan in which such a value, or an option of a restricted device, would be hidden ends as `not_submitted`, even if the policy lists the key. The cost: such an instance can be created only by the owner with the native client. Rejected: showing these values, because `raw.*` can also hold a password, and asking with the name alone, because the approver would sign what they do not know.
 
 The execution host’s database is authoritative for governed requests and requester identities, prepared plans, approval requests and decisions, step transitions, progress events, provider receipts and results (including indeterminate outcomes). Gateway routing records and UI caches can reference the execution ID. The native operator route and host-owned VM operations have their own audit sources.
 
@@ -350,7 +492,7 @@ The execution host’s database is authoritative for governed requests and reque
 
 The host makes two durable commits:
 
-1. **Execution record, before HTTP 202.** Uniquely claim (gateway, target generation, dispatch ID) for the request digest and authenticated principal. Return the same execution ID on an authorized repeat. Reject a different digest before preparing a plan. A new execution starts as `pending`.
+1. **Execution record, before HTTP 202.** Uniquely claim (gateway, target generation, dispatch ID) for the request digest and authenticated principal. Return the same execution ID on an authorized repeat. Reject a different digest before preparing a plan. A new execution starts as `recorded`.
 2. **Step receipt, at admission.** Uniquely claim (execution ID, step ID), bind the canonical plan digest and active policy identity, consume the verified approval when required, and record mutation intent in one transaction. Only the winner submits. Duplicate deliveries or workers observe the recorded state. A crash after this commit may leave the native outcome indeterminate.
 
 Persist the native operation ID as soon as available. Reconcile with that ID or other evidence tying the observed effect to this specific dispatch. A matching project and instance name alone cannot establish who created it. Without attributable evidence keep the outcome indeterminate and never resubmit automatically.
@@ -366,8 +508,31 @@ Publish a reconciliation window. Retain unfinished and indeterminate executions,
 | The operation is listed for this caller | Policy | The same |
 | Contract's schema and the size limit of 64 KiB, with the project always named | Provider's contract | Before anything is recorded |
 | The whole plan: image, profiles, network, config, devices and limits | Policy | Before the approval request, at the decision and at admission |
-| Approval of exactly this plan, by another principal whom both the policy and the host name | Approver | At admission |
+| Approval of exactly this plan, by another principal whom the policy names | Approver | At admission |
 | Restricted certificate and project | Incus | Before the plan and before the submission |
+
+**A repeated submission is looked up first.** ExOS looks for the dispatch ID before it checks the scopes, the host entry, the policy, the project or the contract. This holds for every submission, not only for writes.
+
+| The dispatch ID | Answer |
+| --- | --- |
+| Recorded for this caller, target and content, and the caller may read it | The execution. This needs no permission to submit, so it also works after the grant was withdrawn or the operation went away |
+| The same, but the caller may no longer read it | `403 execution_not_readable`, without the execution's ID or stage |
+| Used for another caller, target or content, or its history was removed | `409 dispatch_conflict`, as today. It says that the ID was used, and not by whom. The gateway chooses random IDs, so an agent cannot search for them |
+| Not used | The checks above |
+
+Only the original caller with the original bytes can get `execution_not_readable`. The body has a nonce that nobody else knows.
+
+`403 execution_forbidden` on `POST /executions` therefore means that ExOS has recorded nothing under this dispatch ID. A gateway may tell the agent so, with one limit: an earlier delivery that is still on its way can be recorded until its own signed deadline. After that deadline the answer is final. Other refusals say nothing about earlier deliveries.
+
+Today the check of the read right comes first and gives `execution_forbidden`, and so does a result that is withheld after a read has run. Both change to `execution_not_readable`.
+
+If one of the first three checks fails before anything is recorded, the answer is always the same, and there is no execution:
+
+```json
+{ "error": { "code": "execution_forbidden", "retryable": false } }
+```
+
+The status is `403`. This covers a missing scope, a project that the policy or the host does not allow, and an operation that is not listed for the caller, does not exist or has another contract version. The gateway can therefore say only that ExOS does not allow this. The journal has the refused request for the owner. A caller who may create in at least one project can also get `400 project_required`, which names those projects, and `400 invalid_input`.
 
 **Choices for the owner.** Merging this plan accepts them, the one on [agents connected later](#1-select-one-generic-policy-mode-per-deployment) and the one on [refused requests](../add-execution-journal/design.md#2-journal-every-action-and-response).
 

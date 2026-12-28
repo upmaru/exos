@@ -133,7 +133,7 @@ Governed create SHALL accept optional host and network grants with optional expi
 
 ### Requirement: Requesting and giving up egress
 
-ExOS SHALL provide `incus_instance_egress_request` and `incus_instance_egress_release` to gateway agents through the governed execution resource, with the same target selection, idempotency key, durable receipt, approvals and outcome stages as governed create. It SHALL provide `incus_instance_egress_list` as a registered read that needs a policy grant and changes nothing. The plan SHALL bind the instance, canonical destinations, expiries, effective decisions and the digests of the resulting ACL rule set and proxy allowlist. An admitted grant SHALL take effect on the running instance without a restart. ExOS SHALL update the ACL with a conditional request and SHALL NOT resend it after a lost reply. ExOS SHALL record `completed` only when reads of both the ACL and the proxy allowlist report the admitted revision, or a later one that still contains the step's grants, and the step SHALL stay `indeterminate` until then.
+ExOS SHALL provide `incus_instance_egress_request` and `incus_instance_egress_release` to gateway agents through the governed execution resource, with the same target selection, idempotency key, durable receipt, approvals and outcome stages as governed create. It SHALL provide `incus_instance_egress_list` as a registered read that needs a policy grant and changes nothing. The plan SHALL bind the instance, canonical destinations, expiries, effective decisions and the digests of the resulting ACL rule set and proxy allowlist. An admitted grant SHALL take effect on the running instance without a restart. ExOS SHALL update the ACL with a conditional request and SHALL NOT resend it after a lost reply. ExOS SHALL record `succeeded` only when reads of both the ACL and the proxy allowlist report the admitted revision, or a later one that still contains the step's grants, and the step SHALL stay `indeterminate` until then.
 
 #### Scenario: Agent asks for a new host
 
@@ -148,7 +148,7 @@ ExOS SHALL provide `incus_instance_egress_request` and `incus_instance_egress_re
 #### Scenario: Lost reply during an ACL update
 
 - **WHEN** the reply to an admitted ACL update is lost
-- **THEN** ExOS reads the ACL and the proxy allowlist, records `completed` only if both report the admitted state, and otherwise keeps the step `indeterminate` without resending the ACL update
+- **THEN** ExOS reads the ACL and the proxy allowlist, records `succeeded` only if both report the admitted state, and otherwise keeps the step `indeterminate` without resending the ACL update
 
 #### Scenario: ACL applied while the proxy holds the old allowlist
 
