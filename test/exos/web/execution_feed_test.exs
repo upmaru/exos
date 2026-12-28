@@ -605,8 +605,10 @@ defmodule ExOS.Web.ExecutionFeedTest do
     end
 
     test "ends when all access is withdrawn", %{key: key, next: next} do
+      # The caller's own executions are of a provider's operation and need only the scope.
       grants(Executions, %{})
-      refused(read(key, "owner", next), 403, "execution_forbidden")
+      refused(read(key, "owner", next), 410, "snapshot_expired")
+      refused(read(key, "owner", next, %{"scopes" => []}), 403, "execution_forbidden")
     end
 
     test "ends when the operator grant is withdrawn, and a new one shows less", %{key: key} do

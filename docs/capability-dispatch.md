@@ -4,6 +4,8 @@ Trusted Elixir adapters can describe and invoke registered reads and approved de
 
 [HTTP execution intake](execution-intake.md) dispatches reads and [independently approved inline writes](execution-intake.md#approved-writes) after committing a unique receipt. It checks both intake and capability grants. Destructive operations still require the trusted local approval flow. The gateway cannot supply an approval in the submission.
 
+This page is about the capabilities of ExOS core. A [read of a provider](execution-intake.md#reads-of-a-provider) is not registered here and needs no host grant. It uses the same slots, time limit and journal entries.
+
 ## Register a capability
 
 Implement `ExOS.Capability` and call `ExOS.Capability.Registry.register(MyRead)` from trusted host code. The registry binds the module privately to its validated `descriptor/0`. Return the public fields below. Only `usage` and `governed` are optional.
@@ -167,7 +169,7 @@ Use the existing [execution journal](../openspec/changes/add-execution-journal/d
 
 The journal is the source of truth for approval state. The `capability_approvals` projection links the request, decision and any consuming intent to their journal sequences. Each update commits with its event.
 
-Each dispatch has one correlation ID. Entries include sequence, time and known gateway, principal and target. Decisions about [governed operations](#governed-operations) name the [policy](deployment-policy.md#at-admission) that made them. Metadata holds only identifiers and decisions, never argument values, grants, results or exception messages.
+Each dispatch has one correlation ID. Entries include sequence, time and known gateway, principal and target. Decisions about [governed operations](#governed-operations) name the [policy](deployment-policy.md#at-admission) that made them. Metadata holds only identifiers and decisions, never argument values, grants, results or exception messages. The one exception is the project of a provider's read, which its intent names under `project`.
 
 ### Sealed content
 
@@ -175,9 +177,19 @@ Arguments and results are stored as content sealed to the gateway's [reader key]
 
 - A local call keeps its operation, version and input with the intent or denial. A gateway's signed submission has its own `request` entry.
 - `approval_requested` and `approval_decided` keep the preview.
-- `capability_outcome` keeps the complete result. ExOS returns a result only after this entry commits.
+- `capability_outcome` keeps the complete result, except for a [provider's read](#results-of-provider-reads). ExOS returns a result only after this entry commits.
 
 Without a reader key a call or dry run returns `:reader_key_unavailable` before its intent. If the key is withdrawn while a handler runs, the outcome entry is marked `withheld` and the caller gets `:failed` for a read or `:indeterminate` for a destructive operation.
+
+#### Results of provider reads
+
+An agent can read often, and a result can have 256 KiB. Stored results would push older content out of the [limited space](linux-bootstrap.md#journal-storage), such as the request of an earlier create. So the outcome of a provider's read has no sealed content. Its metadata has the result's size and a digest:
+
+```json
+"result": {"length": 5120, "sha256": "9c1f…"}
+```
+
+Whoever has a copy of the result and can open the sealed request can check that the copy is genuine. The digest is the SHA-256 of these bytes: `exos-read-result/1`, a zero byte, the `nonce` of the request, a zero byte and the result as JSON. `length` counts the bytes of that JSON. It has no whitespace, and the keys of every object are in the order of their bytes. The [code](../lib/exos/providers/reads.ex) is short. The nonce is sealed, so the digest does not confirm a guess at the result.
 
 | Event | When it is written |
 | --- | --- |

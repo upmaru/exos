@@ -4,7 +4,8 @@ defmodule ExOS.Journal.Visibility do
 
   | Reader | Entries | Content |
   | --- | --- | --- |
-  | Submitter | Their own executions | Their own requests and results |
+  | Submitter with the host's `read_own` | Their own executions | Their own requests and results |
+  | Any other submitter | Their own executions of provider operations | The same of these |
   | Assigned approver | An approval request they can decide now | With `journal.content.read` |
   | Operator | Every entry on the target | With `journal.content.read` |
 
@@ -37,13 +38,13 @@ defmodule ExOS.Journal.Visibility do
     access = %__MODULE__{
       caller: a,
       operator: configured or Governance.operator_reader?(a),
-      own: Executions.readable?(a),
+      own: own(a),
       approver: approver?(a),
       content: content_granted?(a),
       host: configured and match?({:ok, %{host_id: host}} when host == a.target, Keys.current())
     }
 
-    if access.operator or access.own or access.approver,
+    if access.operator or access.own != false or access.approver,
       do: {:ok, access},
       else: {:error, :forbidden}
   end
@@ -66,22 +67,44 @@ defmodule ExOS.Journal.Visibility do
   def execution?(%__MODULE__{caller: a} = access, %Execution{} = record) do
     record.target == a.target and
       (access.operator or
-         (access.own and record.gateway == a.gateway and record.principal == a.principal))
+         (record.gateway == a.gateway and record.principal == a.principal and
+            covered?(access.own, record)))
   end
 
   def execution?(_, nil), do: false
+
+  # Which of its own executions the caller may read.
+  defp own(a) do
+    cond do
+      Executions.readable?(a) -> :all
+      Executions.governed_readable?(a) -> :governed
+      true -> false
+    end
+  end
+
+  # Whether that covers this one.
+  defp covered?(:all, _), do: true
+  defp covered?(:governed, record), do: Execution.governed?(record)
+  defp covered?(false, _), do: false
 
   @doc "A query for the executions that `execution?/2` allows."
   @spec executions(t()) :: Ecto.Query.t()
   def executions(%__MODULE__{caller: a} = access) do
     target = from x in Execution, where: x.target == ^a.target
+    own = where(target, [x], x.gateway == ^a.gateway and x.principal == ^a.principal)
 
     cond do
       access.operator -> target
-      access.own -> where(target, [x], x.gateway == ^a.gateway and x.principal == ^a.principal)
+      access.own == :all -> own
+      access.own == :governed -> governed(own)
       true -> where(target, [x], false)
     end
   end
+
+  @doc "Narrows a query to what `ExOS.Executions.Execution.governed?/1` accepts."
+  @spec governed(Ecto.Queryable.t()) :: Ecto.Query.t()
+  def governed(executions),
+    do: where(executions, [x], fragment("instr(?, '.') = 0", x.operation_id))
 
   @doc "Whether the caller may read the entry's metadata."
   @spec entry?(t(), Entry.t()) :: boolean()
@@ -121,11 +144,11 @@ defmodule ExOS.Journal.Visibility do
   defp on_target?(access, %{target: nil}), do: access.operator and access.host
   defp on_target?(_, _), do: false
 
-  defp own?(%{own: true, caller: a}, entry, %{"execution_id" => id}) do
+  defp own?(%{own: own, caller: a}, entry, %{"execution_id" => id}) when own != false do
     with true <- entry.gateway == a.gateway and entry.principal == a.principal,
          %Execution{} = record <- Projection.checked(Execution, id) do
       record.principal == a.principal and record.gateway == a.gateway and
-        record.target == a.target
+        record.target == a.target and covered?(own, record)
     else
       _ -> false
     end

@@ -2,7 +2,7 @@
 
 Deployment policy says which governed operations a caller may run on a host, and on what. It is an allowlist: ExOS refuses anything a policy does not list.
 
-**Status.** The [document format](../lib/exos/policy/document.ex), its [evaluation](../lib/exos/policy.ex) and [verified activation](../lib/exos/policy/store.ex) exist as library code, and the [dispatcher](#at-admission) enforces the active policy for [governed capabilities](capability-dispatch.md#governed-operations). ExOS ships no governed provider yet, so only test fixtures use it. Core capabilities keep using their [host grants](capability-dispatch.md) and never read this policy.
+**Status.** The [document format](../lib/exos/policy/document.ex), its [evaluation](../lib/exos/policy.ex) and [verified activation](../lib/exos/policy/store.ex) exist as library code, and the [dispatcher](#at-admission) enforces the active policy for [governed capabilities](capability-dispatch.md#governed-operations). It also decides on every [read of a provider](execution-intake.md#reads-of-a-provider), without a host grant. Core capabilities keep using their [host grants](capability-dispatch.md) and never read this policy.
 
 ## Modes
 
@@ -96,6 +96,8 @@ Each decision puts the policy's identity in the metadata of its [journal entry](
 | `enrolled`, `standalone` | `issuer`, `revision` and `digest` |
 
 The entries are `approval_requested`, `approval_decided`, `capability_intent`, `capability_outcome` and a `capability_denied` that the policy caused. The outcome repeats the identity of its intent. The two approval entries also name the policy installation, because a mode change ends them. A denial adds `policy_reason` and, if one document was at fault, `policy_layer`. Without a usable policy it has only the reason, such as `clock_unreliable`. The caller gets `unavailable`, or `approval_required` if an approval is missing or no longer counts.
+
+A [read of a provider](execution-intake.md#reads-of-a-provider) that the policy refuses before there is an execution gets a `refusal` entry with the same fields. The project that the caller asked for is only in the sealed `request` entry beside it.
 
 Entries of core capabilities have no `policy` field. Readers must accept that.
 
