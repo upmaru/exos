@@ -22,6 +22,16 @@ let
     target = "local";
     label = "other";
   };
+  # With a bundle, the second provider offers the operation of the first for the same target.
+  otherBundle = pkgs.runCommand "exos-other-bundle" { } ''
+    RELEASE_COOKIE=build RELEASE_DISTRIBUTION=none RELEASE_TMP="$TMPDIR" \
+      ${package}/bin/exos_test eval 'ExOS.TestProvider.package("exos-other", System.fetch_env!("out"))'
+  '';
+  # The next release of the first provider.
+  upgrade = package.overrideAttrs {
+    version = "0.2.0";
+    postPatch = "substituteInPlace mix.exs --replace-fail 0.1.0 0.2.0";
+  };
 
   # Whether NixOS accepts a set of providers beside another module. The first use is the
   # control.
@@ -78,6 +88,16 @@ pkgs.testers.runNixOSTest {
       exos-other.enable = lib.mkForce false;
       exos-stray.enable = lib.mkForce false;
     };
+    specialisation.conflict.configuration.services.exos.providers = {
+      exos-other.bundle = "${otherBundle}";
+      exos-stray.enable = lib.mkForce false;
+    };
+    specialisation.upgraded.configuration.services.exos.providers = {
+      exos-test.package = lib.mkForce upgrade;
+      exos-test.bundle = lib.mkForce "${upgrade}/share/exos/providers/exos-test";
+      exos-other.enable = lib.mkForce false;
+      exos-stray.enable = lib.mkForce false;
+    };
     system.switch.enable = true;
 
     users.users.mallory.isNormalUser = true;
@@ -99,14 +119,16 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import hashlib
     import json
+    import shlex
 
     first = "/run/exos-providers/exos-test"
     second = "/run/exos-providers/exos-other"
 
-    def ask(user, directory, route="health"):
+    def ask(user, directory, route="health", *body):
         return machine.succeed(
-            f"runuser -u {user} -- ${ask} {directory}/http.sock /provider/{route}"
+            f"runuser -u {user} -- ${ask} {directory}/http.sock /provider/{route} {shlex.join(body)}"
         ).strip()
 
     def show(unit, name):
@@ -116,6 +138,20 @@ pkgs.testers.runNixOSTest {
         """The groups that the kernel holds for the running process."""
         status = machine.succeed(f"grep ^Groups: /proc/{show(unit, 'MainPID')}/status")
         return {machine.succeed(f"getent group {gid} | cut -d: -f1").strip() for gid in status.split()[1:]}
+
+    def switch(generation):
+        machine.succeed(f"/run/booted-system/specialisation/{generation}/bin/switch-to-configuration test")
+        machine.wait_for_unit("exos.service")
+
+    def core_log():
+        """Prints what the running core has logged since it started."""
+        return f"journalctl -b -o cat _SYSTEMD_INVOCATION_ID={show('exos', 'InvocationID')}"
+
+    def wait_for_report(name, state):
+        """Waits until `state` is the last thing that the running core said about a provider."""
+        machine.wait_until_succeeds(
+            f"{core_log()} | grep -F 'Provider {name} ' | tail -n 1 | grep -F '{state}'", timeout=60
+        )
 
     machine.wait_for_unit("exos.service")
     for name, directory in [("exos-test", first), ("exos-other", second)]:
@@ -131,6 +167,9 @@ pkgs.testers.runNixOSTest {
                 f"{directory}/http.sock {name}:{name} 660",
                 f"/var/lib/{name} {name}:{name} 700",
             ])
+
+    with subtest("ExOS activates the provider from its entry, its package and its live manifest"):
+        wait_for_report("exos-test", "is active")
 
     with subtest("ExOS can open every provider socket"):
         t.assertLessEqual({"exos-test", "exos-other"}, groups_of("exos"))
@@ -210,11 +249,56 @@ pkgs.testers.runNixOSTest {
         ]:
             machine.fail(f"runuser -u {user} -- ls /var/lib/{directory}")
 
+    with subtest("ExOS follows a provider that hangs, stops or starts late"):
+        wait_for_report("exos-test", "is active")
+        core = show("exos", "MainPID")
+        machine.succeed("systemctl kill -s STOP exos-test")
+        wait_for_report("exos-test", ":no_answer")
+        machine.succeed("systemctl kill -s CONT exos-test")
+        wait_for_report("exos-test", "is active")
+        machine.succeed("systemctl stop exos-test")
+        wait_for_report("exos-test", ":not_sent")
+        t.assertEqual(show("exos", "MainPID"), core)
+
+        # A new core knows nothing about the provider until it answers.
+        machine.succeed("systemctl restart exos")
+        wait_for_report("exos-test", ":not_sent")
+        core = show("exos", "MainPID")
+        machine.fail(f"{core_log()} | grep -F 'is active'")
+        machine.succeed("systemctl start exos-test")
+        wait_for_report("exos-test", "is active")
+        t.assertEqual(show("exos", "MainPID"), core)
+
+    with subtest("A provider that runs with another target or generation is not active"):
+        override = "/run/systemd/system/exos-test.service.d"
+        for name, value in [("TARGET", "elsewhere"), ("GENERATION", "4")]:
+            machine.succeed(
+                f"mkdir -p {override}",
+                f"printf '[Service]\\nEnvironment=EXOS_PROVIDER_{name}={value}\\n' > {override}/test.conf",
+                "systemctl daemon-reload && systemctl restart exos-test",
+            )
+            wait_for_report("exos-test", ":binding_mismatch")
+            live = json.loads(ask("exos", first, "manifest"))
+            t.assertEqual(live[name.lower()], value)
+            machine.succeed(f"rm -r {override} && systemctl daemon-reload && systemctl restart exos-test")
+            wait_for_report("exos-test", "is active")
+
+    with subtest("Two providers with one operation for one target are both unavailable"):
+        switch("conflict")
+        for name, directory in [("exos-test", first), ("exos-other", second)]:
+            wait_for_report(name, ":conflict")
+            # It is not because one of them does not run.
+            machine.wait_until_succeeds(f"test -S {directory}/http.sock")
+            operations = json.loads(ask("exos", directory, "manifest"))["operations"]
+            t.assertEqual([one["operation_id"] for one in operations], ["echo"])
+        # Neither was active for a moment, and later rounds do not change that.
+        machine.sleep(12)
+        machine.fail(f"{core_log()} | grep -F 'is active'")
+
     with subtest("The next generation removes a disabled provider and restarts ExOS"):
         before = show("exos", "MainPID")
         guard = json.loads(ask("exos", first, "manifest"))["guard"]
-        machine.succeed("/run/booted-system/specialisation/without-other/bin/switch-to-configuration test")
-        machine.wait_for_unit("exos.service")
+        switch("without-other")
         machine.fail("systemctl is-active exos-other")
         machine.fail(f"test -e {second}")
         machine.fail("test -e /etc/exos/providers.d/exos-other.json")
@@ -224,5 +308,32 @@ pkgs.testers.runNixOSTest {
         t.assertNotIn("exos-other", groups_of("exos"))
         # The other provider was not touched. A restart would have changed its guard.
         t.assertEqual(json.loads(ask("exos", first, "manifest"))["guard"], guard)
+        # Without the conflict it is active again, and ExOS knows only this one.
+        wait_for_report("exos-test", "is active")
+        machine.fail(f"{core_log()} | grep -F 'Provider exos-other '")
+
+    with subtest("An upgraded provider is active with its new version"):
+        # Core does not submit yet, so the test does it in its place.
+        operation = {
+            "provider": "exos-test", "target": "local", "generation": "3",
+            "operation_id": "echo", "contract_version": "1",
+        }
+        plan = json.loads(ask("exos", first, "plans", json.dumps(operation | {"input": {"text": "kept"}})))
+        submission = operation | {
+            "execution_id": "execution", "step_id": "step", "policy": "test", "restricted": [],
+            "plan": plan["plan"], "guard": plan["guard"],
+        }
+        receipt = json.loads(ask("exos", first, "submissions", json.dumps(submission), plan["digest"]))
+        t.assertEqual(receipt["receipt"]["stage"], "completed")
+        t.assertEqual(receipt["receipt"]["result"], {"text": "kept"})
+
+        switch("upgraded")
+        wait_for_report("exos-test", "is active")
+        enabled = json.loads(machine.succeed("cat /etc/exos/providers.d/exos-test.json"))
+        live = json.loads(ask("exos", first, "manifest"))
+        t.assertEqual((enabled["version"], live["version"]), ("0.2.0", "0.2.0"))
+        # The new version still has the receipt of the old one.
+        step = hashlib.sha256(b'["execution","step"]').hexdigest()
+        t.assertEqual(json.loads(ask("exos", first, f"receipts/sha256:{step}")), receipt)
   '';
 }
