@@ -710,6 +710,14 @@ defmodule ExOS.Web.GovernedReadTest do
       policy([], 2)
       assert %{"execution_id" => ^id} = json_response(submit(key, body), 202)
 
+      # Without the scope it says only that something is recorded.
+      hidden = submit(key, body, %{"scopes" => ["executions.submit"]})
+      assert json_response(hidden, 403)["error"]["code"] == "execution_not_readable"
+      refute hidden.resp_body =~ id
+      stranger = submit(key, body, %{"principal" => "agent:other"})
+      assert json_response(stranger, 409)["error"]["code"] == "dispatch_conflict"
+
+      assert [{_, %{"governed" => "read"}}] = entries("execution_recorded")
       other = Map.put(body, "nonce", nonce())
       assert json_response(submit(key, other), 409)["error"]["code"] == "dispatch_conflict"
       refute_received {:asked, _}
@@ -824,7 +832,8 @@ defmodule ExOS.Web.GovernedReadTest do
       Process.sleep(max(deadline - now() + 50, 0))
       :sys.resume(Journal.Writer)
       conn = Task.await(task)
-      assert json_response(conn, 403)["error"]["code"] == "execution_forbidden"
+      # The read ran, so the answer may not claim that nothing is recorded.
+      assert json_response(conn, 403)["error"]["code"] == "execution_not_readable"
       refute conn.resp_body =~ @value
       assert [{_, %{"code" => "ok"}}] = entries("capability_outcome")
     end
@@ -847,6 +856,49 @@ defmodule ExOS.Web.GovernedReadTest do
     assert error["code"] == "limit_exceeded"
     send(provider, :finish)
     assert json_response(Task.await(first), 202)["result"]
+  end
+
+  test "a read that finds no free worker after its intent ends as failed", %{key: key} do
+    policy([grant()])
+    test = self()
+
+    # The write of the intent is the first change of the recorded execution.
+    fill = fn _, _, %{query: query}, _ ->
+      if query =~ ~s(UPDATE "executions") do
+        for _ <- 1..64,
+            {:ok, pid} <- [
+              Task.Supervisor.start_child(ExOS.DispatchWorkers, Process, :sleep, [:infinity])
+            ],
+            do: send(test, {:filled, pid})
+      end
+    end
+
+    :ok = :telemetry.attach("fill-workers", [:ex_os, :repo, :query], fill, nil)
+    on_exit(fn -> :telemetry.detach("fill-workers") end)
+    conn = submit(key, body("incus_instance_get", @get))
+    :telemetry.detach("fill-workers")
+    assert_received {:filled, first}
+
+    for pid <- [first | filled()],
+        do: Task.Supervisor.terminate_child(ExOS.DispatchWorkers, pid)
+
+    assert %{"stage" => "failed", "execution_id" => id, "error" => error} =
+             json_response(conn, 429)
+
+    assert error == %{"code" => "limit_exceeded", "retryable" => false}
+    assert %{"stage" => "failed"} = json_response(look(key, "/executions/" <> id), 200)
+    assert [_] = entries("capability_intent")
+    assert [{_, %{"code" => "limit_exceeded"}}] = entries("capability_outcome")
+    refute_received {:asked, _}
+    assert {:ok, _} = Replay.verify()
+  end
+
+  defp filled do
+    receive do
+      {:filled, pid} -> [pid | filled()]
+    after
+      0 -> []
+    end
   end
 
   test "a journal that cannot append refuses the read", %{key: key} do
@@ -872,7 +924,8 @@ defmodule ExOS.Web.GovernedReadTest do
   test "many large reads leave the content of an earlier create in the journal", context do
     %{key: key} = context
     create = {"incus_instance_create", "1", @get}
-    Application.put_env(:exos, Executions, %{{"macus", @agent, host_id()} => %{submit: [create]}})
+    listed = %{read_own: true, submit: [create]}
+    Application.put_env(:exos, Executions, %{{"macus", @agent, host_id()} => listed})
     created = body("incus_instance_create", @get)
     assert json_response(submit(key, created), 202)["stage"] == "recorded"
 

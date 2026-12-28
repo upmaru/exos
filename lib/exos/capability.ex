@@ -4,6 +4,7 @@ defmodule ExOS.Capability do
   The implementing module is the private binding. Every descriptor field is public.
   """
 
+  alias ExOS.CanonicalJSON
   alias ExOS.Capability.Schema
 
   @type context :: %{
@@ -26,6 +27,7 @@ defmodule ExOS.Capability do
   @type descriptor :: %{
           optional(:usage) => String.t(),
           optional(:governed) => true,
+          optional(:max_input_bytes) => pos_integer(),
           operation_id: String.t(),
           contract_version: String.t(),
           description: String.t(),
@@ -64,8 +66,10 @@ defmodule ExOS.Capability do
       String.trim(text) != "" and valid?(Map.delete(descriptor, :usage))
   end
 
-  def valid?(%{governed: governed} = descriptor),
-    do: governed == true and valid?(Map.delete(descriptor, :governed))
+  def valid?(%{governed: governed} = descriptor) do
+    governed == true and governed_input?(descriptor) and
+      valid?(Map.drop(descriptor, [:governed, :max_input_bytes]))
+  end
 
   def valid?(
         %{
@@ -90,6 +94,25 @@ defmodule ExOS.Capability do
   end
 
   def valid?(_), do: false
+
+  # The host allows a governed write per project, and the caller chooses the rest of its
+  # input. The contract therefore has to name the project and limit the size.
+  defp governed_input?(%{effects: :destructive} = descriptor) do
+    descriptor.resource_fields == ["project"] and
+      Map.get(descriptor, :max_input_bytes) in 1..1_048_576
+  end
+
+  defp governed_input?(descriptor), do: not is_map_key(descriptor, :max_input_bytes)
+
+  @doc "Whether `input` fits the contract: its schema and, if it has one, its size limit."
+  @spec accepts?(descriptor(), term()) :: boolean()
+  def accepts?(descriptor, input) do
+    Schema.accepts?(descriptor.input_schema, input) and
+      case descriptor do
+        %{max_input_bytes: max} -> byte_size(CanonicalJSON.encode!(input)) <= max
+        _ -> true
+      end
+  end
 
   defp effects?(%{
          effects: :read_only,

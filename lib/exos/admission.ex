@@ -38,13 +38,11 @@ defmodule ExOS.Admission do
   alias ExOS.{Assertion, Journal}
   alias ExOS.Assertion.Headers
   alias ExOS.Gateway.{Keys, Seed}
-  alias ExOS.Journal.{Content, Writer}
+  alias ExOS.Journal.{Content, Routed, Writer}
 
   # The largest body of a refused or a provider request that is kept. No operation contract
   # bounds either.
-  @max_body 65_536
-
-  @safe_methods ~w(GET HEAD OPTIONS)
+  @max_body Routed.max_body()
 
   defmodule Request do
     @moduledoc "What `forward_auth` delivers: the assertion, the forwarded request line and the original headers."
@@ -373,7 +371,7 @@ defmodule ExOS.Admission do
 
   defp gateway_key(_, _), do: nil
 
-  defp changes?(assertion, {:provider, _, _}), do: assertion.method not in @safe_methods
+  defp changes?(assertion, {:provider, _, _}), do: Routed.changes?(assertion.method)
   defp changes?(_, {:context, _}), do: false
 
   # The request target if it has a query. Metadata has the path of any other.

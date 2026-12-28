@@ -2,10 +2,10 @@ defmodule ExOS.Lifecycle.RecordsTest do
   @moduledoc "Executions, approvals and policy installations move with their entry or not at all."
   use ExOS.DataCase
 
-  import ExOS.JournalFixtures, only: [append: 3, execution: 3, tip: 0]
+  import ExOS.JournalFixtures, only: [append: 3, execution: 3, execution: 5, tip: 0]
 
   alias ExOS.Capability.{Approval, Audit}
-  alias ExOS.Executions.Execution
+  alias ExOS.Executions.{Execution, Unsent}
   alias ExOS.{Journal, Lifecycle, UUIDv7}
   alias ExOS.Journal.{Entry, Projection, Replay, Writer}
   alias ExOS.Policy.Installation
@@ -21,10 +21,34 @@ defmodule ExOS.Lifecycle.RecordsTest do
 
   defp recorded, do: Repo.get!(Execution, execution("dispatch", 100, []))
 
-  defp approval(state) do
-    id = UUIDv7.generate()
+  defp governed do
+    more = %{"governed" => "write"}
+    Repo.get!(Execution, execution("d" <> UUIDv7.generate(), 100, [], 9_000_000_000_000, more))
+  end
+
+  # A write that waits, with its approval in this state.
+  defp waiting(state) do
+    %{id: id} = governed()
+    _ = approval(state, id, Map.merge(@identity, %{"execution_id" => id, "step_id" => "step"}))
+    Repo.get!(Execution, id)
+  end
+
+  defp ask(%Execution{id: id} = record, more \\ %{}) do
+    ids = %{"approval_id" => id, "execution_id" => id, "step_id" => "step"}
+    times = %{"issued_at" => 100, "expires_at" => 9_000_000_000_000, "plan_sha256" => @plan}
+    metadata = Enum.reduce([ids, times, more], @identity, &Map.merge(&2, &1))
+
+    with {:ok, moved} <- move(record, "approval_requested", metadata) do
+      request = Projection.load(Approval, metadata["approval_id"])
+      if request, do: Repo.insert!(request)
+      {:ok, moved}
+    end
+  end
+
+  defp approval(state, id \\ UUIDv7.generate(), more \\ %{}) do
     m = %{"approval_id" => id, "plan_sha256" => @plan}
     request = Map.merge(m, %{"issued_at" => 100, "expires_at" => 9_000_000_000_000})
+    request = Map.merge(request, more)
     source = append("approval_requested", request, 100)
 
     if state == "approved" do
@@ -64,6 +88,12 @@ defmodule ExOS.Lifecycle.RecordsTest do
 
     [
       {execution, "running", "capability_intent", &intent(&1, %{})},
+      {governed(), "awaiting_approval", "approval_requested", &ask/1},
+      {governed(), "not_submitted", "execution_not_submitted",
+       &Unsent.finish(&1, "plan_refused", 100)},
+      {waiting("approved"), "not_submitted", "execution_not_submitted",
+       &Unsent.finish(&1, "restarted", 100)},
+      {waiting("approved"), "running", "capability_intent", &intent(&1, %{})},
       {decided, "expired", "approval_expired", &move(&1, "approval_expired", expired)},
       {installation(), "ended", "transition",
        &Lifecycle.transition_in_transaction(&1, :system, "end")}
@@ -154,6 +184,69 @@ defmodule ExOS.Lifecycle.RecordsTest do
     assert {:error, :journal_unavailable} = outcome.(other.sequence)
     assert state(record) == running
     assert {:ok, {%{current_state: "succeeded", lock_version: 3}, _}} = outcome.(entry.sequence)
+  end
+
+  describe "a governed write" do
+    test "that ends closes its open request in the same write, or neither ends" do
+      write = waiting("pending")
+      before = tip()
+
+      Repo.query!("""
+      CREATE TRIGGER late BEFORE UPDATE ON executions WHEN NEW.current_state = 'not_submitted'
+      BEGIN SELECT RAISE(ABORT, 'no space'); END
+      """)
+
+      finish = fn -> Writer.run(fn -> Unsent.finish(write, "restarted", 100) end) end
+      assert {:error, _} = finish.()
+      assert state(write) == write
+      assert Repo.get!(Approval, write.id).current_state == "pending"
+      assert tip() == before
+
+      Repo.query!("DROP TRIGGER late")
+      assert {:ok, %{current_state: "not_submitted", reason: "restarted"}} = finish.()
+      assert Repo.get!(Approval, write.id).current_state == "expired"
+      assert tip() == before + 2
+      assert {:ok, _} = Replay.verify()
+    end
+
+    test "that started or ended is not ended again" do
+      write = waiting("approved")
+      {:ok, {running, _}} = Writer.run(fn -> intent(write, %{}) end)
+      before = tip()
+
+      for reason <- ["restarted", "expired"],
+          do: Writer.run(fn -> Unsent.finish(running, reason, 100) end)
+
+      assert state(write) == running
+      assert tip() == before
+    end
+
+    test "runs only after it waited, and never ends as denied" do
+      write = governed()
+      denied = %{"execution_id" => write.id, "code" => "unavailable"}
+      assert {:error, :journal_unavailable} = Writer.run(fn -> intent(write, %{}) end)
+      move = fn -> move(write, "capability_denied", denied) end
+      assert {:error, :journal_unavailable} = Writer.run(move)
+      assert state(write) == write
+    end
+
+    test "waits only for its own request, and nothing else can wait" do
+      write = governed()
+
+      for wrong <- [
+            %{"approval_id" => UUIDv7.generate()},
+            %{"operation_id" => "other"},
+            %{"contract_version" => "2"},
+            %{"step_id" => "other"}
+          ] do
+        assert {:error, :journal_unavailable} = Writer.run(fn -> ask(write, wrong) end)
+      end
+
+      assert state(write) == write
+      core = recorded()
+      assert {:error, :journal_unavailable} = Writer.run(fn -> ask(core) end)
+      assert state(core) == core
+    end
   end
 
   # Such an entry could only come from a defect. It must not become a state.

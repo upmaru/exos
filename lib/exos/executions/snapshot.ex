@@ -22,7 +22,7 @@ defmodule ExOS.Executions.Snapshot do
   @recent 64
   @ttl_ms 300_000
   @before_all "00000000-0000-7000-8000-000000000000"
-  @unresolved ~w(recorded running indeterminate)
+  @unresolved ~w(recorded awaiting_approval running indeterminate)
 
   @type t :: %{
           sequence: non_neg_integer(),

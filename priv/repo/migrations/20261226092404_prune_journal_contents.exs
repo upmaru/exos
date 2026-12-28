@@ -21,10 +21,14 @@ defmodule ExOS.Repo.Migrations.PruneJournalContents do
     CREATE INDEX journal_contents_size ON journal_contents(journal_sequence, octet_length(sealed))
     """
 
+    # Overdue work that never started. The approval has the expiry of a waiting write.
     execute "CREATE INDEX executions_recorded ON executions(deadline) WHERE current_state = 'recorded'"
+
+    execute "CREATE INDEX executions_awaiting ON executions(id) WHERE current_state = 'awaiting_approval'"
   end
 
   def down do
+    execute "DROP INDEX executions_awaiting"
     execute "DROP INDEX executions_recorded"
     execute "DROP INDEX journal_contents_size"
     execute "DROP TRIGGER journal_contents_no_delete"

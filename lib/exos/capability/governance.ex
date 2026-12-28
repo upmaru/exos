@@ -16,6 +16,7 @@ defmodule ExOS.Capability.Governance do
 
   alias ExOS.{CanonicalJSON, Capability, Journal, Policy, Repo}
   alias ExOS.Capability.{Approval, Budget}
+  alias ExOS.Capability.Policy, as: HostPolicy
   alias ExOS.Journal.Entry
   alias ExOS.Policy.{Request, Store}
 
@@ -43,6 +44,23 @@ defmodule ExOS.Capability.Governance do
     do: Policy.listed?(policy, caller, descriptor.operation_id)
 
   defp listed?(_, _, _), do: false
+
+  @doc """
+  The projects in which this caller may ask for a governed write, in ascending order:
+  those that the host's entries and the active policy both have. Empty if the caller
+  lacks a scope of the contract.
+  """
+  @spec projects(map(), Capability.descriptor()) :: [String.t()]
+  def projects(caller, descriptor) do
+    with [_ | _] = bound <- HostPolicy.bindings(caller, descriptor),
+         {:ok, policy} <- Store.current() do
+      allowed = Policy.granted_projects(policy, caller, descriptor.operation_id)
+
+      Enum.sort(for %{"project" => name} <- bound, name in allowed, uniq: true, do: name)
+    else
+      _ -> []
+    end
+  end
 
   @doc "Refuses early, before any provider contact, when no policy can be used."
   @spec available(Capability.descriptor()) :: :ok | refusal()
@@ -86,7 +104,8 @@ defmodule ExOS.Capability.Governance do
       {:ok, request(caller, descriptor, plan)}
     else
       false -> {:ok, nil}
-      :error -> refuse(:unavailable, %{"policy_reason" => "plan_unavailable"})
+      :unavailable -> refuse(:unavailable, %{"policy_reason" => "plan_unavailable"})
+      :refused -> refuse(:unavailable, %{"policy_reason" => "plan_refused"})
       refusal -> refusal
     end
   end
@@ -242,23 +261,26 @@ defmodule ExOS.Capability.Governance do
 
         # Keep provider exceptions and private values out of task reports.
         try do
-          with :ok <- Budget.hold(lease),
-               {:ok, plan} <- module.plan(context, input),
-               true <- plan?(plan),
-               do: {:ok, plan}
+          with :ok <- Budget.hold(lease), do: answer(module.plan(context, input))
         catch
-          _, _ -> :error
+          _, _ -> :unavailable
         end
       end)
 
     case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
       {:ok, {:ok, plan}} -> {:ok, plan}
-      _ -> :error
+      {:ok, :refused} -> :refused
+      _ -> :unavailable
     end
   rescue
     # Task.Supervisor rejects new children when the pool is full.
-    RuntimeError -> :error
+    RuntimeError -> :unavailable
   catch
-    :exit, _ -> :error
+    :exit, _ -> :unavailable
   end
+
+  # Only a provider that answered has refused. Anything else says nothing about the plan.
+  defp answer({:ok, plan}), do: if(plan?(plan), do: {:ok, plan}, else: :unavailable)
+  defp answer({:error, code}) when code != :unavailable and is_atom(code), do: :refused
+  defp answer(_), do: :unavailable
 end

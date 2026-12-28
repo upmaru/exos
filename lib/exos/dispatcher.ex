@@ -8,7 +8,7 @@ defmodule ExOS.Dispatcher do
   without that key a call is refused before its intent commits.
   """
 
-  alias ExOS.{CanonicalJSON, UUIDv7}
+  alias ExOS.{CanonicalJSON, Capability, UUIDv7}
   alias ExOS.Capability.{Approvals, Audit, Budget, Governance, Policy, Registry, Schema}
   alias ExOS.Journal.{Content, Retention}
   alias ExOS.Package.Adapter
@@ -87,8 +87,27 @@ defmodule ExOS.Dispatcher do
   # Only the creator of a durable receipt enters here. No caller-supplied
   # approval is accepted on this path.
   def dispatch_recorded(caller, step, execution_id, still_allowed?, approval) do
-    receipt = %{id: execution_id, check: still_allowed?}
+    run_recorded(caller, step, %{id: execution_id, check: still_allowed?}, approval)
+  end
 
+  @doc false
+  # Asks for the approval of a recorded governed write. The request gets the ID of the
+  # execution, so no other decision can ever count for it. A refusal has the `reason` with
+  # which the write ends, or `nil` if the journal could not record it.
+  def propose_recorded(caller, step, %{id: id, deadline: deadline}) do
+    receipt = %{id: id, governed: true, deadline: deadline}
+    attempt(caller, step.operation_id, step.contract_version, step.input, :preview, receipt)
+  end
+
+  @doc false
+  # Runs it with the approval that `propose_recorded/3` asked for. That expires no later
+  # than the receipt, and it is checked at admission and before the provider is called.
+  def dispatch_approved(caller, step, execution_id) do
+    receipt = %{id: execution_id, check: fn -> true end, governed: true}
+    run_recorded(caller, step, receipt, execution_id)
+  end
+
+  defp run_recorded(caller, step, receipt, approval) do
     attempt(
       caller,
       step.operation_id,
@@ -112,13 +131,15 @@ defmodule ExOS.Dispatcher do
         job = fn _ -> ask(read, deadline, limits.timeout_ms) end
         bounds = %{limits | timeout_ms: limits.timeout_ms + @read_grace_ms}
 
-        with {:ok, intent} <- Audit.read_intent(context, read),
-             do: Audit.finish_read(intent, run(lease, bounds, job, nil), nonce)
+        with {:ok, intent} <- Audit.read_intent(context, read) do
+          answer = lease |> run(bounds, job, nil) |> outcome(nil, false)
+          Audit.finish_read(intent, answer, nonce)
+        end
       end)
 
     # Without a reader key no intent commits, so the receipt has to end as refused.
     result = with {:error, :reader_key_unavailable = code} <- reserved, do: {:rejected, code}
-    conclude(result, caller, contract.operation_id, execution_id, execution_id, nil)
+    conclude(result, caller, contract.operation_id, execution_id, %{id: execution_id}, nil)
   end
 
   defp ask(read, deadline, limit) do
@@ -163,45 +184,69 @@ defmodule ExOS.Dispatcher do
     request = unless receipt, do: request(operation_id, version, input)
 
     result =
-      case authorize(caller, operation_id, version, input) do
-        {:ok, descriptor, module} ->
-          context =
-            caller |> Map.take([:gateway, :principal, :target]) |> Map.put(:correlation_id, id)
+      with {:ok, descriptor, module} <- authorize(caller, operation_id, version, input),
+           true <- expected?(receipt, descriptor) do
+        context =
+          caller |> Map.take([:gateway, :principal, :target]) |> Map.put(:correlation_id, id)
 
-          perform(action, caller, context, descriptor, module, input, {receipt, request})
-
-        {:error, code} ->
-          {:rejected, refusal(action, code)}
+        perform(action, caller, context, descriptor, module, input, {receipt, request})
+      else
+        false -> {:rejected, :approval_required}
+        {:error, code} -> {:rejected, refusal(action, code)}
       end
 
-    conclude(result, caller, operation_id, id, receipt[:id], request)
+    conclude(result, caller, operation_id, id, receipt, request)
   end
 
-  defp conclude(result, caller, operation_id, id, execution_id, request) do
+  defp conclude(result, caller, operation_id, id, receipt, request) do
     case result do
-      {:ok, result} ->
-        {:ok, %{correlation_id: id, result: result}}
-
-      {:rejected, code} ->
-        reject(caller, operation_id, id, {code, %{}}, execution_id, request)
-
-      {:error, {:policy, code, evidence}} ->
-        reject(caller, operation_id, id, {code, evidence}, execution_id, request)
-
-      {:error, code} ->
-        {:error, %{correlation_id: id, code: code}}
+      {:ok, result} -> {:ok, %{correlation_id: id, result: result}}
+      {:error, code} when is_atom(code) -> failed(id, code, reason(code, %{}), receipt)
+      refused -> reject(caller, operation_id, id, refused, receipt, request)
     end
   end
+
+  # The registration can have changed since the intake looked. Only a governed write that
+  # waited for its approval may run, and one that waited may not run as anything else.
+  defp expected?(nil, _), do: true
+
+  defp expected?(receipt, descriptor) do
+    write? = Governance.governed?(descriptor) and descriptor.effects == :destructive
+    write? == Map.get(receipt, :governed, false)
+  end
+
+  defp failed(id, code, reason, %{governed: true}),
+    do: {:error, %{correlation_id: id, code: code, reason: reason}}
+
+  defp failed(id, code, _, _), do: {:error, %{correlation_id: id, code: code}}
+
+  # What the submitter of a governed write learns. The journal has the precise cause.
+  defp reason(:journal_unavailable, _), do: nil
+  defp reason(code, _) when code in [:limit_exceeded, :storage_low], do: "limit_exceeded"
+  defp reason(_, %{"policy_reason" => "plan_unavailable"}), do: "provider_unavailable"
+  defp reason(_, %{"policy_reason" => "plan_refused"}), do: "plan_refused"
+  defp reason(_, _), do: "not_permitted"
+
+  # The refusal ends an execution. A governed write ends as `not_submitted` instead, with
+  # an entry of its own, and the refusal keeps only the correlation ID.
+  defp linked(%{governed: true}), do: nil
+  defp linked(receipt), do: receipt[:id]
 
   # An approval that comes with an unauthorized call does not reveal why it failed.
   defp refusal(action, code) when action in [:preview, {:execute, nil}], do: code
   defp refusal(_, _), do: :approval_required
 
-  defp reject(caller, operation_id, id, {code, evidence}, execution_id, request) do
-    {:error, code} =
-      Audit.reject(caller, operation_id, id, code, execution_id, request, evidence)
+  defp reject(caller, operation_id, id, refused, receipt, request) do
+    {code, evidence} =
+      case refused do
+        {:rejected, code} -> {code, %{}}
+        {:error, {:policy, code, evidence}} -> {code, evidence}
+      end
 
-    {:error, %{correlation_id: id, code: code}}
+    {:error, recorded} =
+      Audit.reject(caller, operation_id, id, code, linked(receipt), request, evidence)
+
+    failed(id, recorded, reason(code, evidence), receipt)
   end
 
   # The sealed submission already holds a gateway's input. A local caller has no
@@ -215,11 +260,22 @@ defmodule ExOS.Dispatcher do
     end
   end
 
-  defp perform(:preview, caller, context, %{effects: :destructive} = descriptor, module, input, _) do
+  defp perform(
+         :preview,
+         caller,
+         context,
+         %{effects: :destructive} = descriptor,
+         module,
+         input,
+         {receipt, _}
+       ) do
     with :ok <- Retention.ready(),
          {:ok, limits} <- Budget.limits(),
          {:ok, plan} <- propose(caller, context, descriptor, module, input) do
-      Approvals.request(context, descriptor, module, input, limits, plan)
+      recorded =
+        if receipt, do: %{execution_id: receipt.id, deadline: receipt.deadline}, else: %{}
+
+      Approvals.request(Map.merge(context, recorded), descriptor, module, input, limits, plan)
     end
   end
 
@@ -292,7 +348,9 @@ defmodule ExOS.Dispatcher do
 
       case admitted do
         {:ok, {intent, permit}} ->
-          finish(intent, permit, run(lease, limits, &limit_output(job.(&1), limits), permit))
+          waited? = receipt?(admission) and permit != nil and Governance.governed?(descriptor)
+          ran = run(lease, limits, &limit_output(job.(&1), limits), permit)
+          finish(intent, permit, outcome(ran, permit, waited?))
 
         {:error, code} when code in [:approval_required, :reader_key_unavailable] ->
           {:rejected, code}
@@ -302,6 +360,23 @@ defmodule ExOS.Dispatcher do
       end
     end)
   end
+
+  defp receipt?(admission), do: is_map_key(admission, :execution_id)
+
+  defp outcome(result, permit, true), do: unsent(result, permit)
+  defp outcome(:pool_full, _, false), do: {:error, :limit_exceeded}
+  defp outcome(result, _, false), do: result
+
+  # These results come only from checks before the call to the provider.
+  defp unsent(:pool_full, _), do: {:void, "limit_exceeded"}
+
+  defp unsent(result, %{expires_at: expiry})
+       when result in [:revoked, {:error, :approval_required}] do
+    late? = expiry <= System.os_time(:millisecond)
+    {:void, if(late?, do: "expired", else: "not_permitted")}
+  end
+
+  defp unsent(result, _), do: result
 
   # Once a destructive intent commits, worker failure or loss of the outcome
   # write cannot establish whether the external effect occurred.
@@ -353,7 +428,7 @@ defmodule ExOS.Dispatcher do
     end
   rescue
     # Task.Supervisor rejects new children when the pool is full.
-    RuntimeError -> {:error, :limit_exceeded}
+    RuntimeError -> :pool_full
   catch
     :exit, _ -> {:error, :unavailable}
   end
@@ -441,7 +516,7 @@ defmodule ExOS.Dispatcher do
       {:ok, %{contract_version: ^version} = descriptor, module, bindings} ->
         cond do
           asserted_approval?(descriptor, input) -> {:error, :approval_required}
-          not Schema.accepts?(descriptor.input_schema, input) -> {:error, :invalid_input}
+          not Capability.accepts?(descriptor, input) -> {:error, :invalid_input}
           Map.take(input, descriptor.resource_fields) in bindings -> {:ok, descriptor, module}
           true -> {:error, :unavailable}
         end

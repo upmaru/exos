@@ -1,6 +1,6 @@
 # Execution intake
 
-The private gateway can submit one step and recover its receipt after losing a response. For a dotted ExOS operation ID, the request that creates the receipt calls the [shared dispatcher](capability-dispatch.md) after the commit. The gateway can request registered reads and [approved writes](#approved-writes). Only the host can bind a decision to a dispatch. An operation of a provider has an ID without a dot. Its [reads](#reads-of-a-provider) run in the same way, without an entry in the host configuration. Its writes, such as `incus_instance_create`, still receive receipts only and never invoke the provider.
+The private gateway can submit one step and recover its receipt after losing a response. For a dotted ExOS operation ID, the request that creates the receipt calls the [shared dispatcher](capability-dispatch.md) after the commit. The gateway can request registered reads, [governed writes](#governed-writes) and [approved writes](#approved-writes) of ExOS core. Only the host can bind a decision to a dispatch of a core write. An operation of a provider has an ID without a dot. Its [reads](#reads-of-a-provider) run in the same way, without an entry in the host configuration. Its writes, such as `incus_instance_create`, cannot be registered yet. A submission with one never invokes the provider, whatever the policy and the host allow.
 
 ## Send a request
 
@@ -31,23 +31,38 @@ The body must contain exactly one step and no extra envelope fields. The receive
 
 HTTP 202 acknowledges a durable receipt. Inspect `stage` to determine the outcome. A successful first submission also returns the schema-validated `result` at the top level. The [test fixture](../test/support/gateway_read_fixture.ex) returns `{"value":"private-result"}`. The execution ID doubles as the dispatch correlation ID, so operators can [look up the capability audit](capability-dispatch.md#operator-lookup) with it.
 
-Read the returned `Location` using `GET /executions/{id}` with an empty signed body. Both responses include the execution ID, original deadline, latest receipt journal sequence, stage and step ID. A fresh assertion for the same body bytes, gateway, caller and target recovers the same receipt. Changed bytes or ownership for that dispatch ID produce a conflict without an execution ID. Status lookup returns 404 for an execution that the caller may not read. An [operator](#read-the-journal) may read every execution on the target.
+Read the returned `Location` using `GET /executions/{id}` with an empty signed body. Both responses include the execution ID, original deadline, latest receipt journal sequence, stage and step ID. Status lookup returns 404 for an execution that the caller may not read. An [operator](#read-the-journal) may read every execution on the target.
 
-**Only the original successful response carries the result.** Status and redelivery return metadata only, even if the first response was lost. They never start work. A caller who lost it can [read the sealed result](#read-the-journal) from the journal, except for a [read of a provider](#reads-of-a-provider). To intentionally obtain another reading, submit a new dispatch ID. The journal keeps the signed request and the response [sealed to the reader key](capability-dispatch.md#sealed-content). The receipt holds neither.
+**Only the original successful response carries the result.** Status and [redelivery](#repeat-a-submission) return metadata only, even if the first response was lost. They never start work. A caller who lost it can [read the sealed result](#read-the-journal) from the journal, except for a [read of a provider](#reads-of-a-provider). To intentionally obtain another reading, submit a new dispatch ID. The journal keeps the signed request and the response [sealed to the reader key](capability-dispatch.md#sealed-content). The receipt holds neither.
 
 | Stage | Meaning |
 | --- | --- |
-| `recorded` | The unique receipt committed. No capability intent has committed yet. |
+| `recorded` | The unique receipt committed. Nobody has been asked for an approval, and no capability intent has committed yet. |
+| `awaiting_approval` | A [governed write](#governed-writes) waits for the decision of another principal. Nothing was sent. |
 | `running` | An intent committed. The handler may have started. |
 | `succeeded` | The dispatcher validated the result and committed the outcome. |
-| `denied` | Authorization, validation, approval or admission prevented invocation. |
+| `denied` | Authorization, validation, approval or admission prevented invocation. A governed write never has this stage. |
 | `failed` | The operation failed with a recorded error. |
 | `indeterminate` | A write may have taken effect or restart found an intent without a verifiable outcome. |
-| `not_submitted` | A lookup observed a still-recorded step past its original deadline. |
+| `not_submitted` | The step never started and never will. `reason` says why. |
+
+With `not_submitted`, and only then, a `reason` stands beside the `stage`, in the receipt, in its step, in the feed and in the snapshot. An operation of ExOS core only ever has `expired`.
+
+| Reason | Meaning |
+| --- | --- |
+| `approval_denied` | An approver denied it |
+| `expired` | Nobody decided in time, or it was too late to start |
+| `not_permitted` | A scope, the host's entry, the policy or the approval did not allow it. ExOS does not say which. An operator finds the cause in the journal under the execution ID |
+| `plan_refused` | The provider answered that it cannot do this |
+| `provider_unavailable` | The provider did not answer, or not in time |
+| `limit_exceeded` | Too many writes were waiting or running, or too little storage was free |
+| `restarted` | ExOS restarted before the write started |
+
+The contract also has `provider_refused` and `refusal_limit`. Nothing gives them yet.
 
 The receipt transition commits with its corresponding journal event. A failed intent write prevents invocation. A failed outcome write withholds the result. Restart reconciliation updates unfinished intents without replay. A terminal receipt cannot reopen.
 
-For a dispatched request, POST returns a structured `error.code` with the correlation ID on failure. Invalid arguments give 400, approval requirements 403, hidden or absent operations 404, limits 429, a reader key withdrawn after the receipt 503, storage that ran low 503 and failed or indeterminate operations 500. Authorized status lookups return HTTP 200 with the recorded stage. Unsupported API versions fail before receipt creation.
+For a dispatched request to ExOS core, POST returns a structured `error.code` with the correlation ID on failure. Invalid arguments give 400, approval requirements 403, hidden or absent operations 404, limits 429, a reader key withdrawn after the receipt 503, storage that ran low 503 and failed or indeterminate operations 500. A recorded governed write always answers 202, whatever its stage. Authorized status lookups return HTTP 200 with the recorded stage. Unsupported API versions fail before receipt creation.
 
 Two answers mean that the host cannot record new work. Both are HTTP 503 with `"retryable": true`, and nothing was started.
 
@@ -55,6 +70,21 @@ Two answers mean that the host cannot record new work. Both are HTTP 503 with `"
 | --- | --- |
 | `journal_unavailable` | The journal database cannot be written |
 | `storage_low` | Free space is below the [floor](linux-bootstrap.md#journal-storage), and removing old content did not help. A receipt that already exists can still be read and recovered |
+
+### Repeat a submission
+
+Send the same body again with a fresh assertion if you lost the answer. ExOS looks up the dispatch ID before it checks any permission, so the answer tells you what exists.
+
+| Answer | Meaning |
+| --- | --- |
+| 202 with the receipt | It is recorded, and you may read it. This needs `executions.read` and no permission to submit. For an operation that is not governed the host also has to list the caller with `read_own` |
+| 403 `execution_not_readable` | It is recorded, but you may not read it. The answer names neither the execution nor its stage |
+| 409 `dispatch_conflict` | The dispatch ID belongs to another principal, target or body, or its history was removed |
+| 403 `execution_forbidden` | Nothing is recorded under this dispatch ID |
+
+**After `execution_forbidden`, an earlier delivery that is still on its way can be recorded until its own signed deadline.** After that deadline nothing can be.
+
+`execution_not_readable` is also the answer to a first submission whose result you may no longer read when it is ready.
 
 ## Reads of a provider
 
@@ -102,7 +132,7 @@ What a caller sees depends on current host grants as well as the signed scopes.
 | Caller | Needs | Entries | Content |
 | --- | --- | --- | --- |
 | Submitter | `executions.read` and `read_own` | Their own executions. Entries that name an approval are left out | Their own requests, output and results, including those of approved operations |
-| Submitter without `read_own` | `executions.read` | Their own executions of [provider operations](#reads-of-a-provider) | Their own requests for these |
+| Submitter without `read_own` | `executions.read` | Their own [governed writes](#governed-writes) and [reads of a provider](#reads-of-a-provider) | Their own requests and results of these |
 | Approver | `approvals.decide` and an approval grant for the same resources | A request by someone else, while they could still decide it | With the content grant |
 | Operator | `journal.read`, and the [audit grant](capability-dispatch.md#operator-lookup) or a [policy that names them](deployment-policy.md#who-the-owner-can-name) | Every entry on the target | With the content grant |
 
@@ -151,13 +181,17 @@ The channel pushes an `execution` event for each visible transition after the cu
 {"sequence":20,"execution_id":"019b7f41-e442-7072-b0d1-7ef86f2c4314","stage":"running"}
 ```
 
+With `not_submitted` it also has the [`reason`](#read-the-response).
+
 An `approval` event reports a request for a decision. The first has everything needed to show it. Later ones, for operators only, have just `sequence`, `approval_id` and the `status` `approved`, `denied` or `expired`.
 
 ```json
 {"sequence":21,"approval_id":"019b7f42-0b1e-7c55-8d0e-2f6d3c0a9b77","status":"pending","operation_id":"fixture.remove","contract_version":"1","plan_sha256":"9c1f…","expires_at":1798335374543}
 ```
 
-Treat a request as closed at `expires_at`. An expiry is recorded only if someone acts on the request afterwards. The preview is sealed content: read it at `GET /journal/{sequence}/content`, which needs the content grant. An approver whom only the [deployment policy](deployment-policy.md) names does not receive governed requests yet. Operators do.
+The request of a [governed write](#governed-writes) also has the `execution_id` and the `step_id`. It is the same journal entry that moves the execution to `awaiting_approval`, and nobody gets two events for one entry on `activity:{target}`. The submitter gets the `execution` event. An operator gets the `approval` event, with the new `stage` of the execution in it. An approver's event has no `stage`. On `executions:{id}` everybody gets the `execution` event.
+
+Treat a request as closed at `expires_at`. For a governed write ExOS records the expiry, or any other end of the write, in both. For another request an expiry is recorded only if someone acts on it afterwards. The preview is sealed content: read it at `GET /journal/{sequence}/content`, which needs the content grant. An approver whom only the [deployment policy](deployment-policy.md) names does not receive governed requests yet. Operators do.
 
 Save the sequence after processing each event. The same number orders the feed and the events of one execution. Jumps in the sequence are normal because the journal also contains unrelated entries. Use `after: 0` for all visible history if nothing was removed, or start a single-execution stream at the `journal_sequence` from a status response. Events omit arguments, results and raw audit metadata.
 
@@ -221,7 +255,7 @@ Send a signed `GET` with an empty body. Omitting `after` means `after=0`.
 }
 ```
 
-It has every pending approval, then every execution that is `recorded`, `running` or `indeterminate`, then the 64 that finished last. Approvals have the payload of a `pending` event, and executions that of `GET /executions/{id}`.
+It has every pending approval, then every execution that is `recorded`, `awaiting_approval`, `running` or `indeterminate`, then the 64 that finished last. Approvals have the payload of a `pending` event, and executions that of `GET /executions/{id}`.
 
 A page has at most 32 items and can have fewer. While `next` is not null, request `GET /executions?next=<next>` with a fresh assertion. Every page shows the state at the same `sequence`, whatever was committed since. Only a pending approval can be missing from a later page, if it has expired or if you are its approver and can no longer decide it.
 
@@ -257,7 +291,7 @@ Submit nothing again. An `executions:{id}` stream is always complete from any cu
 
 ## Host authorization
 
-This section is about operations of ExOS core. [Reads of a provider](#reads-of-a-provider) need none of it.
+This section is about operations of ExOS core. [Reads of a provider](#reads-of-a-provider) need none of it, and [governed writes](#governed-writes) have an entry of their own.
 
 No grants or handlers ship enabled. The example assumes the test read is registered on an isolated host. Configure the exact intake allowlist and the independent resource grant using the gateway, principal and target from the seed and signed claims.
 
@@ -276,13 +310,45 @@ config :exos, ExOS.Dispatcher, %{
 }
 ```
 
-A submitter needs the signed scope `executions.read` and a current own-history grant for all receipt access. Creating a receipt also requires `executions.submit` and an exact match for operation, contract version and input. Redelivery with read access recovers existing work only. Removing the read grant blocks both lookup and redelivery.
+A submitter needs the signed scope `executions.read` and a current own-history grant for all receipt access. Creating a receipt also requires `executions.submit` and an exact match for operation, contract version and input. Without the read grant, a lookup answers 404 and a [repeated submission](#repeat-a-submission) `execution_not_readable`.
 
 Sign this submission with `["executions.read", "executions.submit", "fixture.read"]`. Only inputs that pass intake reach schema and resource checks. The dispatcher checks the live registration, operation permissions and complete resource binding before invocation, even after a successful search. ExOS withholds the payload if the signed deadline passes or access is revoked before release.
 
+## Governed writes
+
+A write of a [governed operation](capability-dispatch.md#governed-operations) needs no entry for its caller and no list of inputs. The agent chooses the input within the operation's contract and the [deployment policy](deployment-policy.md), and another principal approves each write. The host names only the projects in which the operation is open, per gateway, target, operation and contract version, up to 64 of them.
+
+```elixir
+config :exos, ExOS.Capability.Governance, %{
+  {"macus", "exos-vz-1", "fixture.create", "1"} => ["agents"]
+}
+```
+
+Send the usual single-step body, signed with `executions.submit`, `executions.read`, `executions.mutate` and the scopes of the contract. ExOS checks it before it records anything or contacts the provider. A refusal creates no execution.
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 403 | `execution_forbidden` | A scope, the host's entry or a policy grant for the project is missing. The answer does not say which |
+| 400 | `project_required` | Only the project is missing. `projects` has up to 32 names that the host and the policy both allow, in ascending order, and `more` is `true` if there are others. ExOS never chooses one, even if there is only one |
+| 400 | `invalid_input` | The input does not fit the contract or is over its size limit |
+
+A write that passes gets its receipt. ExOS then has the provider resolve the plan, checks it against the policy and asks for an approval. The answer comes once that is done: a 202 with stage `awaiting_approval`, or `not_submitted` with a [`reason`](#read-the-response). Nobody is asked about a refused plan. Follow the execution for what happens next.
+
+The approval request has the ID of the execution. The approver needs the [host grant for approvers](capability-dispatch.md#preview-and-approve-a-destructive-operation), has to be named by the policy, and cannot be the requester. **No route takes the decision yet**, so a governed write that is submitted today ends as `expired`. No operation that ships with ExOS is a governed write.
+
+After an approval ExOS resolves the plan again and checks the scopes, the host's entry, the policy and the approval once more. The write starts only if all of them still hold and the plan is the approved one. No other approval counts, neither one that a [local adapter](capability-dispatch.md#preview-and-approve-a-destructive-operation) obtained nor one in the host configuration.
+
+**A write waits at most until the deadline of its assertion, and never longer than five minutes for a decision.** Up to 16 writes per gateway and principal, and 64 in all, can wait or run at a time. One more ends at once with `limit_exceeded`.
+
+**A restart of ExOS ends every write that has not started, also an approved one.** ExOS keeps the input and the plan only in memory. The writes end with `restarted` before ExOS serves a request. A restart of the gateway changes nothing.
+
+A write that ended never starts again, and a [repeated submission](#repeat-a-submission) returns its end. To try again, submit it under a new dispatch ID, which needs a new approval.
+
+The caller can read the receipt and events of these executions with `executions.read` alone, also after the policy stops naming them.
+
 ## Approved writes
 
-In standalone mode a trusted host adapter coordinates the [independent approval](capability-dispatch.md#preview-and-approve-a-destructive-operation). Use a fresh dispatch ID for the proposed action. Before submission, preview the exact operation with the authenticated requester and have a different authorized principal review and approve the full plan. Bind that decision to the dispatch ID in the requester's existing `ExOS.Executions` grant for the gateway, principal and target.
+This applies to the writes of ExOS core. In standalone mode a trusted host adapter coordinates the [independent approval](capability-dispatch.md#preview-and-approve-a-destructive-operation). Use a fresh dispatch ID for the proposed action. Before submission, preview the exact operation with the authenticated requester and have a different authorized principal review and approve the full plan. Bind that decision to the dispatch ID in the requester's existing `ExOS.Executions` grant for the gateway, principal and target.
 
 ```elixir
 %{

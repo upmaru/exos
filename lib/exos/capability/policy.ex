@@ -2,9 +2,13 @@ defmodule ExOS.Capability.Policy do
   @moduledoc """
   Host policy for trusted adapters. A binding contains all resource identifiers
   for a single grant. Never combine permissions or fields from different grants.
+
+  A governed write has another kind of entry, for a gateway, target, operation, contract
+  version and project. It names no caller, because the deployment policy does.
   """
 
   alias ExOS.{Capability, Dispatcher}
+  alias ExOS.Capability.Governance
   alias ExOS.Package.Adapter
 
   @doc "Returns the complete resource bindings authorized for this caller and operation."
@@ -23,6 +27,20 @@ defmodule ExOS.Capability.Policy do
   # change while admission waits for the journal writer.
   def requester_granted?(identity, descriptor, resources) do
     resources in host_bindings(identity, descriptor, Dispatcher)
+  end
+
+  defp host_bindings(caller, %{governed: true, effects: :destructive} = descriptor, Dispatcher) do
+    with {:ok, %{gateway: gateway, target: target}} <- identity(caller),
+         key = {gateway, target, descriptor.operation_id, descriptor.contract_version},
+         %{^key => projects} when length(projects) in 1..64 <-
+           Application.get_env(:exos, Governance, %{}) do
+      for project <- projects,
+          resources = %{"project" => project},
+          valid_binding?(resources, descriptor),
+          do: resources
+    else
+      _ -> []
+    end
   end
 
   defp host_bindings(caller, descriptor, source) do

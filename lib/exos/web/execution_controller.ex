@@ -8,7 +8,7 @@ defmodule ExOS.Web.ExecutionController do
   alias ExOS.Admission
   alias ExOS.Admission.Error
   alias ExOS.Executions
-  alias ExOS.Executions.{Events, Snapshot}
+  alias ExOS.Executions.{Events, Execution, Snapshot}
   alias ExOS.Web.{AdmissionController, Cursor}
 
   @errors %{
@@ -17,6 +17,7 @@ defmodule ExOS.Web.ExecutionController do
     invalid_input: {400, "the input does not fit the operation's contract"},
     project_required: {400, "name one of the projects"},
     execution_forbidden: {403, "execution access denied"},
+    execution_not_readable: {403, "the submission is recorded, but you may not read it"},
     execution_not_found: {404, "execution not found"},
     dispatch_conflict: {409, "dispatch ID is unavailable"},
     invalid_cursor: {400, "the query does not hold a valid cursor"},
@@ -29,7 +30,7 @@ defmodule ExOS.Web.ExecutionController do
         conn
         |> put_resp_header("location", "/executions/" <> execution.id)
         |> put_resp_header("cache-control", "no-store")
-        |> put_status(submission_status(execution.outcome_code))
+        |> put_status(submission_status(execution))
         |> json(receipt(execution))
 
       {:error, code} ->
@@ -98,27 +99,34 @@ defmodule ExOS.Web.ExecutionController do
   defp reply({:unavailable, _}, conn), do: refuse(conn, :journal_unavailable)
   defp reply({:error, code}, conn), do: refuse(conn, code)
 
-  defp submission_status(code) when code in [nil, "ok"], do: 202
-  defp submission_status("invalid_input"), do: 400
-  defp submission_status("approval_required"), do: 403
-  defp submission_status(code) when code in ["unavailable", "not_found"], do: 404
-  defp submission_status("limit_exceeded"), do: 429
-  defp submission_status("reader_key_unavailable"), do: 503
-  defp submission_status(_), do: 500
+  # The answer to a governed write says only that it is recorded. Its stage says the rest.
+  defp submission_status(%{governed: "write"}), do: 202
+  defp submission_status(%{outcome_code: code}), do: outcome_status(code)
+
+  defp outcome_status(code) when code in [nil, "ok"], do: 202
+  defp outcome_status("invalid_input"), do: 400
+  defp outcome_status("approval_required"), do: 403
+  defp outcome_status(code) when code in ["unavailable", "not_found"], do: 404
+  defp outcome_status("limit_exceeded"), do: 429
+  defp outcome_status("reader_key_unavailable"), do: 503
+  defp outcome_status(_), do: 500
 
   defp receipt(e) do
+    stage = Execution.stage(e.current_state, e.reason)
+
     %{
       execution_id: e.id,
-      stage: e.current_state,
       deadline: e.deadline,
       journal_sequence: e.journal_sequence,
-      steps: [%{step_id: e.step_id, stage: e.current_state}]
+      steps: [Map.put(stage, :step_id, e.step_id)]
     }
+    |> Map.merge(stage)
     |> outcome(e)
   end
 
-  defp outcome(receipt, %{current_state: state}) when state in ["recorded", "not_submitted"],
-    do: receipt
+  defp outcome(receipt, %{current_state: state})
+       when state in ["recorded", "awaiting_approval", "not_submitted"],
+       do: receipt
 
   defp outcome(receipt, e) do
     receipt = Map.put(receipt, :correlation_id, e.id)
