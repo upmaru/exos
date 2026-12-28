@@ -3,6 +3,7 @@ defmodule ExOS.Journal.RoutedTest do
   # so they come from here.
   use ExOS.DataCase
 
+  import ExOS.JournalFixtures, only: [cut!: 4, expire_claims: 0, tip: 0]
   import ExUnit.CaptureLog
 
   alias ExOS.Admission
@@ -11,7 +12,7 @@ defmodule ExOS.Journal.RoutedTest do
   alias ExOS.Executions.Events
   alias ExOS.Gateway.Keys
   alias ExOS.Journal
-  alias ExOS.Journal.{Content, Entry, Routed, Writer}
+  alias ExOS.Journal.{Content, Cut, Entry, Replay, Routed, Writer}
   alias ExOS.{SealReader, UUIDv7}
 
   @docker %{id: "exos-containers-gateway", label: "docker"}
@@ -281,7 +282,12 @@ defmodule ExOS.Journal.RoutedTest do
 
     test "of a read leave only the length of the answer", context do
       for method <- ~w(GET HEAD OPTIONS),
-          response <- [sealed("s3cret"), %{"length" => @limit + 1, "sha256" => sha256("s3cret")}] do
+          response <- [
+            sealed("s3cret"),
+            %{"length" => @limit + 1, "sha256" => sha256("s3cret")},
+            %{"length" => 123},
+            %{"length" => @limit + 1}
+          ] do
         sequence = admit(context, method)
         record = outcome(sequence, %{"response" => response})
         assert {:ok, :recorded} = Routed.record(@docker, record)
@@ -294,6 +300,19 @@ defmodule ExOS.Journal.RoutedTest do
       end
 
       assert Repo.all(Content) == []
+    end
+
+    test "of a change need more than a length", context do
+      sequence = admit(context)
+      before = count()
+      record = outcome(sequence, %{"response" => %{"length" => 123}})
+      assert {:error, :invalid_record} = Routed.record(@docker, record)
+      assert count() == before
+
+      # A request body is kept whatever the method.
+      record = outcome(admit(context, "GET"), %{"request" => %{"length" => 123}})
+      assert {:error, :invalid_record} = Routed.record(@docker, record)
+      assert entries("routed_outcome") == []
     end
 
     test "that the provider could not keep say why", context do
@@ -416,6 +435,25 @@ defmodule ExOS.Journal.RoutedTest do
       assert {:ok, :recorded} = Routed.record(@docker, outcome(answered))
       assert {:ok, :known} = Routed.record(@docker, stream(answered, "opened"))
       assert {length(entries("routed_stream")), length(entries("routed_outcome"))} == {1, 1}
+    end
+
+    test "does not keep the journal from being cut, and then closes as a gap", context do
+      sequence = admit(context, "GET")
+      assert {:ok, :recorded} = Routed.record(@docker, stream(sequence, "opened"))
+      expire_claims()
+      host = keypair()
+      cut!(host_id(), host, context.private, tip())
+      assert Repo.get(Entry, sequence) == nil
+
+      assert {:ok, :gap} = Routed.record(@docker, stream(sequence, "closed"))
+      assert {:ok, :known} = Routed.record(@docker, stream(sequence, "closed"))
+      assert %{"reason" => "unknown_admission", "first_sequence" => ^sequence} = List.last(gaps())
+      assert entries("routed_stream") == []
+      assert {:ok, _} = Replay.verify()
+
+      # The gap names the removed admission, but does not hold back the next cut.
+      assert {:ok, %{"sequence" => last}} = Cut.propose(host_id(), elem(host, 1), tip())
+      assert last == tip()
     end
 
     test "has no digest of a transfer of at most 64 KiB", context do

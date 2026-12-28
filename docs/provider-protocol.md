@@ -94,7 +94,9 @@ Core also accepts these records and fields. `Outcomes` does not send them yet, a
 | `stream`, `event: "opened"` | `sequence`, `at` |
 | `stream`, `event: "closed"` | `sequence`, `at`, `reason` (lowercase letters and `_`), `received` and `sent`: `{"length"}`, with `sha256` only above 64 KiB |
 
-A record with any other field or value is refused as a whole. For the answer to a `GET`, `HEAD` or `OPTIONS`, core keeps only the length.
+A record with any other field or value is refused as a whole. For the answer to a `GET`, `HEAD` or `OPTIONS`, core keeps only the length, and the provider needs to send no more than that.
+
+Core can match a record only while its journal has the admission. [Entries leave](linux-bootstrap.md#journal-storage) past their age limit, a year by default. Core does not keep them for a connection that is still open, because a provider that lost the closing would then stop all removal. A closing that arrives later is journalled as a gap.
 
 ## Who can connect
 

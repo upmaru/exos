@@ -18,6 +18,10 @@ defmodule ExOS.Journal.Routed do
   A body of at most 64 KiB is sealed by the provider, and a larger one is a length and a
   digest. A short one never has a digest, which would confirm a guess at it. The answer to
   a request that changes nothing is only a length. If a body is missing, `omitted` says why.
+
+  A record can only match an admission that the journal still has. `ExOS.Journal.Cut` does
+  not wait for an outcome or a closing, because one that a provider lost would then keep
+  every later entry forever. What arrives after the cut is a gap.
   """
 
   import Ecto.Query
@@ -104,9 +108,9 @@ defmodule ExOS.Journal.Routed do
   defp append({:outcome, sequence, fields}, {admission, %{"method" => method}}, provider, now) do
     {request, fields} = Map.pop(fields, "request")
     {response, fields} = Map.pop(fields, "response")
-    response = if changes?(method), do: response, else: only_length(response)
 
-    with :ok <- unused(request, response),
+    with {:ok, response} <- response(response, changes?(method)),
+         :ok <- unused(request, response),
          {:ok, request} <- request(request, admission, sequence, now),
          fields = put_body(fields, "request", request),
          attrs = attrs("routed_outcome", admission, sequence, provider, fields),
@@ -122,8 +126,11 @@ defmodule ExOS.Journal.Routed do
     |> Map.merge(%{kind: kind, metadata: metadata})
   end
 
-  defp only_length(nil), do: nil
-  defp only_length({body, _}), do: {Map.take(body, ["length"]), nil}
+  # Only the admission says whether the size alone is enough.
+  defp response(nil, _), do: {:ok, nil}
+  defp response({body, _}, false), do: {:ok, {Map.take(body, ["length"]), nil}}
+  defp response({_, :only_length}, true), do: {:error, :invalid_record}
+  defp response(response, true), do: {:ok, response}
 
   defp put_body(fields, _, nil), do: fields
   defp put_body(fields, name, body), do: Map.put(fields, name, body)
@@ -215,7 +222,7 @@ defmodule ExOS.Journal.Routed do
          true <- sequence?(sequence) and time?(ended_at),
          true <- status?(record["status"]) and resource?(record["resource"]),
          {:ok, request} <- body(record["request"]),
-         {:ok, response} <- body(record["response"]) do
+         {:ok, response} <- response_body(record["response"]) do
       fields =
         record
         |> Map.take(~w(status resource ended_at))
@@ -258,6 +265,13 @@ defmodule ExOS.Journal.Routed do
   defp reason?(value), do: matches?(value, ~r/\A[a-z_]{1,64}\z/)
   defp digest?(value), do: matches?(value, ~r/\A[0-9a-f]{64}\z/)
   defp matches?(value, pattern), do: is_binary(value) and Regex.match?(pattern, value)
+
+  # The answer to a request that changes nothing needs no more than its length.
+  defp response_body(%{"length" => length} = body)
+       when map_size(body) == 1 and length in 1..@max_integer//1,
+       do: {:ok, {body, :only_length}}
+
+  defp response_body(body), do: body(body)
 
   # A description of the body and its sealed content, if it was kept.
   defp body(nil), do: {:ok, nil}
