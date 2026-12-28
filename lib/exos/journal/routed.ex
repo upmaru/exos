@@ -220,9 +220,13 @@ defmodule ExOS.Journal.Routed do
           where: fragment("? = 'journal'", e.kind),
           where: fragment("json_extract(?, '$.event') = 'routed_gap'", e.metadata),
           where: fragment("json_extract(?, '$.provider')", e.metadata) == ^provider.id,
+          # IS also finds the gaps without a sequence.
           where:
-            fragment("json_extract(?, '$.first_sequence')", e.metadata) ==
-              ^Map.get(gap, "first_sequence", 0)
+            fragment(
+              "json_extract(?, '$.first_sequence') IS ?",
+              e.metadata,
+              ^gap["first_sequence"]
+            )
       )
 
     if Enum.any?(stored, &(Journal.metadata(&1) == metadata)) do
