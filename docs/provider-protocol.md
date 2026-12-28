@@ -84,7 +84,17 @@ Receipts hold the step, the target and generation, the digest, the result and th
 
 A provider that serves a native protocol reports each outcome with `ExOS.Provider.Outcomes.report/4`: the admission's journal sequence, the HTTP status and the created resource. They stay on disk until core sends `{"type": "acknowledge", "id": ...}` on `/provider/observe`. At most 10,000 are kept. Later ones are counted in a `gap` record with the range of sequences and the count.
 
-An outcome can arrive twice after a reconnect. Core must ignore an `id` that it has journalled.
+An outcome can arrive twice after a reconnect. Core matches it by the sequence of its admission, not by its `id`, because a provider that lost its state directory numbers its records from 1 again. It accepts one outcome for each admission, and only from the provider that serves its host. It acknowledges a repeated one and stores nothing. An outcome that matches no admission is journalled as a gap.
+
+Core also accepts these records and fields. `Outcomes` does not send them yet, and core does not connect to `/provider/observe` yet.
+
+| Record | Fields |
+| --- | --- |
+| `outcome` | `request` and `response`: `{"length"}` with one of `content` (1 byte to 64 KiB, `{"id", "key_id", "sealed"}`), `sha256` (above 64 KiB) or `omitted` (`over_limit` or `reader_key_unavailable`). An empty body has only its length |
+| `stream`, `event: "opened"` | `sequence`, `at` |
+| `stream`, `event: "closed"` | `sequence`, `at`, `reason` (lowercase letters and `_`), `received` and `sent`: `{"length"}`, with `sha256` only above 64 KiB |
+
+A record with any other field or value is refused as a whole. For the answer to a `GET`, `HEAD` or `OPTIONS`, core keeps only the length.
 
 ## Who can connect
 
