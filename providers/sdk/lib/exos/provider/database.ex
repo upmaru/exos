@@ -10,9 +10,9 @@ defmodule ExOS.Provider.Database do
     defexception [:message]
   end
 
-  @version 1
-
-  def open!(path, schema) do
+  # A file with another version than the caller's is refused. The caller raises `version`
+  # with each change of `schema`.
+  def open!(path, schema, version) do
     {:ok, db} = Sqlite3.open(path)
     File.chmod!(path, 0o600)
 
@@ -20,8 +20,8 @@ defmodule ExOS.Provider.Database do
         do: execute!(db, "PRAGMA #{pragma}")
 
     case query!(db, "PRAGMA user_version") do
-      [[0]] -> execute!(db, "BEGIN; #{schema}; PRAGMA user_version = #{@version}; COMMIT")
-      [[@version]] -> :ok
+      [[0]] -> execute!(db, "BEGIN; #{schema}; PRAGMA user_version = #{version}; COMMIT")
+      [[^version]] -> :ok
       # Starting over would forget which steps were submitted.
       [[other]] -> raise Error, message: "unknown state version #{other}"
     end
@@ -30,6 +30,21 @@ defmodule ExOS.Provider.Database do
   end
 
   def execute!(db, sql), do: db |> Sqlite3.execute(sql) |> ok!()
+
+  @doc "Runs `fun` in one transaction. If it raises, nothing of it is stored."
+  def transaction!(db, fun) do
+    execute!(db, "BEGIN IMMEDIATE")
+
+    try do
+      fun.()
+      execute!(db, "COMMIT")
+    rescue
+      error ->
+        # SQLite has already done this after some errors, such as a full disk.
+        Sqlite3.execute(db, "ROLLBACK")
+        reraise error, __STACKTRACE__
+    end
+  end
 
   def query!(db, sql, args \\ []) do
     statement = db |> Sqlite3.prepare(sql) |> ok!()

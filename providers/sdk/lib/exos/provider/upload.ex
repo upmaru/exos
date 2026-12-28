@@ -25,6 +25,10 @@ defmodule ExOS.Provider.Upload do
   and the rest of the body is not wanted. If the connection ends before the body does, there
   is nobody to answer. No handler starts in any of these cases.
 
+  So this handler reports the outcome of such a request to the `ExOS.Provider.Outcomes` in
+  the Cowboy option `:exos_outcomes`: with the status that was sent, or none if the body
+  never ended. A handler that did start reports for itself.
+
   The Cowboy option `:exos_uploads` has the directory for the files, the most bytes that all
   of them together may have, and a counter of what they have now (`uploads/1`). Without it
   every streamed body is refused. The provider's receipts are in the same directory, so
@@ -34,6 +38,7 @@ defmodule ExOS.Provider.Upload do
   @behaviour :cowboy_stream
 
   require Logger
+  alias ExOS.Provider.Outcomes
 
   @magic "exos-body-end/1" <> <<0>>
   @signature_bytes 3_309
@@ -61,13 +66,18 @@ defmodule ExOS.Provider.Upload do
     if req.path =~ @protocol_path do
       if req.body_length == :undefined, do: refuse(:body_integrity), else: pass(id, req, opts)
     else
-      case assertion(req) do
-        %{body: %{"streamed" => true}} = assertion -> receive_streamed(req, opts, assertion)
-        assertion when req.has_body -> receive_inline(req, opts, assertion)
-        nil -> pass(id, req, opts)
-        %{body: %{"length" => 0, "sha256" => @empty_sha256}} -> pass(id, req, opts)
-        _ -> refuse(:body_integrity)
-      end
+      {commands, state} = routed(id, req, opts)
+      {commands, Map.put(state, :report, {opts[:exos_outcomes], sequence(req)})}
+    end
+  end
+
+  defp routed(id, req, opts) do
+    case assertion(req) do
+      %{body: %{"streamed" => true}} = assertion -> receive_streamed(req, opts, assertion)
+      assertion when req.has_body -> receive_inline(req, opts, assertion)
+      nil -> pass(id, req, opts)
+      %{body: %{"length" => 0, "sha256" => @empty_sha256}} -> pass(id, req, opts)
+      _ -> refuse(:body_integrity)
     end
   end
 
@@ -115,12 +125,36 @@ defmodule ExOS.Provider.Upload do
   @impl true
   def terminate(id, reason, state) do
     close(state)
+    report(state)
     :cowboy_stream.terminate(id, reason, Map.get(state, :next, :undefined))
   end
 
   @impl true
   def early_error(id, reason, request, response, opts),
     do: :cowboy_stream.early_error(id, reason, request, response, opts)
+
+  # The admission, which the router names. Without one ExOS could not match an outcome.
+  defp sequence(req) do
+    with text when is_binary(text) <- req.headers["exos-journal-sequence"],
+         true <- text =~ ~r/\A[1-9][0-9]{0,15}\z/,
+         sequence = String.to_integer(text),
+         true <- sequence <= Outcomes.max_sequence() do
+      sequence
+    else
+      _ -> nil
+    end
+  end
+
+  # Cowboy ends each stream once, after it has sent the answer.
+  defp report(%{phase: phase, report: {outcomes, sequence}} = state)
+       when phase in [:receiving, :refused] and outcomes != nil and sequence != nil do
+    Outcomes.report(outcomes, sequence, state[:status])
+  catch
+    # Cowboy would log the state with the exit, and the state has bytes of the body.
+    :exit, _ -> Logger.error("The outcome of request #{sequence} could not be reported.")
+  end
+
+  defp report(_), do: :ok
 
   # Unverified. It only says how the body has to be checked.
   defp assertion(%{headers: headers}) do
@@ -289,7 +323,10 @@ defmodule ExOS.Provider.Upload do
       "connection" => "close"
     }
 
-    {[{:response, status, headers, body}, :stop], %{phase: :refused, file: nil}}
+    state =
+      state |> Map.take([:report]) |> Map.merge(%{phase: :refused, status: status, file: nil})
+
+    {[{:response, status, headers, body}, :stop], state}
   end
 
   defp close(%{file: nil}), do: :ok

@@ -10,7 +10,8 @@ defmodule ExOS.Provider.Listener do
 
     * `:socket` (required) - the socket's path. Its directory must exist, because
       whoever provisions the provider decides which users can reach it.
-    * `:provider` (required) - the options of `ExOS.Provider.Router`.
+    * `:provider` (required) - the options of `ExOS.Provider.Router`. Its `:outcomes` gets
+      the outcome of each request whose body is refused or never ends.
     * `:peers` (required) - the user IDs that may connect.
     * `:routed` - `{handler, options}` for every path outside `/provider`. Without
       it those paths are 404.
@@ -56,6 +57,7 @@ defmodule ExOS.Provider.Listener do
           # A routed handler starts only after the body has verified.
           stream_handlers: [Upload, :cowboy_stream_h],
           exos_uploads: uploads(opts[:uploads]),
+          exos_outcomes: Keyword.fetch!(opts, :provider)[:outcomes],
           invalid_response_headers: :error_terminate,
           # Core accepts an assertion of up to 20,480 bytes, and an ordinary one is over
           # Cowboy's 4,096. Cowboy also counts a CR whose LF has not arrived yet.
