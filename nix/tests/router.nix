@@ -112,10 +112,14 @@ pkgs.testers.runNixOSTest {
     def journal(what, where):
         return f"sqlite3 -readonly /var/lib/exos/exos.db \"SELECT {what} FROM journal_entries WHERE {where}\""
 
-    def last_entry():
-        """The sequence of the newest journal entry that no provider reported. Those come at any time."""
+    def recorded():
+        """How many journal entries no provider reported. What a provider reports comes at any time."""
         others = "kind != 'journal' AND json_extract(metadata, '$.admission_sequence') IS NULL"
-        return int(machine.succeed(journal("max(sequence)", others)))
+        return int(machine.succeed(journal("count(*)", others)))
+
+    def last_admission():
+        """The sequence of the newest request that core admitted."""
+        return int(machine.succeed(journal("max(sequence)", "kind = 'routed_request'")))
 
     def delivered():
         """How many requests reached the provider's routed protocol."""
@@ -173,7 +177,7 @@ pkgs.testers.runNixOSTest {
             t.assertEqual(code(send("localhost", path, method, signed=False)), (401, "assertion_missing"))
 
     with subtest("GET /ready answers without an assertion or a journal entry, and is the only one"):
-        before = last_entry()
+        before = recorded()
         answer = ready()
         t.assertEqual((answer["status"], json.loads(answer["body"])), is_ready)
         t.assertEqual(answer["headers"]["content-type"], "application/json")
@@ -192,7 +196,7 @@ pkgs.testers.runNixOSTest {
             answer = send(host, path, method, signed=False)
             t.assertEqual(code(answer), (401, "assertion_missing"), f"{method} {host}{path}")
         t.assertEqual(send("localhost", "/ready", "HEAD", signed=False)["status"], 401)
-        t.assertEqual((last_entry(), delivered()), (before, 0))
+        t.assertEqual((recorded(), delivered()), (before, 0))
 
     with subtest("GET /ready forwards nothing of the request"):
         # Forwarded as they are, these headers would be a request that core admits, and the
@@ -204,7 +208,7 @@ pkgs.testers.runNixOSTest {
             answer = send("localhost", "/ready", headers=headers, claims=claims, body="ignored")
             t.assertEqual((answer["status"], json.loads(answer["body"])), is_ready)
         t.assertNotEqual(send(headers=large)["status"], 200)
-        t.assertEqual(last_entry(), before)
+        t.assertEqual(recorded(), before)
 
     with subtest("An admitted request reaches its provider unchanged, with the identity core verified"):
         spoofed = [
@@ -228,17 +232,17 @@ pkgs.testers.runNixOSTest {
             {name: value for name, value in seen.items() if name.startswith("exos-") and name != "exos-assertion"},
             {
                 "exos-principal": "owner", "exos-gateway": "macus", "exos-target": "exos-test",
-                "exos-scopes": "catalog.read docker.engine", "exos-journal-sequence": str(last_entry()),
+                "exos-scopes": "catalog.read docker.engine", "exos-journal-sequence": str(last_admission()),
                 "exos-assertion-id": seen["exos-assertion-id"],
             },
         )
         t.assertNotEqual(seen["exos-assertion-id"], "none")
         t.assertEqual([name for name in seen if name.startswith("x-forwarded-")], [])
         t.assertNotIn("accept-encoding", seen)
-        t.assertEqual((last_entry(), delivered()), (before + 1, 1))
+        t.assertEqual((recorded(), delivered()), (before + 1, 1))
 
         # The provider reports how it ended, with both bodies sealed.
-        outcome = f"kind = 'routed_outcome' AND json_extract(metadata, '$.admission_sequence') = {before + 1}"
+        outcome = f"kind = 'routed_outcome' AND json_extract(metadata, '$.admission_sequence') = {last_admission()}"
         machine.wait_until_succeeds(journal("1", outcome) + " | grep 1")
         reported = json.loads(machine.succeed(journal("metadata", outcome)))
         t.assertEqual((reported["provider"], reported["status"]), ("exos-test", 200))
@@ -306,14 +310,14 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(delivered(), count + 1)
 
     with subtest("The provider protocol is refused on every host before core is asked"):
-        before, count = last_entry(), delivered()
+        before, count = recorded(), delivered()
         for host in hosts:
             for path in [
                 "/provider", "/provider/health", "/provider/submissions?a=1", "//provider/plans",
                 "/%70rovider/plans", "/provider%2Fplans", "/1.0/../provider/plans", "/PROVIDER/plans",
             ]:
                 t.assertEqual(code(send(host, path)), (404, "unknown_route"), f"{host}{path}")
-        t.assertEqual((last_entry(), delivered()), (before, count))
+        t.assertEqual((recorded(), delivered()), (before, count))
         # Only the first segment names the protocol.
         t.assertEqual(send(docker, "/containers/provider/json")["status"], 200)
 
