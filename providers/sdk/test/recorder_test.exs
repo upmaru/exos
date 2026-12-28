@@ -462,6 +462,36 @@ defmodule ExOS.Provider.RecorderTest do
     assert open(context, record["response"]) == "part"
   end
 
+  # So `opsmaru_containers` ends a request that the host cancels.
+  test "an answer that the handler cuts off has an outcome", context do
+    cut = fn req ->
+      :cowboy_req.cast({:switch_protocol, %{}, Opsmaru.Containers.Docker.CowboyCloser, nil}, req)
+      req
+    end
+
+    answers = %{
+      "/begun" => fn req ->
+        req = :cowboy_req.stream_reply(200, req)
+        :ok = :cowboy_req.stream_body("part", :nofin, req)
+        cut.(req)
+      end,
+      "/refused" => &cut.(:cowboy_req.reply(403, %{}, "cancelled", &1))
+    }
+
+    context = start(context, answers)
+    {200, answer} = send_request(context, 1, "/begun", "body")
+    refute String.ends_with?(answer, "0\r\n\r\n")
+    {record, context} = outcome(context, 1)
+    assert record["status"] == 200
+    assert open(context, record["request"]) == "body"
+    assert open(context, record["response"]) == "part"
+
+    {403, _} = send_request(context, 2, "/refused", "")
+    {record, _} = outcome(context, 2)
+    assert record["status"] == 403
+    assert open(context, record["response"]) == "cancelled"
+  end
+
   test "each request on one connection has its own outcome, and an upgrade has none yet",
        context do
     context = start(context, echo())

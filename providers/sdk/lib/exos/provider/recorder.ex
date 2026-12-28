@@ -11,8 +11,8 @@ defmodule ExOS.Provider.Recorder do
     * **It started.** The outcome also has the request's body, and the answer as far as it
       was given. The answer to a `GET`, `HEAD` or `OPTIONS` is only counted. A handler that
       crashes has the 500 that Cowboy sends for it.
-    * **The connection is upgraded.** There is no outcome. Task 2.9 of
-      `add-routed-workload-providers` records these.
+    * **The connection is upgraded**, before there was an answer. There is no outcome.
+      Task 2.9 of `add-routed-workload-providers` records these.
 
   Bodies are sealed when the request ends, to the reader key of that moment.
 
@@ -68,13 +68,17 @@ defmodule ExOS.Provider.Recorder do
   @impl true
   def terminate(id, reason, {record, next}) do
     if record && record.open, do: Registry.unregister_match(record.open, :open, id)
-    if record && reason != :switch_protocol, do: report(record)
+    if record && not upgraded?(reason, record), do: report(record)
     :cowboy_stream.terminate(id, reason, next)
   end
 
   @impl true
   def early_error(id, reason, request, response, opts),
     do: :cowboy_stream.early_error(id, reason, request, response, opts)
+
+  # Cowboy sends its 101 only if there is no answer yet. A library also switches the protocol
+  # to cut off an answer that has begun.
+  defp upgraded?(reason, record), do: reason == :switch_protocol and record.status == nil
 
   # It is registered before it looks, and `Drain` says so before it looks for requests.
   defp stopping?(id, %{open: open}) when open != nil do
