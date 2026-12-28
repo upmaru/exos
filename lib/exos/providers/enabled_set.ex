@@ -14,9 +14,13 @@ defmodule ExOS.Providers.EnabledSet do
   # The longest path that both Linux and macOS accept for a Unix socket.
   @max_socket 103
 
-  @typedoc "`manifest` and `cassette` are nil for a provider without operations."
+  @typedoc """
+  `label` is the host label that the router serves from this provider, or nil. `manifest`
+  and `cassette` are nil for a provider without operations.
+  """
   @type entry :: %{
           provider: String.t(),
+          label: String.t() | nil,
           version: String.t(),
           target: String.t(),
           generation: String.t(),
@@ -56,12 +60,13 @@ defmodule ExOS.Providers.EnabledSet do
          true <- Enum.sort(Map.keys(json)) == @keys,
          true <- json["provider"] == id and provider?(id),
          true <- version?(json["version"]) and Policy.identifier?(json["target"]),
-         true <- generation?(json["generation"]),
+         true <- generation?(json["generation"]) and label?(json["label"]),
          true <- path?(json["socket"]) and byte_size(json["socket"]) <= @max_socket,
          true <- files?(json["manifest"], json["cassette"]) do
       {:ok,
        %{
          provider: id,
+         label: json["label"],
          version: json["version"],
          target: json["target"],
          generation: json["generation"],
@@ -94,6 +99,12 @@ defmodule ExOS.Providers.EnabledSet do
     do: is_binary(value) and Regex.match?(~r/\A[A-Za-z0-9._+-]{1,128}\z/, value)
 
   defp generation?(value), do: is_binary(value) and Regex.match?(~r/\A[0-9]{1,20}\z/, value)
+
+  # As in `nix/modules/providers.nix`, which also refuses a label that is used twice.
+  defp label?(nil), do: true
+
+  defp label?(value),
+    do: is_binary(value) and Regex.match?(~r/\A[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\z/, value)
 
   defp files?(nil, nil), do: true
   defp files?(manifest, cassette), do: path?(manifest) and path?(cassette)
