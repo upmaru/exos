@@ -2,8 +2,8 @@
 
 # Qualifies the Caddy that this nixpkgs revision packages for signed uploads. It
 # runs the bytes Macus's exOS client wrote through `services.exos.router`, between two
-# Unix sockets. The captured assertions are old and core admits no streamed body yet, so
-# a program that admits everything stands in for core.
+# Unix sockets. The captured assertions are old and core refuses streamed bodies by
+# default, so a program that admits everything stands in for core.
 let
   inherit (pkgs) lib;
   requests = ./uploads/macus-requests.json;
@@ -66,12 +66,10 @@ pkgs.testers.runNixOSTest {
     t.assertEqual(version.removeprefix("v"), "${pkgs.caddy.version}")
     print(f"Caddy {version} from nixpkgs ${nixpkgsRevision}")
 
-    with subtest("Without a proxy the receiver accepts Macus's trailers and refuses every bad upload"):
+    with subtest("Without a proxy the receiver accepts Macus's uploads and refuses every bad one"):
         print(machine.succeed(f"{uploads} /tmp/direct /tmp/direct.sock"))
 
-    # Caddy is expected to lose the trailers. If this subtest fails because they
-    # arrive, a new Caddy has changed the finding that `gateway-assertions` rests on.
-    with subtest("Through the router nothing invalid is committed and nothing is sent twice"):
+    with subtest("Through the router the same uploads commit once and nothing is sent twice"):
         print(machine.succeed(f"{uploads} /tmp/routed ${provider} ${router}"))
   '';
 }
