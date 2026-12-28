@@ -178,8 +178,8 @@ defmodule ExOS.AssertionTest do
     end
   end
 
-  test "the body trailer message is domain-separated and bound to the assertion ID" do
-    assert Assertion.body_trailer_message("abcdefghijklmnop", 12, "ff") ==
+  test "the body end message is domain-separated and bound to the assertion ID" do
+    assert Assertion.body_end_message("abcdefghijklmnop", 12, "ff") ==
              "exos-body/1" <> <<0>> <> "abcdefghijklmnop" <> <<0>> <> "12" <> <<0>> <> "ff"
   end
 end
