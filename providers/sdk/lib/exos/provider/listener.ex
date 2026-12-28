@@ -14,10 +14,13 @@ defmodule ExOS.Provider.Listener do
     * `:peers` (required) - the user IDs that may connect.
     * `:routed` - `{handler, options}` for every path outside `/provider`. Without
       it those paths are 404.
+    * `:uploads` - `{directory, limit}`: where `ExOS.Provider.Upload` keeps streamed bodies
+      until they are verified and served, and the most bytes they may have together. Without
+      it they are refused. Only the provider may have access to the directory.
     * `:mode` - the socket's mode, `0o660` by default.
     * `:name` - the Ranch reference.
   """
-  alias ExOS.Provider.{Envelope, NotFound, Observer, PeerCheck, Router}
+  alias ExOS.Provider.{Envelope, NotFound, Observer, PeerCheck, Router, Upload}
 
   def child_spec(opts) do
     %{
@@ -50,6 +53,9 @@ defmodule ExOS.Provider.Listener do
           env: %{dispatch: dispatch(Keyword.fetch!(opts, :provider), opts[:routed])},
           connection_type: :supervisor,
           protocols: [:http],
+          # A routed handler starts only after the body has verified.
+          stream_handlers: [Upload, :cowboy_stream_h],
+          exos_uploads: uploads(opts[:uploads]),
           invalid_response_headers: :error_terminate,
           # Core accepts an assertion of up to 20,480 bytes, and an ordinary one is over
           # Cowboy's 4,096. Cowboy also counts a CR whose LF has not arrived yet.
@@ -64,6 +70,9 @@ defmodule ExOS.Provider.Listener do
       }
     )
   end
+
+  defp uploads(nil), do: nil
+  defp uploads({directory, limit}), do: Upload.uploads(directory, limit)
 
   defp dispatch(provider, routed) do
     provider = Router.init(provider)

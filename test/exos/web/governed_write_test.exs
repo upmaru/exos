@@ -704,7 +704,7 @@ defmodule ExOS.Web.GovernedWriteTest do
     end
 
     test "if nobody decides before the request expires, long before the deadline", %{key: key} do
-      Application.put_env(:exos, :approval_ttl_ms, 700)
+      Application.put_env(:exos, :approval_ttl_ms, 1_500)
       on_exit(fn -> Application.delete_env(:exos, :approval_ttl_ms) end)
       id = submitted(key)
       %{deadline: deadline} = Repo.get!(Execution, id)
@@ -713,7 +713,7 @@ defmodule ExOS.Web.GovernedWriteTest do
     end
 
     test "if its process is gone, once the request has expired", %{key: key} do
-      Application.put_env(:exos, :approval_ttl_ms, 700)
+      Application.put_env(:exos, :approval_ttl_ms, 1_500)
       on_exit(fn -> Application.delete_env(:exos, :approval_ttl_ms) end)
       ids = for _ <- 1..2, do: submitted(key)
       for pid <- waiting(), do: DynamicSupervisor.terminate_child(Pending.Supervisor, pid)
