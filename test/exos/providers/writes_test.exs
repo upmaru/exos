@@ -11,7 +11,11 @@ defmodule ExOS.Providers.WritesTest do
   @input %{"project" => "agents", "name" => "web"}
 
   setup do
-    provider = scripted()
+    [{_, create}] = operations()
+    read = Map.merge(create, ProviderFixture.read())
+    everywhere = Map.merge(create, ProviderFixture.input(%{"type" => "string"}))
+    others = [{"instance_read", read}, {"host_write", everywhere}]
+    provider = scripted(operations: operations() ++ others)
     {:ok, {descriptor, write}} = Writes.resolve(host_id(), operation())
     {:ok, provider: provider, descriptor: descriptor, write: write}
   end
@@ -25,6 +29,15 @@ defmodule ExOS.Providers.WritesTest do
     assert Writes.resolve(host_id(), "other") == :error
     assert Writes.resolve(nil, operation()) == :error
     assert Writes.active("other") == []
+  end
+
+  test "an operation with the mark of a read, or without a project, is no write", _ do
+    for other <- ["instance_read", "host_write"] do
+      assert {:ok, _, _} = ExOS.Providers.resolve(host_id(), other)
+      assert Writes.resolve(host_id(), other) == :error
+    end
+
+    assert [{%{operation_id: "incus_instance_create"}, _}] = Writes.active(host_id())
   end
 
   test "is found and current only while its provider is active as it was", c do

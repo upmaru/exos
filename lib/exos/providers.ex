@@ -17,8 +17,8 @@ defmodule ExOS.Providers do
       enabled providers were read.
     * Nothing is stored. After a restart nothing is active until it was verified again.
 
-  An active operation is not a permission. The caller's scopes and the policy decide. Only
-  reads are in the catalog and can be run so far (`ExOS.Providers.Reads`).
+  An active operation is not a permission. The caller's scopes and the policy decide, for
+  reads (`ExOS.Providers.Reads`) and for writes (`ExOS.Providers.Writes`).
   """
   use GenServer
   require Logger

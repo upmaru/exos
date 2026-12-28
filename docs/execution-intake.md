@@ -1,6 +1,6 @@
 # Execution intake
 
-The private gateway can submit one step and recover its receipt after losing a response. For a dotted ExOS operation ID, the request that creates the receipt calls the [shared dispatcher](capability-dispatch.md) after the commit. The gateway can request registered reads, [governed writes](#governed-writes) and [approved writes](#approved-writes) of ExOS core. Only the host can bind a decision to a dispatch of a core write. An operation of a provider has an ID without a dot. Its [reads](#reads-of-a-provider) run in the same way, without an entry in the host configuration. Its writes, such as `incus_instance_create`, cannot be registered yet. A submission with one never invokes the provider, whatever the policy and the host allow.
+The private gateway can submit one step and recover its receipt after losing a response. For a dotted ExOS operation ID, the request that creates the receipt calls the [shared dispatcher](capability-dispatch.md) after the commit. The gateway can request registered reads, [governed writes](#governed-writes) and [approved writes](#approved-writes) of ExOS core. Only the host can bind a decision to a dispatch of a core write. An operation of a provider has an ID without a dot. Its [reads](#reads-of-a-provider) run in the same way, without an entry in the host configuration. Its writes, such as `incus_instance_create`, are [governed writes](#what-the-provider-gets), and are there while their provider is active.
 
 ## Send a request
 
@@ -39,11 +39,11 @@ Read the returned `Location` using `GET /executions/{id}` with an empty signed b
 | --- | --- |
 | `recorded` | The unique receipt committed. Nobody has been asked for an approval, and no capability intent has committed yet. |
 | `awaiting_approval` | A [governed write](#governed-writes) waits for the decision of another principal. Nothing was sent. |
-| `running` | An intent committed. The handler may have started. |
+| `running` | An intent committed. The handler may have started, or the provider may have the plan. `native_operation_id` is there once the backend of a provider took a write. |
 | `succeeded` | The dispatcher validated the result and committed the outcome. |
 | `denied` | Authorization, validation, approval or admission prevented invocation. A governed write never has this stage. |
 | `failed` | The operation failed with a recorded error. |
-| `indeterminate` | A write may have taken effect or restart found an intent without a verifiable outcome. |
+| `indeterminate` | A write may have taken effect, or restart found an intent without a verifiable outcome. ExOS never repeats it. A write of a provider can still get its [real end](#what-the-provider-gets) later. |
 | `not_submitted` | The step never started and never will. `reason` says why. |
 
 With `not_submitted`, and only then, a `reason` stands beside the `stage`, in the receipt, in its step, in the feed and in the snapshot. An operation of ExOS core only ever has `expired`.
@@ -54,13 +54,14 @@ With `not_submitted`, and only then, a `reason` stands beside the `stage`, in th
 | `expired` | Nobody decided in time, or it was too late to start |
 | `not_permitted` | A scope, the host's entry, the policy or the approval did not allow it. ExOS does not say which. An operator finds the cause in the journal under the execution ID |
 | `plan_refused` | The provider answered that it cannot do this |
-| `provider_unavailable` | The provider did not answer, or not in time |
+| `provider_unavailable` | The provider did not answer, or not in time. An approved plan was not sent, or the provider was too busy to take it |
+| `provider_refused` | The provider refused the approved plan, or its backend did, and nothing changed. A provider that restarted refuses a plan from before |
 | `limit_exceeded` | Too many writes were waiting or running, or too little storage was free |
 | `restarted` | ExOS restarted before the write started |
 
-The contract also has `provider_refused` and `refusal_limit`. Nothing gives them yet.
+The contract also has `refusal_limit`. Nothing gives it yet.
 
-The receipt transition commits with its corresponding journal event. A failed intent write prevents invocation. A failed outcome write withholds the result. Restart reconciliation updates unfinished intents without replay. A terminal receipt cannot reopen.
+The receipt transition commits with its corresponding journal event. A failed intent write prevents invocation. A failed outcome write withholds the result. Restart reconciliation updates unfinished intents without replay. A receipt that ended does not change again. Only an `indeterminate` write of a provider can still become `succeeded`, `failed` or `not_submitted`.
 
 For a dispatched request to ExOS core, POST returns a structured `error.code` with the correlation ID on failure. Invalid arguments give 400, approval requirements 403, hidden or absent operations 404, limits 429, a reader key withdrawn after the receipt 503, storage that ran low 503 and failed or indeterminate operations 500. A recorded governed write always answers 202, whatever its stage. Authorized status lookups return HTTP 200 with the recorded stage. Unsupported API versions fail before receipt creation.
 
@@ -182,7 +183,7 @@ The channel pushes an `execution` event for each visible transition after the cu
 {"sequence":20,"execution_id":"019b7f41-e442-7072-b0d1-7ef86f2c4314","stage":"running"}
 ```
 
-With `not_submitted` it also has the [`reason`](#read-the-response).
+With `not_submitted` it also has the [`reason`](#read-the-response). A write of a provider can have a second `running` event, with the `native_operation_id`. Its later events have that ID too.
 
 An `approval` event reports a request for a decision. The first has everything needed to show it. Later ones, for operators only, have just `sequence`, `approval_id` and the `status` `approved`, `denied` or `expired`.
 
@@ -335,17 +336,45 @@ Send the usual single-step body, signed with `executions.submit`, `executions.re
 
 A write that passes gets its receipt. ExOS then has the provider resolve the plan, checks it against the policy and asks for an approval. The answer comes once that is done: a 202 with stage `awaiting_approval`, or `not_submitted` with a [`reason`](#read-the-response). Nobody is asked about a refused plan. Follow the execution for what happens next.
 
-The approval request has the ID of the execution. The [deployment policy](deployment-policy.md#who-the-owner-can-name) names who can [decide it](#decide-a-governed-write), and the requester never can. If the policy names nobody else for the project, the write ends at once with `not_permitted`. Only an operator finds the cause, `no_approver`, in the journal. No operation that ships with ExOS is a governed write.
+The approval request has the ID of the execution. The [deployment policy](deployment-policy.md#who-the-owner-can-name) names who can [decide it](#decide-a-governed-write), and the requester never can. If the policy names nobody else for the project, the write ends at once with `not_permitted`. Only an operator finds the cause, `no_approver`, in the journal. ExOS core has no governed write of its own. The [Incus provider](incus-provider.md) has `incus_instance_create`.
 
-After an approval ExOS resolves the plan again and checks the scopes, the host's entry, the policy and the approval once more. The write starts only if all of them still hold and the plan is the approved one. No other approval counts, neither one that a [local adapter](capability-dispatch.md#preview-and-approve-a-destructive-operation) obtained nor one in the host configuration.
+After an approval ExOS checks the scopes, the host's entry, the policy and the approval once more. The write starts only if all of them still hold. An operation of ExOS core has its plan resolved again, and it has to be the approved one. A provider gets the approved plan itself. No other approval counts, neither one that a [local adapter](capability-dispatch.md#preview-and-approve-a-destructive-operation) obtained nor one in the host configuration.
 
 **A write waits at most until the deadline of its assertion, and never longer than five minutes for a decision.** Up to 16 writes per gateway and principal, and 64 in all, can wait or run at a time. One more ends at once with `limit_exceeded`.
 
-**A restart of ExOS ends every write that has not started, also an approved one.** ExOS keeps the input and the plan only in memory. The writes end with `restarted` before ExOS serves a request. A restart of the gateway changes nothing.
+**A restart of ExOS ends every write that has not started, also an approved one.** ExOS keeps the input and the plan only in memory. The writes end with `restarted` before ExOS serves a request. A write that is `running` at a provider goes on. A restart of the gateway changes nothing.
 
 A write that ended never starts again, and a [repeated submission](#repeat-a-submission) returns its end. To try again, submit it under a new dispatch ID, which needs a new approval.
 
 The caller can read the receipt and events of these executions with `executions.read` alone, also after the policy stops naming them. A write that still waits at that moment never starts. It ends as `not_submitted`, at the latest when its time runs out, even if somebody approves it.
+
+### What the provider gets
+
+A write of a provider is open under the same rules, with its own ID in the host's entry. Every operation of a provider that is not marked as a read is a governed write, if its contract has a `project`. It is there only while [its provider is active](provider-protocol.md#activation-in-core) for the target.
+
+ExOS sends the approved plan once, after the intent is in the journal. In between it checks again that the same provider is active with the same generation, and that the scopes, the host's entry, the policy and the approval still hold. The provider has 60 seconds to start the work and starts nothing later.
+
+**ExOS never sends a plan a second time.** After a lost answer, a restart or a timeout it only reads the provider's [receipt](provider-protocol.md#receipts), every two seconds, until the end is known:
+
+| What the receipt says | Stage |
+| --- | --- |
+| The provider has it, or cannot be reached | `running` |
+| The backend took it | `running` with `native_operation_id` |
+| The work ended | `succeeded` or `failed` |
+| The backend refused it and nothing changed | `not_submitted` with `provider_refused` |
+| The provider does not know what became of it | `indeterminate` |
+| There is no receipt, and the 60 seconds are over | `indeterminate` |
+| No end after 24 hours | `indeterminate` |
+
+If ExOS could not even connect to the provider, or the provider answered with an error that says it submitted nothing, the write ends as `not_submitted`. Any other answer, or none, is no proof of that.
+
+**`indeterminate` holds until the provider can say how the work ended.** ExOS keeps asking for the receipt, for a few of these writes every minute and without an end. A provider that comes back after 30 hours with the receipt of this very step still ends the write as `succeeded`, `failed` or `not_submitted`, and the feed shows that as another `execution` event. A missing receipt, or one with another target, generation or native operation, changes nothing. ExOS sends nothing again in any case. Until then, look on the backend whether the instance is there before you ask for another one.
+
+An `indeterminate` write never leaves the journal by age, and neither does anything that is newer. After a correction it stays for the whole retention time again. Its sealed request can go earlier, like that of any write that ended.
+
+`native_operation_id` comes from the provider. It has at most 128 letters, digits and the characters `.`, `_`, `:` and `-`. ExOS leaves out an ID of another form.
+
+The provider's result is sealed in the journal. The receipt and the events never have it.
 
 ### Decide a governed write
 

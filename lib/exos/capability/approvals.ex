@@ -17,6 +17,7 @@ defmodule ExOS.Capability.Approvals do
   alias ExOS.Capability.{Approval, Audit, Budget, Governance, Policy, Registry}
   alias ExOS.Executions.Unsent
   alias ExOS.Journal.{Content, Projection}
+  alias ExOS.Providers.Writes
 
   @max_ttl_ms 300_000
   @required {:error, :approval_required}
@@ -121,7 +122,8 @@ defmodule ExOS.Capability.Approvals do
   def decide(approver, %{approval_id: id, operation_id: op, input: input} = plan, decision)
       when decision in [:approve, :deny] and byte_size(id) == 36 and byte_size(op) <= 128 do
     with {:ok, ^id} <- UUIDv7.cast(id),
-         {:ok, {%{effects: :destructive} = descriptor, module}} <-
+         # Only a gateway decides on the write of a provider.
+         {:ok, {%{effects: :destructive} = descriptor, module}} when is_atom(module) <-
            Registry.resolve(op, plan[:target], input),
          true <- reviewable?(approver, plan, descriptor) do
       hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
@@ -411,7 +413,8 @@ defmodule ExOS.Capability.Approvals do
   def shown(plan), do: CanonicalJSON.encode!(plan)
 
   defp digest(plan, descriptor, module) do
-    binding = :erlang.term_to_binary({module, descriptor}, [:deterministic])
+    source = with %Writes{} = write <- module, do: Writes.identity(write)
+    binding = :erlang.term_to_binary({source, descriptor}, [:deterministic])
     body = CanonicalJSON.encode!(Map.delete(plan, :expires_at))
     key = :persistent_term.get({__MODULE__, :plan_key})
     :crypto.mac(:hmac, :sha256, key, ["exos-capability-plan/2", 0, body, 0, binding])

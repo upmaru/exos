@@ -1,0 +1,350 @@
+defmodule ExOS.Web.IncusCreateTest do
+  @moduledoc """
+  A governed create from the gateway to a scripted Incus, through the packaged provider and
+  its SDK. The tests count the creates that arrive at Incus: at most one for each write.
+
+  They need the compiled provider, so `mix test` leaves them out. Run them with
+  `mise run check:create`.
+  """
+  use ExOS.ProviderWriteCase
+  @moduletag :incus_provider
+  @moduletag timeout: 120_000
+
+  alias ExOS.Capability.Approval
+  alias ExOS.Executions.{Execution, Pending}
+  alias ExOS.{IncusStand, Repo}
+  alias ExOS.Journal.Replay
+
+  @input %{
+    "project" => "agents",
+    "name" => "web",
+    "image" => %{"alias" => "web"},
+    "config" => %{"limits.cpu" => "2"},
+    "start" => true
+  }
+
+  setup do
+    stand = IncusStand.start(host_id())
+    enable(stand.root)
+    {:ok, stand: stand}
+  end
+
+  defp waits(key, input \\ @input) do
+    receipt = json_response(submit(key, create(input)), 202)
+    assert %{"stage" => "awaiting_approval", "execution_id" => id} = receipt
+    id
+  end
+
+  # The end of a write. No entry of the journal is there twice, and it can be replayed.
+  defp ends(key, id, stage, reason \\ nil) do
+    until(fn -> Repo.get!(Execution, id).current_state == stage end, 1_500)
+    assert status(key, id)["reason"] == reason
+    kinds = for {kind, _} <- journal(id), do: kind
+    assert kinds == Enum.uniq(kinds)
+    assert {:ok, _} = Replay.verify()
+  end
+
+  # Until its create is at Incus, which does not answer yet.
+  defp creating(stand, key) do
+    :ok = IncusStand.answer(stand, :hold)
+    id = waits(key)
+    approve(key, id)
+    until(fn -> IncusStand.creates(stand) == 1 end)
+    id
+  end
+
+  # Holds a write between its approval and its admission.
+  defp approved(key, id) do
+    :ok = :sys.suspend(ExOS.Capability.Budget)
+    approve(key, id)
+  end
+
+  defp go_on(id) do
+    :ok = :sys.resume(ExOS.Capability.Budget)
+    ended(id)
+  end
+
+  for {status, stage} <- [{200, "succeeded"}, {400, "failed"}] do
+    test "one approved create is sent once and ends as #{stage}", %{key: key, stand: stand} do
+      id = waits(key)
+      assert IncusStand.creates(stand) == 0
+      approve(key, id)
+      reaches(id, "running", native())
+      :ok = IncusStand.finish(stand, unquote(status))
+      ends(key, id, unquote(stage))
+      assert status(key, id)["native_operation_id"] == native()
+      assert IncusStand.creates(stand) == 1
+    end
+  end
+
+  describe "ExOS stops" do
+    test "while the write waits: it never starts", %{key: key, stand: stand} do
+      id = waits(key)
+      restart()
+      ends(key, id, "not_submitted", "restarted")
+      assert IncusStand.creates(stand) == 0
+    end
+
+    test "after the approval and before the admission: it never starts", ctx do
+      id = waits(ctx.key)
+      approved(ctx.key, id)
+      restart()
+      ends(ctx.key, id, "not_submitted", "restarted")
+      assert IncusStand.creates(ctx.stand) == 0
+    end
+
+    test "after the admission and before the submission: nothing is sent later", ctx do
+      %{key: key, stand: stand} = ctx
+      submit_within(1_500)
+      stop_follower()
+      id = waits(key)
+      approved(key, id)
+      # The last check before the submission asks this process, which stops answering as
+      # soon as the intent is in the journal.
+      after_intent(fn -> :sys.suspend(ExOS.Providers) end)
+      :ok = :sys.resume(ExOS.Capability.Budget)
+      until(fn -> checks_provider?() end)
+      assert [%{"execution_id" => ^id}] = entries("capability_intent")
+      restart()
+      :ok = :sys.resume(ExOS.Providers)
+      # Nobody knows that it was not sent, so the provider is asked until its time is over.
+      assert Repo.get!(Execution, id).current_state == "running"
+      start_follower(stand.root)
+      ends(key, id, "indeterminate")
+      assert IncusStand.creates(stand) == 0
+    end
+
+    test "while Incus creates: the receipt says how it ended", ctx do
+      %{key: key, stand: stand} = ctx
+      id = creating(stand, key)
+      stop_follower()
+      restart()
+      assert Repo.get!(Execution, id).current_state == "running"
+      :ok = IncusStand.answer(stand, :accept)
+      start_follower(stand.root)
+      reaches(id, "running", native())
+      :ok = IncusStand.finish(stand, 200)
+      ends(key, id, "succeeded")
+      assert IncusStand.creates(stand) == 1
+    end
+
+    test "after Incus accepted: it is followed to its end", %{key: key, stand: stand} do
+      id = waits(key)
+      approve(key, id)
+      reaches(id, "running", native())
+      stop_follower()
+      restart()
+      :ok = IncusStand.finish(stand, 200)
+      start_follower(stand.root)
+      ends(key, id, "succeeded")
+      assert IncusStand.creates(stand) == 1
+    end
+  end
+
+  describe "the provider stops" do
+    test "while the write waits: its plan is refused after the restart", ctx do
+      id = waits(ctx.key)
+      stand = IncusStand.kill_provider(ctx.stand)
+      inactive()
+      stand = IncusStand.start_provider(stand)
+      active()
+      approve(ctx.key, id)
+      ends(ctx.key, id, "not_submitted", "provider_refused")
+      assert IncusStand.creates(stand) == 0
+    end
+
+    test "after the approval and before the submission", %{key: key, stand: stand} do
+      id = waits(key)
+      approved(key, id)
+      stand = IncusStand.kill_provider(stand)
+      go_on(id)
+      ends(key, id, "not_submitted", "provider_unavailable")
+      assert IncusStand.creates(stand) == 0
+    end
+
+    test "while Incus creates: the write is indeterminate and not repeated", ctx do
+      %{key: key, stand: stand} = ctx
+      id = creating(stand, key)
+      stand = IncusStand.kill_provider(stand)
+      :ok = IncusStand.answer(stand, :accept)
+      assert ended(id) == "running"
+      stand = IncusStand.start_provider(stand)
+      ends(key, id, "indeterminate")
+      assert IncusStand.creates(stand) == 1
+    end
+
+    test "after Incus accepted: the write ends with its operation", ctx do
+      %{key: key, stand: stand} = ctx
+      id = waits(key)
+      approve(key, id)
+      reaches(id, "running", native())
+      stand = IncusStand.kill_provider(stand)
+      :ok = IncusStand.finish(stand, 200)
+      stand = IncusStand.start_provider(stand)
+      ends(key, id, "succeeded")
+      assert IncusStand.creates(stand) == 1
+    end
+
+    test "and ExOS too, while Incus creates", %{key: key, stand: stand} do
+      id = creating(stand, key)
+      stop_follower()
+      stand = IncusStand.kill_provider(stand)
+      restart()
+      :ok = IncusStand.answer(stand, :accept)
+      stand = IncusStand.start_provider(stand)
+      start_follower(stand.root)
+      ends(key, id, "indeterminate")
+      assert IncusStand.creates(stand) == 1
+    end
+
+    test "and loses its records: the write is indeterminate and not repeated", ctx do
+      %{key: key, stand: stand} = ctx
+      submit_within(3_000)
+      id = creating(stand, key)
+      stand = IncusStand.kill_provider(stand)
+      :ok = IncusStand.answer(stand, :accept)
+      state = stand.env["STATE_DIRECTORY"]
+      for file <- File.ls!(state), do: File.rm_rf!(Path.join(state, file))
+      stand = IncusStand.start_provider(stand)
+      ends(key, id, "indeterminate")
+      assert IncusStand.creates(stand) == 1
+    end
+  end
+
+  describe "the answer of Incus" do
+    test "gets lost: the write is indeterminate and not repeated", %{key: key, stand: stand} do
+      :ok = IncusStand.answer(stand, :hang_up)
+      id = waits(key)
+      approve(key, id)
+      ends(key, id, "indeterminate")
+      restart()
+      assert IncusStand.creates(stand) == 1
+    end
+
+    test "is a refusal: the write was not submitted", %{key: key, stand: stand} do
+      :ok = IncusStand.answer(stand, :refuse)
+      id = waits(key)
+      approve(key, id)
+      ends(key, id, "not_submitted", "provider_refused")
+      assert IncusStand.creates(stand) == 1
+    end
+  end
+
+  test "deliveries and approvals at the same time lead to one create", ctx do
+    %{key: key, stand: stand} = ctx
+    body = create(@input)
+    # Twice at once, and once more in the middle of everything.
+    deliver = fn -> Task.async(fn -> ExOS.Executions.submit(admitted(key, body), body) end) end
+    [{:ok, %{id: id}}, {:ok, %{id: id}}] = Task.await_many([deliver.(), deliver.()], 15_000)
+
+    decide = fn -> Task.async(fn -> decide(key, id, decision(id, "approve")) end) end
+    answers = Task.await_many([decide.(), decide.()], 15_000)
+    assert answers == [{:ok, "approve"}, {:ok, "approve"}]
+    assert {:ok, %{id: ^id}} = Task.await(deliver.(), 15_000)
+    reaches(id, "running", native())
+    :ok = IncusStand.finish(stand, 200)
+    ends(key, id, "succeeded")
+    assert {:ok, %{id: ^id}} = Task.await(deliver.(), 15_000)
+    assert IncusStand.creates(stand) == 1
+  end
+
+  test "approvals that race with the expiry create once or not at all", ctx do
+    %{key: key, stand: stand} = ctx
+    expire_soon()
+
+    # From well before the expiry to just after it, in milliseconds. Only the first and the
+    # last have a certain end. Each of the others may create or not.
+    for early <- [700, 40, 20, 15, 10, 7, 5, 3, 2, 1, 0, -5] do
+      id = waits(key, %{@input | "name" => "web-#{early + 5}"})
+      decision = decision(id, "approve")
+      before = IncusStand.creates(stand)
+      left = Repo.get!(Approval, id).expires_at - System.os_time(:millisecond) - early
+      Process.sleep(max(left, 0))
+      answer = decide(key, id, decision)
+      until(fn -> Elixir.Registry.lookup(Pending.Names, id) == [] end)
+      created = IncusStand.creates(stand) - before
+
+      case Repo.get!(Execution, id) do
+        %{current_state: "running"} -> assert {answer, created} == {{:ok, "approve"}, 1}
+        %{current_state: "not_submitted", reason: "expired"} -> assert created == 0
+      end
+
+      if early == 700, do: assert(created == 1)
+      if early == -5, do: assert(created == 0)
+    end
+
+    assert {:ok, _} = Replay.verify()
+  end
+
+  describe "no create arrives" do
+    test "for a denial, an expired approval or an expired deadline", ctx do
+      %{key: key, stand: stand} = ctx
+      denied = waits(key)
+      assert decide(key, denied, decision(denied, "deny")) == {:ok, "deny"}
+      ends(key, denied, "not_submitted", "approval_denied")
+
+      expire_soon()
+      late = waits(key)
+      approved(key, late)
+      expired(late)
+      go_on(late)
+      ends(key, late, "not_submitted", "expired")
+      assert IncusStand.creates(stand) == 0
+    end
+
+    for {name, change} <- [
+          {"a changed policy", quote(do: grant(%{"instance_types" => ["virtual-machine"]}))},
+          {"a withdrawn grant", quote(do: grant(%{}, %{"grants" => []}))}
+        ] do
+      test "after #{name}, before the decision or after it", %{key: key, stand: stand} do
+        [early, late] = for _ <- 1..2, do: waits(key)
+        approved(key, late)
+        unquote(change)
+        go_on(late)
+        ends(key, late, "not_submitted", "not_permitted")
+        assert {409, "plan_not_allowed"} = decide(key, early, decision(early, "approve"))
+        assert ended(early) == "not_submitted"
+        assert IncusStand.creates(stand) == 0
+      end
+    end
+
+    test "for a disabled provider", %{key: key, stand: stand} do
+      id = waits(key)
+      approved(key, id)
+      File.rm!(Path.join([stand.root, "providers.d", "exos-incus.json"]))
+      until(fn -> ExOS.Providers.status() == %{} end)
+      go_on(id)
+      ends(key, id, "not_submitted", "provider_unavailable")
+      refused(submit(key, create(@input)), 403, "execution_forbidden")
+      assert IncusStand.creates(stand) == 0
+    end
+  end
+
+  # Runs `fun` once, in the process that has just made the execution running.
+  defp after_intent(fun) do
+    :telemetry.attach(
+      "after-intent",
+      [:ex_os, :repo, :query],
+      fn _, _, %{query: query}, _ ->
+        if query =~ ~s(UPDATE "executions") do
+          :telemetry.detach("after-intent")
+          fun.()
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach("after-intent") end)
+  end
+
+  # Whether a dispatch waits for the answer to its last check.
+  defp checks_provider? do
+    {:messages, messages} = Process.info(Process.whereis(ExOS.Providers), :messages)
+    workers = Task.Supervisor.children(ExOS.DispatchWorkers)
+
+    Enum.any?(messages, fn
+      {:"$gen_call", {pid, _}, _} -> pid in workers
+      _ -> false
+    end)
+  end
+end

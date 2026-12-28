@@ -421,7 +421,7 @@ defmodule ExOS.Web.GovernedReadTest do
       assert found(key, "instance") == []
     end
 
-    test "never finds a create, whatever the policy says", %{key: key} do
+    test "does not find a create without its host entry, whatever the policy says", %{key: key} do
       policy([grant(%{"operations" => ["incus_instance_create" | @reads]})])
       scopes = %{"scopes" => ["incus.write", "executions.mutate" | @scopes]}
       assert listed(key, scopes) == @reads
@@ -931,13 +931,14 @@ defmodule ExOS.Web.GovernedReadTest do
     assert executions() == 0
   end
 
-  test "many large reads leave the content of an earlier create in the journal", context do
+  test "many large reads leave the content of an earlier write in the journal", context do
     %{key: key} = context
-    create = {"incus_instance_create", "1", @get}
-    listed = %{read_own: true, submit: [create]}
+    # No provider offers it, so it stays recorded.
+    write = {"incus_instance_update", "1", @get}
+    listed = %{read_own: true, submit: [write]}
     Application.put_env(:exos, Executions, %{{"macus", @agent, host_id()} => listed})
-    created = body("incus_instance_create", @get)
-    assert json_response(submit(key, created), 202)["stage"] == "recorded"
+    written = body("incus_instance_update", @get)
+    assert json_response(submit(key, written), 202)["stage"] == "recorded"
 
     policy([grant()])
     # As in the plan's example, the results are four times the budget.
@@ -951,7 +952,7 @@ defmodule ExOS.Web.GovernedReadTest do
 
     :ok = Retention.sweep()
     assert [{request, _} | _] = entries("request")
-    assert request |> open_content() |> Jason.decode!() == created
+    assert request |> open_content() |> Jason.decode!() == written
     stored = Repo.one!(from c in Content, select: sum(fragment("length(?)", c.sealed)))
     assert stored < 33 * 8_192
   end

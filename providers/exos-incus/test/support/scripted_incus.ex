@@ -19,22 +19,25 @@ defmodule ExOS.Incus.ScriptedIncus do
   def other_image, do: @other_image
 
   @doc "Starts one. Returns its state and the environment of a provider that uses it."
-  def start(changes \\ %{}) do
-    directory = Fixture.directory()
+  def start(changes \\ %{}),
+    do: start(changes, Fixture.directory(), &ExUnit.Callbacks.start_supervised!/1)
+
+  @doc "The same outside a test. `start_child` starts a child specification."
+  def start(changes, directory, start_child) do
     tls = identities(directory)
     state = Map.merge(state(), changes)
     {:ok, agent} = Agent.start_link(fn -> Map.put(state, :requests, []) end)
     ref = make_ref()
 
-    ExUnit.Callbacks.start_supervised!(
+    server =
       {Plug.Cowboy,
        scheme: :https,
        plug: {__MODULE__, agent},
        options:
          [ref: ref, port: 0, ip: {127, 0, 0, 1}, verify: :verify_peer] ++
-           [fail_if_no_peer_cert: true, protocol_options: [idle_timeout: 60_000]] ++ tls.server},
-      id: ref
-    )
+           [fail_if_no_peer_cert: true, protocol_options: [idle_timeout: 60_000]] ++ tls.server}
+
+    start_child.(Supervisor.child_spec(server, id: ref))
 
     env = %{
       "CREDENTIALS_DIRECTORY" => directory,

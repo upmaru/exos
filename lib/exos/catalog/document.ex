@@ -1,7 +1,7 @@
 defmodule ExOS.Catalog.Document do
   @moduledoc """
-  Project validated capability descriptors and the read contracts of providers into the
-  Tama operations profile.
+  Project validated capability descriptors and the contracts of providers into the Tama
+  operations profile.
   """
 
   alias ExOS.Providers.{Contract, Reads}
@@ -19,15 +19,15 @@ defmodule ExOS.Catalog.Document do
   end
 
   @doc """
-  The document of a target's reads, or nil without any. It holds only what a search looks
-  at. The complete contracts stay with `ExOS.Providers`.
+  The document of what a target's providers offer, or nil without any. It holds only what
+  a search looks at. The complete contracts stay with `ExOS.Providers`.
   """
   def reads(_, []), do: nil
 
   def reads(target, contracts) do
     %{
       "openapi" => "3.1.1",
-      "info" => %{"title" => "Provider reads", "version" => "1"},
+      "info" => %{"title" => "Provider operations", "version" => "1"},
       "x-tama-profile" => "tama-operations/2",
       "x-tama-source" => "providers",
       "paths" => Map.new(contracts, &read(target, &1))
@@ -57,7 +57,7 @@ defmodule ExOS.Catalog.Document do
       "summary" => contract.summary,
       "description" => contract.description,
       "x-tama-scopes" => [scope(target, contract)],
-      "x-tama-destructive" => false,
+      "x-tama-destructive" => contract.effects != :read_only,
       "requestBody" => %{
         "required" => true,
         "content" => content(%{"type" => "object", "properties" => fields})

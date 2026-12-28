@@ -19,10 +19,18 @@ defmodule ExOS.Capability.Governance do
   alias ExOS.Capability.Policy, as: HostPolicy
   alias ExOS.Journal.Entry
   alias ExOS.Policy.{Request, Store}
+  alias ExOS.Providers.Writes
 
   @type evidence :: %{optional(String.t()) => term()}
-  @typedoc "What a provider resolved a call to. Only a write has a preview."
-  @type resolved :: %{request: Request.t(), preview: map() | nil}
+  @typedoc """
+  What a provider resolved a call to. Only a write has a preview. `submission` is what is
+  sent to an external provider after the approval.
+  """
+  @type resolved :: %{
+          required(:request) => Request.t(),
+          required(:preview) => map() | nil,
+          optional(:submission) => Writes.plan() | nil
+        }
   @typedoc "What the active policy lets a caller decide: projects by operation."
   @type approver :: %{
           caller: map(),
@@ -159,14 +167,22 @@ defmodule ExOS.Capability.Governance do
   Resolves the plan of a governed call, outside the writer because the provider may be
   slow. `lease` is the caller's dispatch reservation. A core capability has no plan.
   """
-  @spec prepare(map(), map(), Capability.descriptor(), module(), map(), {reference(), map()}) ::
-          {:ok, resolved() | nil} | refusal()
+  @spec prepare(
+          map(),
+          map(),
+          Capability.descriptor(),
+          module() | Writes.t(),
+          map(),
+          {reference(), map()}
+        ) :: {:ok, resolved() | nil} | refusal()
   def prepare(caller, context, descriptor, module, input, {lease, limits}) do
     with true <- governed?(descriptor),
          :ok <- available(descriptor),
-         {:ok, plan, preview} <- resolve(module, context, input, lease, limits.timeout_ms),
+         {:ok, plan, preview, submission} <-
+           resolve(module, context, input, lease, limits.timeout_ms),
          :ok <- complete(descriptor, input, plan, preview) do
-      {:ok, %{request: request(caller, descriptor, plan), preview: preview}}
+      request = request(caller, descriptor, plan)
+      {:ok, %{request: request, preview: preview, submission: submission}}
     else
       false -> {:ok, nil}
       :no_preview -> refuse(:unavailable, %{"policy_reason" => "preview_missing"})
@@ -376,14 +392,14 @@ defmodule ExOS.Capability.Governance do
 
         # Keep provider exceptions and private values out of task reports.
         try do
-          with :ok <- Budget.hold(lease), do: answer(module.plan(context, input))
+          with :ok <- Budget.hold(lease), do: answer(ask(module, context, input, timeout))
         catch
           _, _ -> :unavailable
         end
       end)
 
     case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:ok, plan, preview}} -> {:ok, plan, preview}
+      {:ok, {:ok, _, _, _} = resolved} -> resolved
       {:ok, :refused} -> :refused
       _ -> :unavailable
     end
@@ -394,12 +410,21 @@ defmodule ExOS.Capability.Governance do
     :exit, _ -> :unavailable
   end
 
-  # Only a provider that answered has refused. Anything else says nothing about the plan.
-  defp answer({:ok, plan}), do: if(plan?(plan), do: {:ok, plan, nil}, else: :unavailable)
+  defp ask(%Writes{} = write, _, input, timeout), do: Writes.plan(write, input, timeout)
+  defp ask(module, context, input, _), do: module.plan(context, input)
 
-  defp answer({:ok, plan, preview}) do
-    if plan?(plan) and preview?(preview), do: {:ok, plan, preview}, else: :unavailable
+  # Only a provider that answered has refused. Anything else says nothing about the plan.
+  defp answer({:ok, plan}), do: answer({:ok, plan, nil, nil})
+  defp answer({:ok, plan, nil}) when is_map(plan), do: :unavailable
+  defp answer({:ok, plan, preview}), do: answer({:ok, plan, preview, nil})
+
+  defp answer({:ok, plan, preview, submission}) do
+    if plan?(plan) and (is_nil(preview) or preview?(preview)),
+      do: {:ok, plan, preview, submission},
+      else: :unavailable
   end
+
+  defp answer(:refused), do: :refused
 
   defp answer({:error, code}) when code != :unavailable and is_atom(code), do: :refused
   defp answer(_), do: :unavailable

@@ -27,6 +27,7 @@ defmodule ExOS.Executions.Pending do
       step: step,
       execution: Map.take(execution, [:id, :deadline]),
       plan: nil,
+      resolved: nil,
       timer: nil,
       run: nil
     }
@@ -104,8 +105,11 @@ defmodule ExOS.Executions.Pending do
   @impl true
   def handle_continue(:propose, %{caller: caller, step: step, execution: execution} = state) do
     case quietly(fn -> Dispatcher.propose_recorded(caller, step, execution) end) do
-      {:ok, %{result: plan}} -> {:noreply, expire_at(%{state | plan: plan}, plan.expires_at)}
-      {:error, %{reason: reason}} -> finish(state, reason)
+      {:ok, %{result: %{plan: plan, resolved: resolved}}} ->
+        {:noreply, expire_at(%{state | plan: plan, resolved: resolved}, plan.expires_at)}
+
+      {:error, %{reason: reason}} ->
+        finish(state, reason)
     end
   end
 
@@ -133,8 +137,8 @@ defmodule ExOS.Executions.Pending do
   end
 
   # Outside this process, so that another decision gets its answer while the write runs.
-  defp start_run(%{caller: caller, step: step, execution: execution}) do
-    run = fn -> Dispatcher.dispatch_approved(caller, step, execution.id) end
+  defp start_run(%{caller: caller, step: step, execution: %{id: id}, resolved: resolved}) do
+    run = fn -> Dispatcher.dispatch_approved(caller, step, id, resolved) end
     Task.async(fn -> quietly(run) end).ref
   end
 
