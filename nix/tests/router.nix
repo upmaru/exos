@@ -109,9 +109,12 @@ pkgs.testers.runNixOSTest {
     def ready(**more):
         return send("localhost", "/ready", signed=False, **more)
 
+    def journal(what, where):
+        return f"sqlite3 -readonly /var/lib/exos/exos.db \"SELECT {what} FROM journal_entries WHERE {where}\""
+
     def last_entry():
-        """The sequence of the newest journal entry."""
-        return int(machine.succeed("sqlite3 -readonly /var/lib/exos/exos.db 'SELECT max(sequence) FROM journal_entries'"))
+        """The sequence of the newest journal entry that no provider reported. Those come at any time."""
+        return int(machine.succeed(journal("max(sequence)", "kind NOT IN ('routed_outcome', 'journal')")))
 
     def delivered():
         """How many requests reached the provider's routed protocol."""
@@ -134,6 +137,12 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("exos-test.service")
     machine.wait_until_succeeds(f"test -S {provider}")
     wait_until_ready()
+    # Core sends the reader key first, and a provider refuses changes without one. Once the
+    # provider has removed its start, it has read core's acknowledgement and so the key.
+    machine.wait_until_succeeds(journal("1", "json_extract(metadata, '$.event') = 'routed_start'") + " | grep 1")
+    machine.wait_until_succeeds(
+        "sqlite3 -readonly /var/lib/exos-test/outcomes.sqlite3 'SELECT count(*) FROM outcomes' | grep -x 0"
+    )
 
     with subtest("Only gateways reach the router, and only the router reaches ExOS"):
         stat = machine.succeed(f"stat -c '%n %U:%G %a' /run/exos-router {router} /run/exos {core}")
@@ -226,6 +235,16 @@ pkgs.testers.runNixOSTest {
         t.assertEqual([name for name in seen if name.startswith("x-forwarded-")], [])
         t.assertNotIn("accept-encoding", seen)
         t.assertEqual((last_entry(), delivered()), (before + 1, 1))
+
+        # The provider reports how it ended, with both bodies sealed.
+        outcome = f"kind = 'routed_outcome' AND json_extract(metadata, '$.admission_sequence') = {before + 1}"
+        machine.wait_until_succeeds(journal("1", outcome) + " | grep 1")
+        reported = json.loads(machine.succeed(journal("metadata", outcome)))
+        t.assertEqual((reported["provider"], reported["status"]), ("exos-test", 200))
+        for name, body in [("request", '{"Image": "one"}'), ("response", answer["body"])]:
+            # A body that was not kept would have `sha256` or `omitted` too.
+            t.assertEqual(reported[name], {"length": len(body)}, name)
+        machine.fail("grep -r Image /var/lib/exos-test")
 
         certificate = "cd" * 32
         answer = send(docker, "/info", headers=spoofed, claims={"tls_client_sha256": certificate})

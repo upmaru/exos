@@ -86,11 +86,67 @@ Each change of a receipt is also sent on `/provider/observe`, to whoever is conn
 
 ## Outcomes of routed requests
 
-A provider that serves a native protocol reports each outcome with `ExOS.Provider.Outcomes.report/4`: the admission's journal sequence, the HTTP status and the created resource. They stay on disk until core sends `{"type": "acknowledge", "id": ...}` on `/provider/observe`. At most 10,000 are kept. Later ones are counted in a `gap` record with the range of sequences and the count.
+**The SDK reports one outcome for every routed request**, so the handler of a native protocol reports nothing. The exception is a connection that is upgraded. Nothing records its end yet.
 
-If an outcome cannot be written, for example because the disk is full, `report/4` returns `{:error, :not_stored}` and the provider goes on. The outcome is counted in memory, and its gap is written before the next record, or within seconds once writing works again. If the provider stops before that, the count is lost.
+| How the request ended | Outcome |
+| --- | --- |
+| The SDK refused it | The status that was sent |
+| Its body never ended | The status `null` |
+| The handler ran | The status, the `response`, the `request` if it had a body, and the resource that it made |
+| The handler crashed | The same, with the 500 that was sent. If its answer had begun, the status and the part of the body that were sent |
+| The provider was stopped meanwhile | The same, with the status `null` and no `response` if no answer had begun |
+| The provider was killed | None. A later `routed_start` shows that its end is unknown |
 
-The SDK itself reports a request whose [body it refuses](#bodies-of-routed-requests), with the status that it sent, and one whose body never ends, with the status `null`. Both have no resource. The provider must not report these. Its handler did not start, so it does not know of them. It reports every request that reached its handler.
+An outcome of a handler that answered always has a `response`, if only `{"length": 0}`. So a 403 from the backend differs from one of the SDK.
+
+**Only the handler knows what a request made.** It says so before it answers, with the `:cowboy_req` or the `Plug.Conn` of the request:
+
+```elixir
+:ok = ExOS.Provider.Routed.created(conn, container_id)
+```
+
+An ID has 1 to 256 letters, digits and `. _ : -`. Another one is logged and left out, and the outcome stays. It does not raise, because the backend may already have accepted the request.
+
+**Outcomes wait on the disk** until core sends `{"type": "acknowledge", "id": ...}` on `/provider/observe`. At most 10,000 are kept. Later ones are counted in a `gap` record with the range of sequences and the count. One batch has at most 1 MiB, and the next one follows after the acknowledgement.
+
+If an outcome cannot be written, for example because the disk is full, it is counted in memory. Its gap is written before the next record, or within seconds once writing works again. If the provider stops before that, the count is lost. Meanwhile the provider [refuses changes](#requests-that-the-sdk-refuses).
+
+**An ordinary stop** ends the requests that are open and stores their outcomes, which takes less than 5 seconds. Their connections close without an answer.
+
+### Sealed bodies
+
+| Body | What the outcome has |
+| --- | --- |
+| Empty | Only `{"length": 0}`, or no `request` |
+| Up to 64 KiB | `content`, sealed to the reader key in the form of [`exos-seal/1`](execution-intake.md) |
+| Larger | Its length and SHA-256 |
+| The answer to a `GET`, `HEAD` or `OPTIONS` | Only its length |
+
+A body is sealed when the request ends, to the key of that moment. The seal's context is `journal/<host_id>/<content id>`. Before that a plain body of up to 64 KiB is only in the provider's memory, and never in a log.
+
+`omitted` stands in for a body that could not be kept: `reader_key_unavailable` if there was no key when the request ended, and `over_limit` once the sealed content that waits for core would have more than 64 MiB. An acknowledged outcome gives its room back.
+
+**Core sends the reader key** as the first message on `/provider/observe`, and again after each change of the seed:
+
+```json
+{"type": "reader_key", "reader": {"host_id": "...", "key_id": "...", "public_key": "<base64url>"}}
+```
+
+`"reader": null` says that there is none, and the provider forgets the one it had. The key is only in its memory, so after a start it has none until core connects. A message that has no valid key ends the connection with the status 1008 and changes nothing.
+
+### Requests that the SDK refuses
+
+These come before the body is read, and again before the handler starts. The handler does not run. All have the form of core's own errors.
+
+| Refusal | When | Applies to |
+| --- | --- | --- |
+| `403 admission_required` | The request has no valid `exos-journal-sequence`, so it did not come through the router. It leaves no outcome | Every method |
+| `503 reader_key_unavailable`, retryable | The provider has no reader key | Every method but `GET`, `HEAD` and `OPTIONS` |
+| `503 storage_low`, retryable | The last outcome could not be written, and writing still fails | Every method but `GET`, `HEAD` and `OPTIONS` |
+
+A [body](#bodies-of-routed-requests) has refusals of its own.
+
+### Records and starts
 
 Each start of the provider is a `start` record with a random ID and the time, behind everything that is left from before the start. Only the newest one is kept.
 
@@ -102,7 +158,7 @@ Core journals one record at a time and acknowledges it after the commit. While t
 
 A record that breaks the protocol is acknowledged too, because it would otherwise hold back all later ones. The journal gets a gap with the reason `invalid_record` and the record's `sequence`, if it has one, and nothing else of it. The same gap is stored once, so a second broken record without a `sequence`, or with the same one, leaves no entry of its own. Core can do this only for a message of at most 256 KiB that is a JSON object with a `type` and a whole number from 0 to 2^53 - 1 as `id`. Any other message ends the connection, so a provider must not store such a record.
 
-Core also accepts these records and fields. `Outcomes` does not send them yet.
+These are the records and fields that core accepts besides those above. The SDK does not send a `stream` yet.
 
 | Record | Fields |
 | --- | --- |
@@ -121,11 +177,11 @@ Core can match a record only while its journal has the admission. [Entries leave
 
 The assertion of a routed request [binds its body](../openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). `ExOS.Provider.Upload` in the SDK checks the body before the routed handler starts, so a handler has nothing to verify.
 
-**A body of at most 4 MiB** must have the length and the SHA-256 in the assertion. It waits in memory and is never written to disk.
+**A body of at most 4 MiB** must have the length and the SHA-256 in the assertion. It waits in memory and is never written to disk in plain form.
 
 **A larger body, or one of unknown length**, is streamed and ends with a signed record:
 
-- The SDK writes the body to the provider's state directory and compares its length and SHA-256 with the record. It verifies the record and the assertion with the gateway's public key, which core sends with each such request in `exos-gateway-key`.
+- The SDK writes the body to the provider's state directory, once it is larger than 64 KiB, and compares its length and SHA-256 with the record. It verifies the record and the assertion with the gateway's public key, which core sends with each such request in `exos-gateway-key`.
 - The handler then gets a request with a `content-length` and without the record, and reads it with `:cowboy_req.read_body` or `Plug.Conn.read_body`.
 
 Anything else is refused with `403 body_integrity`, also a body without an assertion. An upload that cannot be stored is refused with `503 storage_low`. Both have the form of core's own errors. The handler does not run.
