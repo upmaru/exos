@@ -12,6 +12,10 @@ defmodule ExOS.Dispatcher do
   alias ExOS.Capability.{Approvals, Audit, Budget, Governance, Policy, Registry, Schema}
   alias ExOS.Journal.{Content, Retention}
   alias ExOS.Package.Adapter
+  alias ExOS.Providers.{Client, Reads}
+
+  # Time to check an answer that a provider gave just before its deadline.
+  @read_grace_ms 1_500
 
   @type caller :: %{
           gateway: String.t(),
@@ -96,6 +100,55 @@ defmodule ExOS.Dispatcher do
   end
 
   @doc false
+  # Runs a provider's read for the creator of its durable receipt. It takes a slot like any
+  # other dispatch. The provider is asked once, after the intent committed, and its answer
+  # is returned only after the outcome committed.
+  def dispatch_read(caller, %Reads{contract: contract} = read, nonce, execution_id, deadline) do
+    ids = %{correlation_id: execution_id, execution_id: execution_id}
+    context = caller |> Map.take([:gateway, :principal, :target]) |> Map.merge(ids)
+
+    reserved =
+      Budget.reserve(context, fn lease, limits ->
+        job = fn _ -> ask(read, deadline, limits.timeout_ms) end
+        bounds = %{limits | timeout_ms: limits.timeout_ms + @read_grace_ms}
+
+        with {:ok, intent} <- Audit.read_intent(context, read),
+             do: Audit.finish_read(intent, run(lease, bounds, job, nil), nonce)
+      end)
+
+    # Without a reader key no intent commits, so the receipt has to end as refused.
+    result = with {:error, :reader_key_unavailable = code} <- reserved, do: {:rejected, code}
+    conclude(result, caller, contract.operation_id, execution_id, execution_id, nil)
+  end
+
+  defp ask(read, deadline, limit) do
+    timeout = min(limit, deadline - System.os_time(:millisecond))
+
+    # The provider can have gone or changed while the intent waited for the journal.
+    if timeout > 0 and Reads.current?(read) do
+      with {:error, failure} <- Client.read(read.binding, read.contract, read.input, timeout),
+           do: {:error, read_failure(failure)}
+    else
+      :revoked
+    end
+  catch
+    # An exception can quote the input or the answer.
+    _, _ -> {:error, :failed}
+  end
+
+  # A provider's own words stay out, because they can hold a part of what was read.
+  defp read_failure(:not_sent), do: :unavailable
+  defp read_failure({:refused, %{"kind" => "binding_mismatch"}}), do: :unavailable
+
+  defp read_failure({:refused, %{"kind" => kind}}) when kind in ["busy", "result_too_large"],
+    do: :limit_exceeded
+
+  defp read_failure({:refused, %{"kind" => "read_refused", "refusal" => refusal}}),
+    do: if(match?(%{"kind" => "not_found"}, refusal), do: :not_found, else: :failed)
+
+  defp read_failure(_), do: :failed
+
+  @doc false
   def readable?(caller, step, approval) do
     effects = if is_nil(approval), do: :read_only, else: :destructive
 
@@ -121,15 +174,19 @@ defmodule ExOS.Dispatcher do
           {:rejected, refusal(action, code)}
       end
 
+    conclude(result, caller, operation_id, id, receipt[:id], request)
+  end
+
+  defp conclude(result, caller, operation_id, id, execution_id, request) do
     case result do
       {:ok, result} ->
         {:ok, %{correlation_id: id, result: result}}
 
       {:rejected, code} ->
-        reject(caller, operation_id, id, {code, %{}}, receipt[:id], request)
+        reject(caller, operation_id, id, {code, %{}}, execution_id, request)
 
       {:error, {:policy, code, evidence}} ->
-        reject(caller, operation_id, id, {code, evidence}, receipt[:id], request)
+        reject(caller, operation_id, id, {code, evidence}, execution_id, request)
 
       {:error, code} ->
         {:error, %{correlation_id: id, code: code}}
@@ -235,7 +292,7 @@ defmodule ExOS.Dispatcher do
 
       case admitted do
         {:ok, {intent, permit}} ->
-          finish(intent, permit, run(lease, limits, job, permit))
+          finish(intent, permit, run(lease, limits, &limit_output(job.(&1), limits), permit))
 
         {:error, code} when code in [:approval_required, :reader_key_unavailable] ->
           {:rejected, code}
@@ -307,7 +364,7 @@ defmodule ExOS.Dispatcher do
 
     try do
       case Budget.activate(lease) do
-        :ok -> limit_output(job.(permit), limits)
+        :ok -> job.(permit)
         _ -> :revoked
       end
     after

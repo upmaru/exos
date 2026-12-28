@@ -24,6 +24,13 @@ defmodule ExOS.Executions.Execution do
   end
 
   @doc """
+  Whether the operation belongs to a provider. The IDs of ExOS core have a dot and those of
+  providers have none.
+  """
+  @spec governed?(%{operation_id: String.t()}) :: boolean()
+  def governed?(%{operation_id: id}), do: not String.contains?(id, ".")
+
+  @doc """
   The transition that a journal entry stands for. The live path, replay and the event feed
   all use this, so an entry has one meaning.
   """

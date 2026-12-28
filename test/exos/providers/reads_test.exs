@@ -132,12 +132,14 @@ defmodule ExOS.Providers.ReadsTest do
         ] do
       caller = Map.merge(@agent, change)
       assert listed(server, caller) == []
-      assert {:unavailable, _} = refusal(prepare(server, "thing_get", input, caller))
+      # The provider serves one target only, so nothing is active on another one.
+      code = if change[:target], do: :unknown, else: :unavailable
+      assert {^code, _} = refusal(prepare(server, "thing_get", input, caller))
     end
 
     assert refusal(prepare(server, "thing_list", %{})) == {:unavailable, "operation_not_granted"}
 
-    assert {:error, %{code: :unavailable}} =
+    assert {:error, %{code: :unknown}} =
              Reads.prepare(server, @agent, "thing_get", "2", input)
   end
 
@@ -147,7 +149,7 @@ defmodule ExOS.Providers.ReadsTest do
     assert listed(server) == []
 
     assert prepare(server, "thing_create", %{"project" => "agents"}) ==
-             {:error, %{code: :unavailable, evidence: %{}}}
+             {:error, %{code: :unknown, evidence: %{}}}
   end
 
   test "nothing is allowed without a policy, or without the provider", context do
@@ -160,11 +162,11 @@ defmodule ExOS.Providers.ReadsTest do
     ProviderFixture.disable(root, "exos-test")
     until(fn -> Providers.status(server) == %{} end)
     assert listed(server) == []
-    assert {:unavailable, nil} = refusal(prepare(server, "thing_list", %{}))
+    assert {:unknown, nil} = refusal(prepare(server, "thing_list", %{}))
 
     stop_supervised!(Providers)
     assert listed(server) == []
-    assert {:unavailable, nil} = refusal(prepare(server, "thing_list", %{}))
+    assert {:unknown, nil} = refusal(prepare(server, "thing_list", %{}))
   end
 
   test "an input that does not fit is refused only for a caller with authority", context do
@@ -309,5 +311,15 @@ defmodule ExOS.Providers.ReadsTest do
     policy([grant()])
     {:ok, read} = prepare(server, "thing_list", %{})
     assert {:ok, %{"policy" => _}} = Journal.Writer.run(fn -> Reads.admit(read, now()) end)
+  end
+
+  test "the digest does not depend on the order of keys, but on the nonce" do
+    wide = Map.new(1..40, &{"key#{&1}", %{"b" => &1, "a" => [%{"d" => 1, "c" => nil}]}})
+    copy = wide |> Jason.encode!() |> Jason.decode!()
+    assert Reads.fingerprint("one", wide) == Reads.fingerprint("one", copy)
+    %{"length" => length, "sha256" => digest} = Reads.fingerprint("one", wide)
+    assert length == byte_size(Jason.encode!(wide))
+    assert %{"length" => ^length, "sha256" => other} = Reads.fingerprint("two", wide)
+    assert digest != other
   end
 end

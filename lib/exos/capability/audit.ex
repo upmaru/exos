@@ -4,7 +4,8 @@ defmodule ExOS.Capability.Audit do
   plan digests, decisions and stable outcome codes. Arguments and results are
   only ever stored as content sealed to the reader key: a local caller's input
   with its intent or denial, and the response with its outcome. A gateway's
-  input is already sealed in the `request` entry of its submission.
+  input is already sealed in the `request` entry of its submission. The result of a
+  provider's read is not stored at all, only its size and a digest.
   """
 
   import Ecto.Query
@@ -14,6 +15,7 @@ defmodule ExOS.Capability.Audit do
   alias ExOS.Executions.Execution
   alias ExOS.Journal
   alias ExOS.Journal.{Content, Entry, Projection}
+  alias ExOS.Providers.Reads
   alias ExOS.{Repo, UUIDv7}
 
   @kinds ~w(capability_denied capability_intent capability_outcome approval_requested approval_decided approval_expired)
@@ -35,7 +37,9 @@ defmodule ExOS.Capability.Audit do
 
     metadata =
       Map.merge(evidence, %{
-        "operation_id" => if(Capability.operation_id?(operation_id), do: operation_id),
+        # An execution already names its operation. Otherwise it is text from the caller.
+        "operation_id" =>
+          if(execution_id || Capability.operation_id?(operation_id), do: operation_id),
         "correlation_id" => id,
         "code" => Atom.to_string(code)
       })
@@ -69,6 +73,29 @@ defmodule ExOS.Capability.Audit do
 
     with {:ok, evidence} <- Governance.admit(descriptor, request, nil, now),
          do: append_and_project(update_in(attrs.metadata, &Map.merge(&1, evidence)), now)
+  end
+
+  @doc false
+  # The same for a recorded read of a provider. The policy decides here for the last time.
+  def read_intent(context, %Reads{} = read) do
+    metadata = intent_metadata(context, read.contract)
+    project = read.request.project
+    metadata = if project, do: Map.put(metadata, "project", project), else: metadata
+
+    Journal.Writer.run(fn ->
+      now = System.os_time(:millisecond)
+
+      case Reads.admit(read, now) do
+        {:ok, evidence} ->
+          context
+          |> attrs("capability_intent", Map.merge(metadata, evidence))
+          |> append_and_project(now)
+
+        # A project that can no longer be chosen is a refusal like any other by now.
+        {:error, %{evidence: evidence}} ->
+          {:error, {:policy, :unavailable, evidence}}
+      end
+    end)
   end
 
   defp link(metadata, nil), do: metadata
@@ -113,6 +140,16 @@ defmodule ExOS.Capability.Audit do
       if outcome == :revoked, do: {:error, :unavailable}, else: outcome
     end
   end
+
+  @doc false
+  # The caller gets the result only after its size and digest are recorded.
+  def finish_read(intent, {:ok, result} = outcome, nonce) do
+    attrs = outcome_attrs(intent, outcome)
+    attrs = put_in(attrs, [:metadata, "result"], Reads.fingerprint(nonce, result))
+    with {:ok, _} <- commit(attrs), do: outcome
+  end
+
+  def finish_read(intent, outcome, _), do: finish(intent, outcome, :failed)
 
   defp outcome_attrs(intent, outcome) do
     metadata =
@@ -281,7 +318,7 @@ defmodule ExOS.Capability.Audit do
       entry
       |> Journal.metadata()
       |> Map.take(
-        ~w(correlation_id operation_id contract_version decision intent_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery withheld execution_id policy policy_reason policy_layer)
+        ~w(correlation_id operation_id contract_version decision intent_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery withheld execution_id policy policy_reason policy_layer project result)
       )
 
     entry

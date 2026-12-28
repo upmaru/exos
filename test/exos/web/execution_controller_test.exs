@@ -927,9 +927,14 @@ defmodule ExOS.Web.ExecutionControllerTest do
       refute conn.resp_body =~ receipt["execution_id"]
     end
 
+    # A provider's operation needs only the signed scope to stay readable for its caller.
     Application.delete_env(:exos, Executions)
-    assert json_response(submit(key), 403)
-    assert json_response(status(key, "/executions/" <> receipt["execution_id"]), 403)
+    path = "/executions/" <> receipt["execution_id"]
+    assert json_response(submit(key), 202) == receipt
+    assert json_response(status(key, path), 200) == receipt
+    unsigned = %{"scopes" => ["executions.submit"]}
+    assert json_response(submit(key, @submission, unsigned), 403)
+    assert json_response(status(key, path, unsigned), 403)
     assert Repo.aggregate(Execution, :count) == 1
   end
 

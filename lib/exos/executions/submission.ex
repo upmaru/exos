@@ -1,14 +1,22 @@
 defmodule ExOS.Executions.Submission do
   @moduledoc "The single-step request accepted by execution API version 1."
-  defstruct [:dispatch_id, :step_id, :operation_id, :contract_version, :input]
+  # The nonce and the input stay out of error reports.
+  @derive {Inspect, except: [:nonce, :input]}
+  defstruct [:dispatch_id, :nonce, :step_id, :operation_id, :contract_version, :input]
 
   alias ExOS.Nonce
 
-  @doc "Parses a submission. Its `nonce` has to be valid and is not returned."
+  @doc """
+  Parses a submission. The journal may hold its `nonce` only inside sealed content or
+  under a digest.
+  """
   def parse(%{"nonce" => nonce} = body) do
-    if Nonce.valid?(nonce),
-      do: parse_steps(Map.delete(body, "nonce")),
-      else: {:error, :invalid_submission}
+    with true <- Nonce.valid?(nonce),
+         {:ok, step} <- parse_steps(Map.delete(body, "nonce")) do
+      {:ok, %{step | nonce: nonce}}
+    else
+      _ -> {:error, :invalid_submission}
+    end
   end
 
   def parse(_), do: {:error, :invalid_submission}
