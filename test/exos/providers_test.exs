@@ -28,6 +28,13 @@ defmodule ExOS.ProvidersTest do
     end) || flunk("#{id} is #{inspect(Providers.status(server)[id])}, not #{inspect(status)}")
   end
 
+  # Waits until the running check has ended, whatever it found.
+  defp checked(server) do
+    Enum.find_value(1..250, fn _ ->
+      if :sys.get_state(server).providers[@id].check, do: Process.sleep(20) && nil, else: true
+    end) || flunk("the check of #{@id} did not end")
+  end
+
   defp unavailable(server, target \\ @target) do
     for id <- ["thing_get", "thing_create"],
         do: assert({:error, :unavailable} = Providers.resolve(server, target, id))
@@ -182,7 +189,7 @@ defmodule ExOS.ProvidersTest do
       assert_receive {:asked, provider}, 2_000
       ProviderFixture.disable(root, @id)
       send(provider, :answer)
-      Process.sleep(200)
+      checked(server)
       assert Providers.status(server) == %{@id => {:inactive, :starting}}
       unavailable(server)
     end
@@ -192,7 +199,7 @@ defmodule ExOS.ProvidersTest do
       assert_receive {:asked, provider}, 2_000
       ProviderFixture.write(root, @id, %{entry | "generation" => "8"})
       send(provider, :answer)
-      Process.sleep(200)
+      checked(server)
       assert Providers.status(server) == %{@id => {:inactive, :starting}}
       unavailable(server)
     end
