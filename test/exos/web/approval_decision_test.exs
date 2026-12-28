@@ -100,7 +100,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
   end
 
   defp short_term do
-    Application.put_env(:exos, :approval_ttl_ms, 700)
+    Application.put_env(:exos, :approval_ttl_ms, 1_500)
     on_exit(fn -> Application.delete_env(:exos, :approval_ttl_ms) end)
   end
 
