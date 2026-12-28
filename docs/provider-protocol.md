@@ -23,7 +23,7 @@ Every request carries these headers. They are checked first, on every route.
 | `POST /provider/reads` | Run a read-only operation and return its result |
 | `POST /provider/submissions` | Submit an admitted plan, at most once |
 | `GET /provider/receipts/{id}` | What is known about a submitted step |
-| `/provider/observe` | WebSocket with receipt changes and routed outcomes |
+| `/provider/observe` | WebSocket with receipt changes, routed outcomes and upgraded connections |
 
 An error is `{"error": {"kind", "message", ...}}`. **An error means that this request submitted nothing, except `outcome_unknown`.** Work that may have reached the backend is answered with a receipt. An answer that is not from the protocol, such as a closed connection, says nothing about the step. Core must then read the receipt.
 
@@ -86,7 +86,7 @@ Each change of a receipt is also sent on `/provider/observe`, to whoever is conn
 
 ## Outcomes of routed requests
 
-**The SDK reports one outcome for every routed request**, so the handler of a native protocol reports nothing. The exception is a connection that is upgraded. Nothing records its end yet.
+**The SDK reports one outcome for every routed request**, so the handler of a native protocol reports nothing. The exception is a [connection that is upgraded](#upgraded-connections), which has an opening and a closing instead.
 
 | How the request ended | Outcome |
 | --- | --- |
@@ -95,6 +95,7 @@ Each change of a receipt is also sent on `/provider/observe`, to whoever is conn
 | The handler ran | The status, the `response`, the `request` if it had a body, and the resource that it made |
 | The handler crashed | The same, with the 500 that was sent. If its answer had begun, the status and the part of the body that were sent |
 | The handler cut its answer off, for example because the host cancelled the request | The status and the part of the body that were sent |
+| The handler upgraded a connection whose request had no `connection: upgrade` | The status `null` and no `response`. The connection closes without a `101` |
 | The provider was stopped meanwhile | The same, with the status `null` and no `response` if no answer had begun |
 | The provider was killed | None. A later `routed_start` shows that its end is unknown |
 
@@ -108,11 +109,60 @@ An outcome of a handler that answered always has a `response`, if only `{"length
 
 An ID has 1 to 256 letters, digits and `. _ : -`. Another one is logged and left out, and the outcome stays. It does not raise, because the backend may already have accepted the request.
 
-**Outcomes wait on the disk** until core sends `{"type": "acknowledge", "id": ...}` on `/provider/observe`. At most 10,000 are kept. Later ones are counted in a `gap` record with the range of sequences and the count. One batch has at most 1 MiB, and the next one follows after the acknowledgement.
+**Outcomes wait on the disk** until core sends `{"type": "acknowledge", "id": ...}` on `/provider/observe`. At most 10,000 records are kept, also counting those of upgraded connections. Later ones are counted in a `gap` record with the range of sequences and the count. One batch has at most 1 MiB, and the next one follows after the acknowledgement.
 
 If an outcome cannot be written, for example because the disk is full, it is counted in memory. Its gap is written before the next record, or within seconds once writing works again. If the provider stops before that, the count is lost. Meanwhile the provider [refuses changes](#requests-that-the-sdk-refuses).
 
-**An ordinary stop** ends the requests that are open and stores their outcomes, which takes less than 5 seconds. Their connections close without an answer.
+**An ordinary stop** ends the requests and upgraded connections that are open and stores their outcomes and closings, which takes less than 5 seconds. What is not stored by then is missing, as after a kill. The connections close without an answer.
+
+### Upgraded connections
+
+The SDK stands between the client and the workload library on every upgraded connection, such as a WebSocket, a Docker attach or an Incus SFTP session. It gives the library one end of a local socket pair and copies the bytes, so the library needs no change.
+
+| Record | What it has |
+| --- | --- |
+| The opening | The `kind`, and the body of the request as an outcome has it |
+| A part, only of a terminal | Its number, and what passed, sealed |
+| The closing | The `reason`, and for each direction the size. `received` is what came from the client, `sent` what the provider had for it |
+
+**The provider names the kind.** Without a word from it, the connection is a `transfer`.
+
+| Kind | Which connections | How the provider names it | What is recorded |
+| --- | --- | --- | --- |
+| `reports` | The client can only listen, as on `GET /1.0/events` of Incus | The option `:reports_only`, a function of the request. The SDK asks it before the handler runs | The size of each direction, with a SHA-256 above 64 KiB |
+| `terminal` | It has a TTY, or belongs to one, such as the second connection of an interactive `incus exec` | `ExOS.Provider.Routed.terminal(conn)`, before the handler upgrades the connection | The size, and the parts |
+| `transfer` | Everything else, such as SFTP, a block device or an exec without a TTY | Nothing | As for `reports` |
+
+What someone types at a password prompt is part of a terminal, and therefore in its parts.
+
+**The size of a WebSocket** is the payload of all its data frames. Text messages count too, because Incus sends the size of the window and signals as text. Only pings, pongs, close frames and the headers of the frames are left out. The parts and digests are of the same bytes. The SDK removes the client's offer to compress messages.
+
+**The reason** of a closing is one of these:
+
+| Reason | When |
+| --- | --- |
+| `client_closed` | The client ended first, and there was nothing more for it after that |
+| `backend_closed` | Any other connection that ended by itself |
+| `reader_key_withdrawn` | The reader key was withdrawn. A connection that only reports stays open |
+| `provider_stopped` | The provider was stopped |
+| `failed` | The library's process crashed |
+| Another one | The provider closed it with `ExOS.Provider.Server.close(name, sequence, "certificate_revoked")` |
+
+**`client_closed` and `backend_closed` are a best guess.** A client can end its input and still wait for output. With `echo x | docker run -i`, the client ends its input first, and the container answers and ends later, so the reason is `backend_closed`. If the command prints nothing after its input ended, the reason is `client_closed`, although nobody left. On a WebSocket a close frame counts as the end.
+
+**A part ends** at 64 KiB, one minute after its first byte (`:part_ms`), or with the connection. Until then its bytes are only in the provider's memory, so a kill loses up to a minute. Opened, it is a list of pieces, each with 1 byte for the direction (0 from the client, 1 to the client), the Unix time in milliseconds as 8 bytes, the length as 4 bytes, both big-endian, and the bytes. Bytes of one direction within a second are one piece.
+
+**At most 1 MiB of each direction** is in parts. The 13 bytes in front of a piece count too, and each part counts 2 KiB for every direction in it. After that the terminal stays open, and the direction is only counted. So a flood of output does not hide what is typed later, but a paste of 1 MiB does.
+
+The closing of a terminal says in `left_out` how many bytes of a direction are in no part:
+
+| Reason | Why |
+| --- | --- |
+| `over_limit` | The direction had reached its 1 MiB |
+| `reader_key_unavailable` | There was no key to seal the part to |
+| `not_stored` | The part could not be written, or 10,000 records were waiting |
+
+A part that was stored but has no content says why itself, in `omitted`, as a body does. The closing does not count it. The number of a part that was not stored is missing.
 
 ### Sealed bodies
 
@@ -142,8 +192,8 @@ These come before the body is read, and again before the handler starts. The han
 | Refusal | When | Applies to |
 | --- | --- | --- |
 | `403 admission_required` | The request has no valid `exos-journal-sequence`, so it did not come through the router. It leaves no outcome | Every method |
-| `503 reader_key_unavailable`, retryable | The provider has no reader key | Every method but `GET`, `HEAD` and `OPTIONS` |
-| `503 storage_low`, retryable | The last outcome could not be written, and writing still fails | Every method but `GET`, `HEAD` and `OPTIONS` |
+| `503 reader_key_unavailable`, retryable | The provider has no reader key | Every method but `GET`, `HEAD` and `OPTIONS`, and every upgrade that does not [only report](#upgraded-connections) |
+| `503 storage_low`, retryable | The last outcome could not be written, and writing still fails | The same |
 
 A [body](#bodies-of-routed-requests) has refusals of its own.
 
@@ -151,7 +201,7 @@ A [body](#bodies-of-routed-requests) has refusals of its own.
 
 Each start of the provider is a `start` record with a random ID and the time, behind everything that is left from before the start. Only the newest one is kept.
 
-An outcome can arrive twice after a reconnect. Core matches it by the sequence of its admission, not by its `id`, because a provider that lost its state directory numbers its records from 1 again. It accepts one outcome for each admission, and only from the provider that serves its host. It acknowledges a repeated one and stores nothing. An outcome that matches no admission is journalled as a gap.
+An outcome can arrive twice after a reconnect. Core matches it by the sequence of its admission, not by its `id`, because a provider that lost its state directory numbers its records from 1 again. It accepts one outcome for each admission, or one opening, one closing and one part with each number, and only from the provider that serves its host. It acknowledges a repeated one and stores nothing. An outcome that matches no admission is journalled as a gap.
 
 Core connects to `/provider/observe` of every enabled provider that has a `label`, also without operations or while its check fails. After a connection ends it opens the next one a second later. It gives up a connection on which nothing arrives for 60 seconds.
 
@@ -159,14 +209,15 @@ Core journals one record at a time and acknowledges it after the commit. While t
 
 A record that breaks the protocol is acknowledged too, because it would otherwise hold back all later ones. The journal gets a gap with the reason `invalid_record` and the record's `sequence`, if it has one, and nothing else of it. The same gap is stored once, so a second broken record without a `sequence`, or with the same one, leaves no entry of its own. Core can do this only for a message of at most 256 KiB that is a JSON object with a `type` and a whole number from 0 to 2^53 - 1 as `id`. Any other message ends the connection, so a provider must not store such a record.
 
-These are the records and fields that core accepts besides those above. The SDK does not send a `stream` yet.
+These are the records and fields that core accepts besides those above.
 
 | Record | Fields |
 | --- | --- |
 | `outcome` | `request` and `response`: `{"length"}` with one of `content` (1 byte to 64 KiB, `{"id", "key_id", "sealed"}`), `sha256` (above 64 KiB) or `omitted` (`over_limit` or `reader_key_unavailable`). An empty body has only its length |
 | `start` | `start`, a random ID of 16 to 64 letters, digits, `_` and `-` for this start of the provider, and `started_at`. It comes after every record from before the start |
-| `stream`, `event: "opened"` | `sequence`, `at` |
-| `stream`, `event: "closed"` | `sequence`, `at`, `reason` (lowercase letters and `_`), `received` and `sent`: `{"length"}`, with `sha256` only above 64 KiB |
+| `stream`, `event: "opened"` | `sequence`, `at`, `kind` (`reports`, `terminal` or `transfer`), and `request` as in an outcome |
+| `stream`, `event: "content"` | `sequence`, `at`, `number` (1 to 1,024), and `part`: `{"length"}` with `content` or `omitted`, as a body |
+| `stream`, `event: "closed"` | `sequence`, `at`, `reason` (lowercase letters and `_`), `received` and `sent`: `{"length"}`, with `sha256` only above 64 KiB, or for a terminal with `left_out`, a number of bytes for each reason |
 
 A record with any other field or value is refused as a whole. For the answer to a `GET`, `HEAD` or `OPTIONS`, core keeps only the length, and the provider needs to send no more than that.
 
