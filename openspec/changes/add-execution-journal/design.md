@@ -86,7 +86,7 @@ ExOS stores content separately from metadata, encrypted to a reader public key t
 
 | Mode | Reader key held by |
 | --- | --- |
-| `baseline` on Macus | Macus, with the private key in the owner's Keychain |
+| `baseline` on Macus | Macus, with the private key in [an owner-only file on the Mac](https://github.com/upmaru/macus/blob/ac2d7a1bec78b1199ec5bf393d5dc3425ffb8528/openspec/changes/route-workloads-through-exos/design.md#14-the-reader-key) |
 | `enrolled` | The central authority's key service |
 | `standalone` | A local operator key outside the ExOS service account |
 
@@ -144,7 +144,7 @@ After restart, reconcile outstanding attempts and drain their records in ordinal
 - **Storage on small hosts.** Full output for every command fills an SD card. Content budgets prune content first and keep metadata.
 - **Observation and admission have different evidence.** Before native cutover the follower sees the Incus lifecycle event and reported requester only. It cannot reconstruct the native request or response. From stage 3 the router also journals the admitted native exchange under `add-routed-workload-providers`. Neither creates a governed execution. A follower gap can only be reconstructed from state.
 - **`exqlite` is a NIF.** A crash in it takes down the BEAM. It is the Phoenix default and widely used. Pin its version and measure it on target hardware.
-- **Losing the reader private key loses content.** Metadata and the chain stay intact. Macus should back the key up through the Keychain's own mechanisms.
+- **Losing the reader private key loses content.** Metadata and the chain stay intact. Macus keeps no second copy, so only a backup of the Mac can bring the key back.
 
 ## Migration Plan
 

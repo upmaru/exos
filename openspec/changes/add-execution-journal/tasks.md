@@ -32,7 +32,7 @@ See [single-step replay evidence and remaining integration work](implementation.
 
 ## 6. Macus integration
 
-- [ ] 6.1 In Macus, provision the reader key with its private key in the owner's Keychain, store and verify checkpoints, show journal entries to the owner, and open the preview of a request that waits for the owner's decision, on the server and never in the app ([decision 6](design.md#6-read-through-the-existing-visibility-rules)). Verify that the owner sees an altered-journal warning when verification fails, and that nothing else is opened.
+- [ ] 6.1 In Macus, provision the reader key with its private key in an owner-only file on the Mac, store and verify checkpoints, show journal entries to the owner, and open the preview of a request that waits for the owner's decision, on the server and never in the app ([decision 6](design.md#6-read-through-the-existing-visibility-rules)). Verify that the owner sees an altered-journal warning when verification fails, and that nothing else is opened.
 
 ## 7. End-to-end qualification
 
