@@ -48,6 +48,20 @@ defmodule ExOS.Incus.ScriptedIncus do
   @doc "Changes the state under `path`."
   def change(%{agent: agent}, path, value), do: Agent.update(agent, &put_in(&1, path, value))
 
+  @doc """
+  Ends the operation. Like the real one, this Incus forgets it five seconds later. An
+  operation in the state `:running` keeps a request that waits for it until then.
+  """
+  def finish(incus, status \\ 200),
+    do: change(incus, [:operations, @operation], {:ended, status, now()})
+
+  @doc "How often Incus was asked to wait for the operation."
+  def waits(incus) do
+    Enum.count(requests(incus), fn {_, path, query, _} ->
+      String.ends_with?(path, "/wait") and query["timeout"] != "0"
+    end)
+  end
+
   @doc "What the state has under `path` at first."
   def default(path), do: get_in(state(), path)
 
@@ -154,6 +168,7 @@ defmodule ExOS.Incus.ScriptedIncus do
     query = URI.decode_query(conn.query_string)
     request = {conn.method, conn.request_path, query, body}
     state = Agent.get_and_update(agent, &{&1, %{&1 | requests: [request | &1.requests]}})
+    state = wait(conn.path_info, query, state, agent)
 
     case answer(conn.method, tl(conn.path_info), query, body, state) do
       :hang_up ->
@@ -168,6 +183,23 @@ defmodule ExOS.Incus.ScriptedIncus do
         |> send_resp(status, Jason.encode!(body))
     end
   end
+
+  # A wait ends with the operation, or when its time is over.
+  defp wait([_, "operations", id, "wait"], %{"timeout" => seconds}, state, agent),
+    do: wait_until(id, state, agent, now() + 1_000 * String.to_integer(seconds))
+
+  defp wait(_, _, state, _), do: state
+
+  defp wait_until(id, state, agent, deadline) do
+    if state.operations[id] == :running and now() < deadline do
+      Process.sleep(10)
+      wait_until(id, Agent.get(agent, & &1), agent, deadline)
+    else
+      state
+    end
+  end
+
+  defp now, do: System.monotonic_time(:millisecond)
 
   defp answer("GET", [], _, _, state) do
     sync(
@@ -218,16 +250,31 @@ defmodule ExOS.Incus.ScriptedIncus do
 
   defp answer("GET", ["operations", id, "wait"], query, _, state) do
     case state.operations[id] do
-      nil -> refusal(404, "Operation not found")
+      nil ->
+        forgotten()
+
       # The test says what the operation came to while Incus was asked to wait.
-      {:after_wait, status} -> sync(operation(if(query["timeout"] == "0", do: 103, else: status)))
-      status when is_integer(status) -> sync(operation(status))
-      answer -> answer
+      {:after_wait, status} ->
+        sync(operation(if(query["timeout"] == "0", do: 103, else: status)))
+
+      :running ->
+        sync(operation(103))
+
+      {:ended, status, at} ->
+        if now() - at < 5_000, do: sync(operation(status)), else: forgotten()
+
+      status when is_integer(status) ->
+        sync(operation(status))
+
+      answer ->
+        answer
     end
   end
 
   defp answer("POST", ["instances"], _, body, state), do: state.create.(body)
   defp answer(_, _, _, _, _), do: refusal(404, "not found")
+
+  defp forgotten, do: refusal(404, "Operation not found")
 
   defp found(nil, _), do: refusal(404, "not found")
   defp found({_, _} = answer, _), do: answer

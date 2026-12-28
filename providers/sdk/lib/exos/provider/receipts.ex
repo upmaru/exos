@@ -89,6 +89,10 @@ defmodule ExOS.Provider.Receipts do
           {:ok, receipt()} | {:error, :not_found | :guard_unavailable}
   def fetch(server, id), do: GenServer.call(server, {:fetch, id})
 
+  @doc "The IDs of the receipts whose work was accepted and has no observed end."
+  @spec accepted(GenServer.server()) :: {:ok, [String.t()]} | {:error, :guard_unavailable}
+  def accepted(server), do: GenServer.call(server, :accepted)
+
   @impl true
   def init(opts) do
     db = Database.open!(Path.join(opts[:directory], "receipts.sqlite3"), @schema)
@@ -176,6 +180,11 @@ defmodule ExOS.Provider.Receipts do
       nil -> {:error, :not_found}
       receipt -> {:ok, receipt}
     end
+  end
+
+  defp handle(:accepted, state) do
+    rows = Database.query!(state.db, "SELECT id FROM receipts WHERE stage = 'accepted'")
+    {:ok, List.flatten(rows)}
   end
 
   defp insert(state, id, content, row) do

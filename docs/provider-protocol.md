@@ -76,8 +76,9 @@ The provider writes a receipt to disk before it calls the backend. The receipt I
 
 - **A repeat gets the receipt.** The same step with other content is a conflict.
 - **A passed deadline** ends the call and leaves `indeterminate`. A caller that disconnects ends nothing.
+- **The provider follows an `accepted` receipt itself** and stores the end, also if nobody reads the receipt. It asks the backend again until the end is known, and it goes on after its own restart. This only reads from the backend, and does not count against the limit on work.
 - **After a restart** a `claimed` receipt is `indeterminate`. Reading a receipt that has a native reference asks the backend about it and can still resolve it. Nothing is submitted again.
-- **A new target, generation or contract version** does not resolve older receipts. They can still be read, and stay as they were. Resolve open ones before changing the binding.
+- **A new target, generation or contract version** does not resolve older receipts, and the provider does not follow them. They can still be read, and stay as they were. Resolve open ones before changing the binding.
 - **The guard is new at every start.** A step can be submitted only under the guard its plan was made with. If the state directory is lost, restored or replaced, an old step is refused as `guard_mismatch` instead of running a second time. A restart also refuses steps that were admitted but not yet submitted. They need a new plan.
 
 Receipts hold the step, the target and generation, the digest, the result and the native reference. They do not hold the plan or the policy. They are never removed yet.

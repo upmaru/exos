@@ -9,6 +9,8 @@ defmodule ExOS.Provider.Operations do
   @submission ~w(contract_version execution_id generation guard operation_id plan policy provider restricted step_id target)
   @max_restricted 256
   @max_result 524_288
+  # The longest that a lookup without a caller may take.
+  @follow_ms 60_000
 
   def plan(config, envelope, body) do
     with {:ok, _} <- requested(config, body, &planned/1), do: prepare(config, envelope, body)
@@ -232,44 +234,70 @@ defmodule ExOS.Provider.Operations do
 
   # Under another binding or contract, the answer could be about other work, or have
   # another meaning. Such a receipt stays as it is.
-  defp same_binding?(config, receipt) do
+  def same_binding?(config, receipt) do
     Map.take(receipt, ~w(target generation)) == Map.take(config.binding, ~w(target generation)) and
       match?({:ok, _}, operation(config, receipt))
   end
 
-  # Asks the backend about the native reference. Whatever goes wrong here leaves the
-  # receipt as it was.
   defp observe(config, envelope, receipt) do
-    %{"operation_id" => id, "native_ref" => ref} = receipt
+    left = Envelope.remaining(envelope)
 
+    found =
+      with {:ok, found} <-
+             Work.run(config.work, left, fn -> look_up(config, envelope, receipt) end),
+           do: found
+
+    case observed(config, receipt, found) do
+      nil ->
+        {:ok, %{"receipt" => receipt}}
+
+      changes ->
+        with {:ok, receipt} <- Receipts.record(config.receipts, receipt["id"], changes),
+             do: {:ok, %{"receipt" => receipt}}
+    end
+  end
+
+  @doc """
+  What the provider's own lookup changes about a receipt, or `nil`. It does not count
+  against the limit on work, so that long operations cannot keep out submissions.
+  """
+  def follow(config, receipt) do
+    deadline = System.system_time(:millisecond) + @follow_ms
+    envelope = %Envelope{request_id: "follow", deadline: deadline}
+    observed(config, receipt, look_up(config, envelope, receipt))
+  end
+
+  # Asks the backend about the native reference.
+  defp look_up(config, envelope, receipt) do
     context = %{
       context(config, envelope)
       | execution_id: receipt["execution_id"],
         step_id: receipt["step_id"]
     }
 
-    left = Envelope.remaining(envelope)
-    lookup = fn -> config.handler.lookup(id, ref, context) end
+    Work.within(Envelope.remaining(envelope), fn ->
+      config.handler.lookup(receipt["operation_id"], receipt["native_ref"], context)
+    end)
+  end
 
-    observed =
-      with {:ok, {:ok, found}} <-
-             Work.run(config.work, left, fn -> Work.within(left, lookup) end),
-           do: found
-
+  # Whatever went wrong while asking leaves the receipt as it was.
+  defp observed(config, %{"native_ref" => ref, "stage" => stage} = receipt, found) do
     changes =
-      case observed do
-        {:completed, result} -> outcome(config, id, {:completed, ref, result})
-        :running -> %{stage: "accepted"}
-        :unknown -> indeterminate("unknown_outcome", ref)
-        _ -> nil
+      case found do
+        {:ok, {:completed, result}} ->
+          outcome(config, receipt["operation_id"], {:completed, ref, result})
+
+        {:ok, :running} ->
+          %{stage: "accepted"}
+
+        {:ok, :unknown} ->
+          indeterminate("unknown_outcome", ref)
+
+        _ ->
+          nil
       end
 
-    if changes == nil or changes.stage == receipt["stage"] do
-      {:ok, %{"receipt" => receipt}}
-    else
-      with {:ok, receipt} <- Receipts.record(config.receipts, receipt["id"], changes),
-           do: {:ok, %{"receipt" => receipt}}
-    end
+    if changes && changes.stage != stage, do: changes
   end
 
   defp stored(config, id) do
