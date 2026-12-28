@@ -244,6 +244,23 @@ pkgs.testers.runNixOSTest {
     with subtest("The longest path that core accepts fits"):
         t.assertEqual(send(path="/catalog?x=" + "a" * 8181)["status"], 200)
 
+    with subtest("The largest assertion arrives, and a larger one is refused as malformed"):
+        malformed = (401, "assertion_malformed")
+        t.assertEqual(send(claims_size=12_048)["status"], 200)
+        # With the shorter path, the scopes that core passes on are the longest.
+        for path in ["/info?", "/info?x=" + "a" * 8184]:
+            count = delivered()
+            answer = send(docker, path, claims_size=12_048)
+            t.assertEqual((answer["status"], len(answer["assertion"])), (200, 20_480))
+            received = json.loads(answer["body"])
+            t.assertEqual(received["target"], path)
+            t.assertEqual(received["headers"]["exos-assertion"], answer["assertion"])
+            t.assertEqual(code(send(docker, path, assertion=answer["assertion"] + "A")), malformed)
+            # One byte more is never valid base64url. This one is, and its signature too.
+            larger = send(docker, path, claims_size=12_049)
+            t.assertEqual((code(larger), len(larger["assertion"])), (malformed, 20_482))
+            t.assertEqual(delivered(), count + 1)
+
     with subtest("An upload and an answer may stall for longer than a minute"):
         # The answer is larger than what the sockets hold, so the router has to wait.
         size = 300_000
