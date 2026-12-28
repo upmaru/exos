@@ -78,7 +78,7 @@ If several grants cover the request and one of them has `approval: "always"`, an
 
 The caller is the principal that the gateway signed. The gateway itself matters only for [agents named later](#agents-that-the-owner-names-later).
 
-An approval counts only for the same caller, target, enrollment generation, operation, plan digest and policy installation, and only until it expires. Its approver must be named for the operation and project in every document of the mode, and cannot be the requester.
+An approval counts only for the same caller, target, enrollment generation, operation, plan digest and policy installation, and only until it expires. Its approver must be named for the operation and project in every document of the mode, and cannot be the requester. ExOS checks this again at [admission](#at-admission). If you remove an approver after they approved but before the write is admitted, the write is refused. Removing them later does not stop it.
 
 A refusal names the document and what was missing, for example the config key `security.nesting`.
 
