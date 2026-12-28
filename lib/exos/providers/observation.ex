@@ -45,18 +45,19 @@ defmodule ExOS.Providers.Observation do
 
   defp loop(state, buffer) do
     with {:ok, state} <- send_reader(state),
-         {:ok, frame, rest} <- next(state, buffer),
+         {:ok, frame, rest, state} <- next(state, buffer),
          :ok <- handle(frame, state.socket, state.provider),
          do: loop(state, rest)
   end
 
   # `:seed_changed` wakes the connection up, and every frame, such as a ping, looks again.
+  # The state that comes back knows which key was sent last.
   defp next(%{socket: socket} = state, buffer) do
     with :more <- WebSocket.decode(buffer, @max_message),
          {:ok, bytes} <- receive_bytes(socket, state.silence) do
       next(state, buffer <> bytes)
     else
-      {:ok, _, _} = frame -> frame
+      {:ok, frame, rest} -> {:ok, frame, rest, state}
       :seed_changed -> with {:ok, state} <- send_reader(state), do: next(state, buffer)
       :invalid -> {:error, :invalid_message}
       {:error, _} = error -> error

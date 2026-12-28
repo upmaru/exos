@@ -308,6 +308,32 @@ defmodule ExOS.Providers.ObserversTest do
     assert message(socket) == %{"type" => "reader_key", "reader" => sent}
   end
 
+  test "a key that changes back while a record is journaled is sent", context do
+    listener = context.root |> enable() |> listen()
+    observe(context.root)
+    {socket, _} = accept(listener)
+    :ok = Keys.put(%{context.seed | reader: nil})
+    assert message(socket) == %{"type" => "reader_key", "reader" => nil}
+
+    # The record waits for the writer, and the change comes meanwhile.
+    :ok = :sys.suspend(Writer)
+    report(socket, start(1, "first-start-of-it"))
+    waiting(Writer)
+    :ok = Keys.put(context.seed)
+    :ok = :sys.resume(Writer)
+
+    assert acknowledged(socket) == 1
+    key_id = context.seed.reader.key_id
+    assert %{"reader" => %{"key_id" => ^key_id}} = message(socket)
+  end
+
+  defp waiting(name) do
+    with {_, 0} <- name |> Process.whereis() |> Process.info(:message_queue_len) do
+      Process.sleep(1)
+      waiting(name)
+    end
+  end
+
   test "a restart of either side opens a new connection", context do
     entry = enable(context.root)
     server = observe(context.root)
