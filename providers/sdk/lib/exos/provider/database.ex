@@ -31,6 +31,21 @@ defmodule ExOS.Provider.Database do
 
   def execute!(db, sql), do: db |> Sqlite3.execute(sql) |> ok!()
 
+  @doc "Runs `fun` in one transaction. If it raises, nothing of it is stored."
+  def transaction!(db, fun) do
+    execute!(db, "BEGIN IMMEDIATE")
+
+    try do
+      fun.()
+      execute!(db, "COMMIT")
+    rescue
+      error ->
+        # SQLite has already done this after some errors, such as a full disk.
+        Sqlite3.execute(db, "ROLLBACK")
+        reraise error, __STACKTRACE__
+    end
+  end
+
   def query!(db, sql, args \\ []) do
     statement = db |> Sqlite3.prepare(sql) |> ok!()
 

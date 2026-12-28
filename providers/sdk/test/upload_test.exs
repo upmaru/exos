@@ -4,10 +4,15 @@ defmodule ExOS.Provider.UploadTest do
   after it has verified, and uploads leave room for the receipts. Each case runs with a
   handler that reads through Cowboy and with one that reads through Plug. The sender and
   the backend are the test's own.
+
+  Task 2.7 of `add-routed-workload-providers`: a request whose body is refused or never ends
+  has one outcome.
   """
   use ExUnit.Case, async: true
   import ExOS.Provider.Fixture
   import ExOS.Provider.UploadFixture
+  import ExUnit.CaptureLog
+  alias ExOS.Provider.{Bundle, Listener, Outcomes, Server}
 
   @vector "../../../test/fixtures/gateway-assertion-v1.json"
           |> Path.expand(__DIR__)
@@ -334,15 +339,19 @@ defmodule ExOS.Provider.UploadTest do
     submission = admitted(provider)
     full = :crypto.strong_rand_bytes(300_000)
 
-    assert {200, _} = upload(context, full)
+    # The room of a served upload is free again when its connection has ended.
+    assert "HTTP/1.1 200" <> _ = exchange(context, nil, full, [])
     assert too_much(context, full <> "x")
-    assert {200, _} = upload(context, full)
+    assert "HTTP/1.1 200" <> _ = exchange(context, nil, full, [])
 
     # An upload that has taken nearly all of the room and does not end.
     wire = IO.iodata_to_binary(wire(context, full, []))
     client = connect(provider.socket)
     :ok = :gen_tcp.send(client, binary_part(wire, 0, byte_size(wire) - 100))
-    eventually(fn -> too_much(context, :binary.copy("x", 10_000)) end)
+    # Another upload meanwhile could take the room from it.
+    options = :ranch.get_protocol_options(Module.concat(provider.name, Listener))
+    eventually(fn -> :atomics.get(options.cowboy.exos_uploads.staged, 1) > 290_000 end)
+    assert too_much(context, :binary.copy("x", 10_000))
     # A body that waits in memory needs none of it.
     assert {200, _} = upload(context, "body", inline(context, "body"))
     assert {200, _, %{"receipt" => %{"stage" => "completed"}}} = submit(provider, submission)
@@ -368,18 +377,156 @@ defmodule ExOS.Provider.UploadTest do
     assert File.ls!(uploads) == []
   end
 
+  describe "the outcome of a request whose body" do
+    setup context do
+      # It has no operations, like a provider that only serves a native protocol.
+      opts = [
+        routed: {CowboyBackend, self()},
+        streamed_bodies: 300_000,
+        bundle: Bundle.routed(provider: "test-provider", version: "1.2.3"),
+        handler: nil
+      ]
+
+      provider = provider([], opts)
+      {%{"type" => "start"}, observer} = acknowledge_frame(observe(provider.socket))
+      Map.merge(context, Map.put(provider, :observer, observer))
+    end
+
+    @tag :capture_log
+    test "is refused has the status that was sent", context do
+      inline = inline(context, "body")
+
+      cases = [
+        # Another body than the signed one, and one without an assertion.
+        {"bodY", inline, 403},
+        {"body", [assertion: nil, record: "", framing: :length], 403},
+        {"body", [assertion: nil, record: ""], 403},
+        # Refused at the head, after the body, and for its size while it arrives.
+        {"body", [key: nil], 403},
+        {"body", [record: record(context, "upload-0000000002", "body")], 403},
+        {:crypto.strong_rand_bytes(400_000), [], 503}
+      ]
+
+      for {{body, opts, status}, sequence} <- Enum.with_index(cases, 4211), reduce: context do
+        context ->
+          answer = exchange(context, sequence, body, opts)
+          assert String.starts_with?(answer, "HTTP/1.1 #{status} ")
+          ended(context, sequence, status)
+      end
+
+      refute_received :started
+    end
+
+    test "never ends has no status", context do
+      wires = [
+        # Everything but the last byte, inline and streamed.
+        {inline(context, "body"), 1},
+        {[], 1},
+        # Not even the first byte of the body.
+        {inline(context, "body"), 4}
+      ]
+
+      for {{opts, missing}, sequence} <- Enum.with_index(wires, 1), reduce: context do
+        context ->
+          wire = context |> routed(sequence, "body", opts) |> IO.iodata_to_binary()
+          client = connect(context.socket)
+          :ok = :gen_tcp.send(client, binary_part(wire, 0, byte_size(wire) - missing))
+          :ok = :gen_tcp.shutdown(client, :write)
+          assert read_to_end(client) == ""
+          ended(context, sequence, nil)
+      end
+
+      # A chunk that is none ends the connection too, without an answer.
+      [head | _] = routed(context, 9, "", [])
+      client = connect(context.socket)
+      :ok = :gen_tcp.send(client, [head, "4\r\nbody\r\nnone\r\n"])
+      assert read_to_end(client) == ""
+      ended(context, 9, nil)
+      refute_received :started
+    end
+
+    test "verified is left to the handler", context do
+      for {sequence, opts} <- [{1, []}, {2, inline(context, "body")}] do
+        assert "HTTP/1.1 200" <> _ = exchange(context, sequence, "body", opts)
+        assert_received {:committed, "body", _}
+      end
+
+      # Without a body there is nothing to verify.
+      opts = [assertion: nil, record: "", framing: :length]
+      assert "HTTP/1.1 200" <> _ = exchange(context, 3, "", opts)
+      assert_received {:committed, "", _}
+
+      :ok = Outcomes.report(Server.outcomes(context.name), 4, 200)
+      ended(context, 4, 200)
+    end
+
+    test "is refused needs an admission", context do
+      log =
+        capture_log(fn ->
+          for sequence <- [nil, "", "0", "-1", "+1", "01", "1, 2", "x", "9007199254740992"],
+              do: assert("HTTP/1.1 403" <> _ = exchange(context, sequence, "body", key: nil))
+        end)
+
+      refute log =~ "9007199254740992"
+
+      # The protocol's own paths have none, whatever a caller sends.
+      opts = [path: "/provider/plans", record: ""]
+      assert "HTTP/1.1 403" <> _ = exchange(context, 5, "body", opts)
+
+      assert "HTTP/1.1 403" <> _ = exchange(context, 9_007_199_254_740_991, "body", key: nil)
+      ended(context, 9_007_199_254_740_991, 403)
+    end
+  end
+
+  test "a refusal is still sent when its outcome cannot be reported, and no body is logged",
+       context do
+    provider = [outcomes: :no_such_store]
+    socket = listener(routed: {CowboyBackend, self()}, provider: provider)
+    context = Map.put(context, :socket, socket)
+    wire = context |> routed(4211, "secret", inline(context, "secreT")) |> IO.iodata_to_binary()
+
+    log =
+      capture_log(fn ->
+        client = connect(socket)
+        :ok = :gen_tcp.send(client, wire)
+        assert "HTTP/1.1 403" <> _ = read_to_end(client)
+        # Here the state still has what arrived.
+        client = connect(socket)
+        :ok = :gen_tcp.send(client, binary_part(wire, 0, byte_size(wire) - 1))
+        :ok = :gen_tcp.shutdown(client, :write)
+        assert read_to_end(client) == ""
+      end)
+
+    assert [_, _, _] = String.split(log, "The outcome of request 4211 could not be reported.")
+    refute log =~ "secre"
+  end
+
+  # The next record is this outcome and nothing else. Every connection has ended by now, and
+  # the SDK reports before it ends one, so a second outcome would be the next record.
+  defp ended(context, sequence, status) do
+    {record, observer} = acknowledge_frame(context.observer)
+    assert %{"type" => "outcome", "sequence" => ^sequence, "status" => ^status} = record
+    assert %{"resource" => nil, "ended_at" => _, "id" => _} = record
+    assert map_size(record) == 6
+    %{context | observer: observer}
+  end
+
+  # Sends a request that the router admitted as `sequence`, and reads until the end.
+  defp exchange(context, sequence, body, opts) do
+    client = connect(context.socket)
+    :ok = :gen_tcp.send(client, routed(context, sequence, body, opts))
+    read_to_end(client)
+  end
+
+  defp routed(context, sequence, body, opts) do
+    admission = if sequence, do: [{"exos-journal-sequence", "#{sequence}"}], else: []
+    wire(context, body, [headers: [{"connection", "close"} | admission]] ++ opts)
+  end
+
   defp too_much(context, body) do
     case upload(context, body) do
       {503, %{"code" => "storage_low", "retryable" => true}} -> true
       {200, _} -> false
-    end
-  end
-
-  defp eventually(fun, tries \\ 100) do
-    cond do
-      fun.() -> :ok
-      tries > 0 -> Process.sleep(20) && eventually(fun, tries - 1)
-      true -> flunk("it did not happen")
     end
   end
 

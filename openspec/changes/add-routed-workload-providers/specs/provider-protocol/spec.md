@@ -29,7 +29,7 @@ Each provider SHALL be a separate Mix project with its own `mix.lock` under `pro
 
 ### Requirement: HTTP provider protocol
 
-ExOS core SHALL talk to each provider using HTTP/1.1 and JSON over the provider's private Unix socket `/run/exos-providers/<id>/http.sock`, under routes beginning `/provider/`. Every request SHALL carry the protocol version `exos-provider/1`, a request ID and an `exos-deadline` header. A provider SHALL refuse an unknown protocol version, a missing or expired deadline, or a request from a peer other than ExOS core with a typed error, and SHALL cancel work whose deadline passes. Operation inputs and results SHALL be validated against the provider's cassette JSON Schemas. Observation SHALL use a WebSocket at `/provider/observe`.
+ExOS core SHALL talk to each provider using HTTP/1.1 and JSON over the provider's private Unix socket `/run/exos-providers/<id>/http.sock`, under routes beginning `/provider/`. Every request SHALL carry the protocol version `exos-provider/1`, a request ID and an `exos-deadline` header. A provider SHALL refuse an unknown protocol version, a missing or expired deadline, or a request from a peer other than ExOS core with a typed error, and SHALL cancel work whose deadline passes. Operation inputs and results SHALL be validated against the provider's cassette JSON Schemas. Observation SHALL use a WebSocket at `/provider/observe`. A message on it SHALL have at most 256 KiB. If a receipt does not fit, the provider SHALL send only its ID and stage, and core SHALL get the rest with `GET /provider/receipts/{id}`.
 
 #### Scenario: Version negotiation
 
@@ -52,6 +52,12 @@ ExOS core SHALL talk to each provider using HTTP/1.1 and JSON over the provider'
 
 - **WHEN** a process that is neither ExOS core nor the router connects to a provider socket
 - **THEN** the connection is refused by the socket's ownership and the provider records the refusal without contents.
+
+#### Scenario: Large receipt
+
+- **WHEN** a submission completes with a result that makes its receipt message larger than 256 KiB
+- **THEN** the provider sends a receipt with only the ID and the stage, and the connection stays open
+- **AND** `GET /provider/receipts/{id}` returns the whole receipt.
 
 ### Requirement: Plans and receipts over the protocol
 
