@@ -105,10 +105,19 @@ defmodule ExOS.Journal do
   Claims an assertion ID and appends its `routed_request` entry in one transaction.
   A second claim of the same `(gateway, assertion ID)` is `:assertion_replayed` and
   leaves nothing behind. Expired claims are pruned in the same transaction.
+
+  Besides the options of `append/2` it takes `:content` for the entry, and
+  `reader_key: :required` to refuse without a reader key even if there is no content.
+  The key is checked inside the write, because it can change while the write waits.
   """
   @spec admit(Assertion.t(), map(), keyword()) ::
           {:ok, Entry.t()}
-          | {:error, :assertion_replayed | :clock_unreliable | :journal_unavailable}
+          | {:error,
+             :assertion_replayed
+             | :clock_unreliable
+             | :journal_unavailable
+             | :reader_key_changed
+             | :reader_key_unavailable}
   def admit(%Assertion{} = assertion, metadata, opts) do
     now = Keyword.get_lazy(opts, :now, &now/0)
     skew = Keyword.get(opts, :skew_ms, 30_000)
@@ -124,11 +133,13 @@ defmodule ExOS.Journal do
       principal: assertion.principal,
       target: assertion.target,
       gateway: assertion.gateway,
-      metadata: metadata
+      metadata: metadata,
+      content: opts[:content]
     }
 
     fn ->
       with :ok <- external(assertion.principal),
+           {:ok, _} <- reader(opts[:reader_key]),
            :ok <- prune_claims(now, skew),
            :ok <- unclaimed(claim),
            {:ok, entry} <- insert_entry(attrs, now),
@@ -137,8 +148,16 @@ defmodule ExOS.Journal do
       end
     end
     |> Writer.run(writer_opts(opts))
-    |> unavailable_unless([:assertion_replayed, :clock_unreliable])
+    |> unavailable_unless([
+      :assertion_replayed,
+      :clock_unreliable,
+      :reader_key_changed,
+      :reader_key_unavailable
+    ])
   end
+
+  defp reader(:required), do: Content.require_reader()
+  defp reader(nil), do: {:ok, nil}
 
   # Entries of ExOS itself carry this name, so no request may be journaled under it.
   defp external("system:exos"), do: {:error, :reserved_principal}

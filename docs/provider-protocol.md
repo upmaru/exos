@@ -2,7 +2,7 @@
 
 ExOS core talks to a provider, such as [`exos-incus`](incus-provider.md), with HTTP/1.1 and JSON over the provider's private Unix socket. The Mix project in [`providers/sdk`](../providers/sdk) (`exos_provider`) implements the provider's side. Each provider is a Mix project of its own that uses it.
 
-Core checks which providers are there and [activates their operations](#activation-in-core). It does not plan, read or submit through them yet. The requirements are in the [provider protocol spec](../openspec/changes/add-routed-workload-providers/specs/provider-protocol/spec.md).
+Core checks which providers are there and [activates their operations](#activation-in-core). It runs their [reads](execution-intake.md#reads-of-a-provider). It does not plan or submit through them yet. The requirements are in the [provider protocol spec](../openspec/changes/add-routed-workload-providers/specs/provider-protocol/spec.md).
 
 ## Requests
 
