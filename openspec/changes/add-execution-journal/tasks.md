@@ -32,11 +32,11 @@ See [single-step replay evidence and remaining integration work](implementation.
 
 ## 6. Macus integration
 
-- [ ] 6.1 In Macus, provision the reader key with its private key in the owner's Keychain, store and verify checkpoints, decrypt content for authorized reads and show journal entries and output in the app. Verify the app shows an altered-journal warning when verification fails.
+- [ ] 6.1 In Macus, provision the reader key with its private key in the owner's Keychain, store and verify checkpoints, show journal entries to the owner, and open the preview of a request that waits for the owner's decision, on the server and never in the app ([decision 6](design.md#6-read-through-the-existing-visibility-rules)). Verify that the owner sees an altered-journal warning when verification fails, and that nothing else is opened.
 
 ## 7. End-to-end qualification
 
 Use explicit opt-in and isolated Macus appliance state. Capture sequences, checkpoints and chain verification results. Verify that a copied disk discloses no content.
 
-- [ ] 7.1 Stage 1. In the authorized app inspect the approved create with start, its sealed input and full result. After recovery and follower resynchronization, have the owner stop and delete the test container through the existing native CLI. Inspect the separate `ungoverned_change` events with the reported requester. Verify zero governed cleanup executions and no invented native request or response.
-- [ ] 7.2 Stage 3. With the native gateway enabled, exercise an owner CLI change and verify the actual routed request and outcome alongside the observed lifecycle event and a governed execution. Open the authorized sealed content in the app and verify the routed content limits and digests.
+- [ ] 7.1 Stage 1. As the owner, read the preview of a create with start before approving it. Afterwards inspect its journal entries, and verify from their metadata that its input and full result are kept as sealed content. Macus does not open these two. After recovery and follower resynchronization, have the owner stop and delete the test container through the existing native CLI. Inspect the separate `ungoverned_change` events with the reported requester. Verify zero governed cleanup executions and no invented native request or response.
+- [ ] 7.2 Stage 3. With the native gateway enabled, exercise an owner CLI change and verify the actual routed request and outcome alongside the observed lifecycle event and a governed execution. Verify the routed content limits and digests from the metadata. Macus does not open this content without a later change of its own.

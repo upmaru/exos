@@ -30,5 +30,5 @@ None. This change depends on the `deployment-policy` and `governed-provider-exec
 
 - Requires `add-governed-incus-providers`: the private API, gateway assertions, execution records and the target activity feed.
 - ExOS extends the existing Ecto journal and execution receipts with sealed content, checkpoints, recovery, the Incus event follower and private read routes. The follower needs a read-only Incus credential for events across the governed projects, separate from the provider's write credential.
-- Macus provisions the reader key, keeps the private key in the owner's Keychain, stores checkpoints, decrypts content for authorized reads and shows journal entries and output in the app. Opsmaru provisions its own reader key for enrolled hosts.
+- Macus provisions the reader key, keeps the private key in the owner's Keychain, stores checkpoints and shows journal entries to the owner. It opens only the preview of a request that waits for the owner's decision, on its server and never in the app ([decision 6](design.md#6-read-through-the-existing-visibility-rules)). Opsmaru provisions its own reader key for enrolled hosts.
 - The appliance needs storage for content. Defaults are sized for a Raspberry Pi SD card and the Macus appliance disk.
