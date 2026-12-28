@@ -22,6 +22,9 @@ if config_env() == :prod do
 
   config :exos, ExOS.Journal.Retention, limits
 
+  # NixOS sets this if an enabled provider has `uploadMiB`.
+  config :exos, ExOS.Admission, streamed_bodies: System.get_env("EXOS_STREAMED_BODIES") == "true"
+
   # The router and the VZ guest bridge reach ExOS core on this Unix socket only.
   config :exos, ExOS.Web.Endpoint,
     http: [ip: {:local, System.get_env("EXOS_HTTP_SOCKET", "/run/exos/http.sock")}, port: 0],

@@ -131,7 +131,15 @@ The assertion of a routed request [binds its body](../openspec/changes/define-ga
 
 Anything else is refused with `403 body_integrity`, also a body without an assertion. An upload that cannot be stored is refused with `503 storage_low`. Both have the form of core's own errors. The handler does not run.
 
-**Streamed bodies are refused by default**, by core and by the SDK, until upmaru/exos#71 has passed. The SDK then takes them with the option `:streamed_bodies`, for example `streamed_bodies: 20_000_000_000`. This is the most bytes that all uploads together may have in the state directory, so it is also the largest upload. The receipts and outcomes are in the same directory. Choose a value that leaves the disk room for them.
+**Streamed bodies are refused by default**, by core and by the SDK. The operator turns them on for one provider:
+
+```nix
+services.exos.providers.exos-example.uploadMiB = 20480;
+```
+
+This is the most that all uploads together may have in the state directory, so it is also the largest upload. The receipts and outcomes are in the same directory. Choose a value that leaves the disk room for them, because nothing reserves it.
+
+The provider passes the limit to the SDK in bytes, with the option `:streamed_bodies`. Core admits streamed bodies as soon as one enabled provider has a limit, and a provider without one refuses them itself. Turn them on only for a provider that has passed a check like [the one for the SDK](#checks), with uploads that the gateway wrote.
 
 Core's own requests under `/provider/` have no assertion. Their body needs a `content-length` and is not checked.
 
@@ -176,6 +184,7 @@ The unit runs `<package>/bin/exos_example start` with this environment:
 | `EXOS_PROVIDER_PEERS` | The user IDs of the clients, separated by commas |
 | `EXOS_PROVIDER_TARGET`, `EXOS_PROVIDER_GENERATION` | The binding |
 | `EXOS_PROVIDER_BUNDLE` | The directory of the manifest and the cassette. Not set for a provider without operations. |
+| `EXOS_PROVIDER_UPLOAD_MIB` | [`uploadMiB`](#bodies-of-routed-requests). Not set without a limit. |
 | `STATE_DIRECTORY`, `CREDENTIALS_DIRECTORY` | Set by systemd |
 
 The [test provider](../nix/tests/provider/lib/test_provider.ex) shows how to pass these to the SDK.
@@ -229,3 +238,5 @@ A provider keeps its operation contracts in code as one Tama operations profile 
 `mise run check` covers the SDK too. `mise run check:sdk` runs only its part. The tests use temporary sockets and scripted backends.
 
 The [VM test](../nix/tests/providers.nix) starts two providers on NixOS and checks from other users that they cannot connect. It also runs [activation](#activation-in-core) with the real core and test provider: a provider that hangs, stops, starts late or runs with another binding, two providers in conflict, disable and upgrade. It needs Linux with KVM: `nix build .#checks.x86_64-linux.providers`.
+
+[Another VM test](../nix/tests/upload-provider.nix) sends uploads that Macus wrote through the router and core to the test provider: `nix build .#checks.x86_64-linux.upload-provider`.

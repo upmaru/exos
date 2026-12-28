@@ -70,6 +70,19 @@ let
         '';
       };
 
+      uploadMiB = mkOption {
+        type = types.nullOr types.ints.positive;
+        default = null;
+        example = 20480;
+        description = ''
+          The most that all uploads over 4 MiB or of unknown length may have together in the
+          provider's state directory, in MiB. It is also the largest single one. The disk
+          must have that much room besides the provider's receipts and outcomes, because
+          nothing reserves it. With null the provider refuses such uploads, and ExOS admits
+          none if no enabled provider has a limit.
+        '';
+      };
+
       credentials = mkOption {
         type = types.attrsOf types.externalPath;
         default = { };
@@ -126,6 +139,8 @@ let
       EXOS_PROVIDER_GENERATION = toString provider.generation;
     } // lib.optionalAttrs (provider.bundle != null) {
       EXOS_PROVIDER_BUNDLE = "${provider.bundle}";
+    } // lib.optionalAttrs (provider.uploadMiB != null) {
+      EXOS_PROVIDER_UPLOAD_MIB = toString provider.uploadMiB;
     };
     # The provider asks the kernel for a peer's user ID. NixOS assigns those of system
     # users on the host, so they are only known here.
@@ -200,6 +215,9 @@ in
       (lib.mapAttrs unit enabled)
       # ExOS joins the groups when it starts.
       { exos.restartTriggers = lib.mapAttrsToList entry enabled; }
+      (lib.mkIf (lib.any (provider: provider.uploadMiB != null) (lib.attrValues enabled)) {
+        exos.environment.EXOS_STREAMED_BODIES = "true";
+      })
     ];
   };
 }

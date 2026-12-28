@@ -14,7 +14,7 @@ defmodule ExOS.Provider.Server do
       signed record, and names the most bytes that all of them together may have in the
       state directory. The disk must have that much room besides the receipts and outcomes.
       One that does not fit is refused with `storage_low`. Without this option all are
-      refused, because no provider may take one before it passed upmaru/exos#71.
+      refused.
     * `:handler` - the `ExOS.Provider.Handler`, for a provider with operations.
     * `:options` - a term for the handler's context.
     * `:concurrency` - how many plans, submissions and lookups run at once, 32 by
