@@ -36,6 +36,7 @@ defmodule ExOS.Application do
       ExOS.Journal.Retention,
       {ExOS.Providers, Application.get_env(:exos, ExOS.Providers, [])},
       {ExOS.Providers.Observers, Application.get_env(:exos, ExOS.Providers, [])},
+      {ExOS.Executions.Follower, Application.get_env(:exos, ExOS.Providers, [])},
       ExOS.Catalog,
       Endpoint
     ]

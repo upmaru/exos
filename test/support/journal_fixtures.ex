@@ -98,6 +98,34 @@ defmodule ExOS.JournalFixtures do
     ids["execution_id"]
   end
 
+  @doc "A governed create that was admitted now. `more` is what its intent says as well."
+  def admitted_create(more) do
+    now = System.os_time(:millisecond)
+
+    step = %{
+      "step_id" => "create",
+      "operation_id" => "incus_instance_create",
+      "contract_version" => "1"
+    }
+
+    more = Map.merge(step, more)
+    write = Map.put(step, "governed", "write")
+    id = execution("d" <> UUIDv7.generate(), now, [], now + 60_000, write)
+    ids = Map.merge(step, %{"execution_id" => id, "correlation_id" => id})
+
+    request = %{
+      "approval_id" => id,
+      "plan_sha256" => @digest,
+      "issued_at" => now,
+      "expires_at" => now + 60_000
+    }
+
+    append("approval_requested", Map.merge(ids, request), now)
+    append("capability_intent", Map.merge(ids, more), now)
+    {:ok, _} = Replay.rebuild()
+    id
+  end
+
   @doc """
   A governed write that a provider's backend took, as `operation-1`, and whose end was not
   known at `now`. The ID of the write is also its correlation ID. `later` is when its provider could say

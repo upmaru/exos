@@ -197,6 +197,20 @@ defmodule ExOS.Providers.ClientTest do
       assert {:error, {:refused, ^error}} = Client.read(c.binding, c.contract, %{}, 1_000)
     end
 
+    test "is not what submits, and a submission after its deadline is not sent", c do
+      contract = Map.put(c.contract, :effects, :planned)
+      script(c.socket, answer(~s({"receipt":{"stage":"claimed"}})))
+      submit = &Client.submit(c.binding, contract, %{"plan" => %{}}, "sha256:1", &1)
+      now = System.system_time(:millisecond)
+      assert {:error, :not_sent} = submit.(now)
+      refute_received {:request, _}
+
+      assert {:ok, %{"stage" => "claimed"}} = submit.(now + 2_000)
+      assert_received {:request, {"POST /provider/submissions HTTP/1.1" <> head, _}}
+      assert head =~ "exos-deadline: #{now + 2_000}\r\n"
+      assert head =~ "exos-plan-digest: sha256:1\r\n"
+    end
+
     test "is refused for an operation that needs a plan", c do
       contract = Map.put(c.contract, :effects, :planned)
       assert_raise FunctionClauseError, fn -> Client.read(c.binding, contract, %{}, 1_000) end

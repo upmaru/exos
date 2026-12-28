@@ -38,6 +38,12 @@ defmodule ExOS.DataCase do
     Application.put_env(:exos, Budget, Map.merge(limits, overrides))
   end
 
+  @doc """
+  Runs `fun`, which stops processes, while no process is in the middle of a query. The
+  tests share one connection, and it is lost if the process that uses it is killed.
+  """
+  def between_queries(fun), do: ExOS.Repo.checkout(fun)
+
   @doc "Runs a change while the dispatch task is queued at the journal writer."
   def queue_dispatch(dispatch, change) do
     writer = Process.whereis(ExOS.Journal.Writer)
