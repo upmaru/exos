@@ -389,7 +389,7 @@ defmodule ExOS.Web.JournalControllerTest do
     test "sees nothing once it expired, lapsed or was their own", %{key: key} do
       approver(%{"profile" => "alpha"})
       previous = Application.fetch_env(:exos, :approval_ttl_ms)
-      Application.put_env(:exos, :approval_ttl_ms, 40)
+      Application.put_env(:exos, :approval_ttl_ms, 1_000)
 
       on_exit(fn ->
         case previous do
@@ -398,8 +398,10 @@ defmodule ExOS.Web.JournalControllerTest do
         end
       end)
 
-      preview()
-      Process.sleep(50)
+      # Long enough for a slow machine to record the request before it expires.
+      {plan, _} = preview()
+      assert [_] = entries(key, "reviewer", @scopes)
+      Process.sleep(max(plan.expires_at - System.os_time(:millisecond) + 1, 0))
       assert entries(key, "reviewer", @scopes) == []
 
       # A restart replaces the key that open requests are bound to.

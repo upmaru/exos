@@ -852,6 +852,49 @@ defmodule ExOS.Web.GovernedReadTest do
     assert json_response(Task.await(first), 202)["result"]
   end
 
+  test "a read that finds no free worker after its intent ends as failed", %{key: key} do
+    policy([grant()])
+    test = self()
+
+    # The write of the intent is the first change of the recorded execution.
+    fill = fn _, _, %{query: query}, _ ->
+      if query =~ ~s(UPDATE "executions") do
+        for _ <- 1..64,
+            {:ok, pid} <- [
+              Task.Supervisor.start_child(ExOS.DispatchWorkers, Process, :sleep, [:infinity])
+            ],
+            do: send(test, {:filled, pid})
+      end
+    end
+
+    :ok = :telemetry.attach("fill-workers", [:ex_os, :repo, :query], fill, nil)
+    on_exit(fn -> :telemetry.detach("fill-workers") end)
+    conn = submit(key, body("incus_instance_get", @get))
+    :telemetry.detach("fill-workers")
+    assert_received {:filled, first}
+
+    for pid <- [first | filled()],
+        do: Task.Supervisor.terminate_child(ExOS.DispatchWorkers, pid)
+
+    assert %{"stage" => "failed", "execution_id" => id, "error" => error} =
+             json_response(conn, 429)
+
+    assert error == %{"code" => "limit_exceeded", "retryable" => false}
+    assert %{"stage" => "failed"} = json_response(look(key, "/executions/" <> id), 200)
+    assert [_] = entries("capability_intent")
+    assert [{_, %{"code" => "limit_exceeded"}}] = entries("capability_outcome")
+    refute_received {:asked, _}
+    assert {:ok, _} = Replay.verify()
+  end
+
+  defp filled do
+    receive do
+      {:filled, pid} -> [pid | filled()]
+    after
+      0 -> []
+    end
+  end
+
   test "a journal that cannot append refuses the read", %{key: key} do
     policy([grant()])
     bytes = Jason.encode!(body("incus_instance_get", @get))
