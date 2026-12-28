@@ -99,7 +99,13 @@ A read SHALL change nothing on the backend, so core MAY send it again within its
 
 Providers SHALL report the outcome of every routed request and stream to ExOS core over `/provider/observe`, naming the admission's journal sequence. Core SHALL append each outcome to the journal before it acknowledges it. An outcome without a matching admission SHALL be recorded as a gap.
 
-Core SHALL match an outcome by the sequence of its admission and SHALL accept it only from the provider that serves the admitted host. It SHALL store one outcome for each admission, or one opening and one closing of an upgraded connection. It SHALL acknowledge a repeated one without storing it. The provider's own record IDs SHALL NOT decide this. Core SHALL send the reader's public key, its key ID and the host ID on `/provider/observe` when it connects and after each change. If there is no reader key, core SHALL say so, and the provider SHALL forget any key it had.
+Core SHALL match an outcome by the sequence of its admission and SHALL accept it only from the provider that serves the admitted host. It SHALL store one outcome for each admission, or one opening, one closing and one part with each number of an upgraded connection. It SHALL acknowledge a repeated one without storing it. The provider's own record IDs SHALL NOT decide this. Core SHALL send the reader's public key, its key ID and the host ID on `/provider/observe` when it connects and after each change. If there is no reader key, core SHALL say so, and the provider SHALL forget any key it had.
+
+The provider SDK SHALL report exactly one outcome for each routed request that ends without an upgrade, whether or not the provider's handler ran. An outcome that it cannot store SHALL be counted in a gap instead. If the SDK refused the request or its body never ended, the outcome SHALL hold the status that was sent, or none, and no resource, `request` or `response`. If the handler ran and there was an answer, the outcome SHALL have a `response` with at least its length. A provider SHALL refuse a routed request without an admission sequence with `403 admission_required`. While it cannot store outcomes, it SHALL refuse with `503 storage_low` the requests that change something and, whatever the method, the upgrades that it refuses without a reader key. It SHALL serve the others and leave open connections open.
+
+Core SHALL connect to every enabled provider that has a host label, whether or not its operations are active, and connect again when the connection ends. It SHALL send the reader key, or that there is none, before it reads a record. A record that breaks the protocol SHALL become a `routed_gap` with the reason `invalid_record`, without its contents, and SHALL be acknowledged, so that it does not hold back later ones. The provider SHALL keep at most 64 MiB of sealed content for core and leave out what exceeds it with `over_limit`.
+
+Before an ordinary stop, the provider SHALL take no new requests and SHALL store an outcome for each routed request that is open and a closing with the reason `provider_stopped` for each upgraded connection, within 5 seconds. At each start it SHALL report a `start` record with a random ID after every record from before the start. Core SHALL journal it once as `routed_start`. An admission or opening that has no end and is followed by a `routed_start` of its provider SHALL count as ended in an unknown way, unless its outcome or closing still arrives. ExOS SHALL NOT present a request or connection without an end as running.
 
 #### Scenario: Routed request completes
 
@@ -125,6 +131,44 @@ Core SHALL match an outcome by the sequence of its admission and SHALL accept it
 
 - **WHEN** the owner removes the reader key while a provider is connected
 - **THEN** core tells the provider that there is none, and the provider seals nothing more to the old key.
+
+#### Scenario: Provider crashed
+
+- **WHEN** a provider is killed while an admitted `POST` runs and a terminal is open, and then starts again
+- **THEN** core journals a `routed_start` after both, and neither has an invented outcome or closing
+- **AND** a reader of the journal can tell that both ended in an unknown way.
+
+#### Scenario: Refused body
+
+- **WHEN** the SDK refuses the body of an admitted `POST /images/load` with `403 body_integrity`
+- **THEN** core appends one `routed_outcome` with status 403 and without `request`, `response` or a resource, and the handler never started.
+
+#### Scenario: Interrupted upload
+
+- **WHEN** the client's connection ends before the body does
+- **THEN** core appends one `routed_outcome` without a status, `request` or `response`.
+
+#### Scenario: Backend refuses
+
+- **WHEN** the handler ran and the backend answered 403 without a body
+- **THEN** the `routed_outcome` has status 403 and a `response` of length 0.
+
+#### Scenario: Provider without operations
+
+- **WHEN** `exos-containers-gateway` is enabled, which has a host label and no operations
+- **THEN** core connects to it, sends the reader key and records its outcomes.
+
+#### Scenario: Broken record
+
+- **WHEN** a provider sends a record with a field that core does not know, followed by a valid one
+- **THEN** core records a gap with the reason `invalid_record`, acknowledges it and records the valid one.
+
+#### Scenario: Outcomes cannot be stored
+
+- **WHEN** the provider's disk is full and an admitted `POST` arrives
+- **THEN** the provider answers `503 storage_low`, does not call the backend, and still serves a `GET` that does not upgrade
+- **AND** it refuses a new SFTP connection, which opens with `GET`, in the same way
+- **AND** once a write succeeds, it first stores the gap for the outcomes that it lost.
 
 #### Scenario: Core unreachable when reporting
 
