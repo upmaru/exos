@@ -4,17 +4,29 @@ defmodule ExOS.Admission do
 
   The checks run in the order the `gateway-assertions` capability fixes: keys,
   forwarded headers, envelope, key and signature, audience, clock, freshness, request
-  binding, target, route and scope, a streamed body, and finally the replay claim
-  together with the `routed_request` journal entry. After the signature verifies, the
-  gateway is authenticated and refusals are journaled as `refusal` entries (best effort, without
-  bodies), at most once per gateway, assertion ID and code, so replaying one captured
-  assertion cannot grow the journal without bound. Earlier refusals are not journaled,
-  so an unauthenticated peer cannot fill the journal.
+  binding, target, route and scope, a streamed body, the reader key if a provider request
+  changes something, and finally the replay claim together with the `routed_request`
+  journal entry. After the signature verifies, the gateway is authenticated and refusals
+  are journaled as `refusal` entries (best effort, without bodies), at most once per
+  gateway, assertion ID and code, so replaying one captured assertion cannot grow the
+  journal without bound. Earlier refusals are not journaled, so an unauthenticated peer
+  cannot fill the journal.
 
-  Both entries leave out the query of a request that no ExOS context serves. Incus and
-  Docker put operation secrets, image secrets and build arguments there, and metadata is
-  readable. `assertion_sha256` still binds the complete request, and does not confirm a
-  guess at the query because it covers the signature.
+  Metadata is readable, so for a request that no ExOS context serves it leaves out what
+  can hold a secret:
+
+    * **The query.** Incus and Docker put operation secrets, image secrets and build
+      arguments there. If the request changes something, the `routed_request` entry has the
+      request target as sealed content. A provider request changes something unless its
+      method is `GET`, `HEAD` or `OPTIONS`. Core does not know the providers' routes.
+    * **The digest of a body of at most 64 KiB**, which would confirm a guess at it. The
+      entry has the length.
+
+  `assertion_sha256` still binds the complete request, and does not confirm a guess
+  because it covers the signature.
+
+  Without a reader key a provider request that changes something is refused, because its
+  query and bodies could not be recorded. Its assertion stays unused.
 
   A streamed body is refused with `body_integrity`: no receiver can verify one yet
   (upmaru/exos#71).
@@ -26,8 +38,11 @@ defmodule ExOS.Admission do
   alias ExOS.Gateway.{Keys, Seed}
   alias ExOS.Journal.{Content, Writer}
 
-  # A refused request has no operation contract to bound it.
-  @max_refused_body 65_536
+  # The largest body of a refused or a provider request that is kept. No operation contract
+  # bounds either.
+  @max_body 65_536
+
+  @safe_methods ~w(GET HEAD OPTIONS)
 
   defmodule Request do
     @moduledoc "What `forward_auth` delivers: the assertion, the forwarded request line and the original headers."
@@ -94,7 +109,7 @@ defmodule ExOS.Admission do
       Writer.run(fn -> append_refusal(content && submitted, refusal) end)
     end
 
-    if is_binary(body) and byte_size(body) in 1..@max_refused_body do
+    if is_binary(body) and byte_size(body) in 1..@max_body do
       with {:error, :reader_key_unavailable} <- Content.with_sealed(body, record),
            do: record.(nil)
     else
@@ -307,8 +322,18 @@ defmodule ExOS.Admission do
 
   defp finish(assertion, route, _, %{now: now, skew: skew, opts: opts}) do
     opts = Keyword.put(journal_opts(opts, now), :skew_ms, skew)
+    metadata = routed_metadata(assertion, route)
 
-    case Journal.admit(assertion, routed_metadata(assertion, route), opts) do
+    admitted =
+      if changes?(assertion, route) do
+        Content.with_sealed(query_target(assertion.path), fn content ->
+          Journal.admit(assertion, metadata, [content: content, reader_key: :required] ++ opts)
+        end)
+      else
+        Journal.admit(assertion, metadata, opts)
+      end
+
+    case admitted do
       {:ok, journal_entry} ->
         {:ok,
          %Admitted{assertion: assertion, route: route, journal_sequence: journal_entry.sequence}}
@@ -318,13 +343,19 @@ defmodule ExOS.Admission do
     end
   end
 
+  defp changes?(assertion, {:provider, _, _}), do: assertion.method not in @safe_methods
+  defp changes?(_, {:context, _}), do: false
+
+  # The request target if it has a query. Metadata has the path of any other.
+  defp query_target(path), do: if(String.contains?(path, "?"), do: path)
+
   defp routed_metadata(assertion, route) do
     assertion
     |> request_metadata(route)
     |> Map.merge(%{
       "scopes" => assertion.scopes,
       "route" => route_name(route),
-      "body" => body_metadata(assertion.body)
+      "body" => body_metadata(assertion.body, route)
     })
     |> put_present("tls_client_sha256", assertion.tls_client_sha256)
     |> put_present("api_version", assertion.api_version)
@@ -388,7 +419,10 @@ defmodule ExOS.Admission do
   defp route_name({:provider, label, _scope}), do: label
   defp route_name({:context, context}), do: "context:" <> context
 
-  defp body_metadata(%{length: length, sha256: sha256}),
+  defp body_metadata(%{length: length}, {:provider, _, _}) when length <= @max_body,
+    do: %{"length" => length}
+
+  defp body_metadata(%{length: length, sha256: sha256}, _),
     do: %{"length" => length, "sha256" => sha256}
 
   defp wrap({:ok, _} = ok), do: ok

@@ -9,8 +9,10 @@ defmodule ExOS.Web.WorkloadRouterTest do
   import ExUnit.CaptureLog
 
   alias ExOS.{Assertion, Journal, Repo}
+  alias ExOS.Capability.Audit
+  alias ExOS.Executions.Events
   alias ExOS.Gateway.Keys
-  alias ExOS.Journal.{AssertionUse, Entry}
+  alias ExOS.Journal.{AssertionUse, Content, Entry}
 
   @secret "s3cr3t-value"
 
@@ -180,7 +182,8 @@ defmodule ExOS.Web.WorkloadRouterTest do
     assert log =~ "GET /admission"
     refute log =~ @secret
 
-    assert [first, second | refusals] = Enum.map(entries(), &Journal.metadata/1)
+    assert ["routed_request", "policy", "routed_request" | _] = kinds()
+    assert [first, _, second | refusals] = Enum.map(entries(), &Journal.metadata/1)
     assert %{"path" => ^websocket, "query_omitted" => true, "route" => "incus"} = first
     assert %{"path" => "/build", "query_omitted" => true, "route" => "docker"} = second
     assert length(refusals) == 3
@@ -188,8 +191,31 @@ defmodule ExOS.Web.WorkloadRouterTest do
     for refusal <- refusals,
         do: assert(%{"path" => ^websocket, "query_omitted" => true} = refusal)
 
-    refute inspect(Repo.query!("SELECT * FROM journal_entries").rows, limit: :infinity) =~ @secret
-    refute inspect(Repo.query!("SELECT * FROM assertion_uses").rows, limit: :infinity) =~ @secret
+    for table <- ~w(journal_entries journal_contents assertion_uses) do
+      rows = Repo.query!("SELECT * FROM #{table}").rows
+      refute inspect(rows, limit: :infinity, printable_limit: :infinity) =~ @secret
+    end
+
+    # The request that changes something has it for whoever holds the reader key.
+    assert [_, _, %{sequence: sequence} = build | _] = entries()
+    assert open_content(build) == "/build?buildargs=#{@secret}"
+    assert [%Content{journal_sequence: ^sequence}] = Repo.all(Content)
+
+    # An operator's feed passes these entries and shows nothing of them.
+    operator = %{
+      gateway: "macus",
+      principal: "owner",
+      target: host_id(),
+      scopes: ["journal.read"],
+      api_version: "1",
+      generation: nil
+    }
+
+    :error = Application.fetch_env(:exos, Audit)
+    on_exit(fn -> Application.delete_env(:exos, Audit) end)
+    Application.put_env(:exos, Audit, %{{"macus", "owner", host_id()} => ["journal.read"]})
+    assert {:ok, page} = Events.page(operator, "activity:" <> host_id(), 0)
+    assert %{events: [], after: 6, more: false} = page
   end
 
   test "a context request keeps its query, and a path without one says nothing", %{
