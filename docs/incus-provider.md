@@ -28,7 +28,8 @@ With the plan of a create, the provider returns a `preview`. ExOS core will show
 
 ```json
 {
-  "project": "agents", "name": "build-42", "type": "container", "start": true,
+  "project": "agents", "name": "build-42", "description": "Nightly build",
+  "type": "container", "start": true, "ephemeral": false,
   "image": {"remote": "local", "fingerprint": "…"},
   "profiles": ["default"], "networks": ["agents0"],
   "config": {"limits.cpu": "2", "limits.memory": "1GiB"},
@@ -40,6 +41,7 @@ With the plan of a create, the provider returns a `preview`. ExOS core will show
 
 - **Values that may be passwords are named, not shown.** `config` and `devices` have the values that a [read](#what-a-read-returns) returns. `omitted` names every other key.
 - **A path on the host is shown**, also when it is the `source` of a device. Any other `source`, such as a storage volume, is only named.
+- **The description is shown as the agent wrote it.** Do not put secrets there. `ephemeral` says that Incus deletes the instance when it stops.
 - **`restricted`** names each setting that `opsmaru_incus` calls restricted. Some of them, such as `raw.lxc`, are also in `omitted`. The approver could then not see what they approve, so ExOS must not ask for that approval.
 - **The digest of the plan covers all of it**, also the values that are not shown.
 

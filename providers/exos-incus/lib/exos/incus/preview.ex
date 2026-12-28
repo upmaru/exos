@@ -17,7 +17,7 @@ defmodule ExOS.Incus.Preview do
     {shown_devices, hidden_devices} = Values.devices(devices, host_sources(effects, devices))
 
     plan
-    |> Map.take(~w(project name type start))
+    |> Map.take(~w(project name description type start ephemeral))
     |> Map.merge(Map.take(effects, ~w(image profiles networks)))
     |> Map.merge(%{
       "config" => shown_config,

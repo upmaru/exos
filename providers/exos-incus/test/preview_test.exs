@@ -50,6 +50,8 @@ defmodule ExOS.Incus.PreviewTest do
              "name" => "web",
              "type" => "container",
              "start" => true,
+             "description" => "",
+             "ephemeral" => false,
              "image" => %{"remote" => "local", "fingerprint" => Incus.image()},
              "profiles" => ["default"],
              "networks" => ["agents0"],
@@ -79,7 +81,9 @@ defmodule ExOS.Incus.PreviewTest do
         "profiles" => ["default", "second"],
         # An empty value overrides nothing, and a device replaces another one whole.
         "config" => %{"limits.cpu" => "4", "limits.memory" => ""},
-        "devices" => %{"data" => @disk}
+        "devices" => %{"data" => @disk},
+        "description" => "Nightly build",
+        "ephemeral" => true
       })
 
     provider = provider(incus)
@@ -88,7 +92,9 @@ defmodule ExOS.Incus.PreviewTest do
     assert preview["profiles"] == ["default", "second"]
     assert {200, _, _} = submit(provider, admitted(provider, input))
     assert [{"POST", "/1.0/instances", _, body}] = Incus.writes(incus)
-    assert {preview["config"], preview["devices"]} == {body["config"], body["devices"]}
+    same = ~w(name type start description ephemeral config devices)
+    assert Map.take(preview, same) == Map.take(body, same)
+    assert {preview["description"], preview["ephemeral"]} == {"Nightly build", true}
 
     assert body["config"] ==
              %{"limits.cpu" => "4", "limits.memory" => "2GiB", "boot.autostart" => "true"}
