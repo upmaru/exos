@@ -14,14 +14,23 @@ defmodule ExOS.Provider.Handler do
   @type operation :: String.t()
   @type native_ref :: %{String.t() => String.t()}
   @type refusal :: %{kind: String.t(), message: String.t()}
+  @type prepared :: %{
+          required(:plan) => map(),
+          required(:digest) => String.t(),
+          required(:effects) => map(),
+          optional(:preview) => map()
+        }
 
   @doc """
   Resolves input to an exact plan with read requests only.
 
   `effects` describes the plan in the terms that ExOS policy is written in.
+
+  `preview` is what a person sees before they approve the plan. ExOS asks nobody to
+  approve a plan without one. Leave out every value that may be a password, and name it.
   """
   @callback prepare(operation(), input :: map(), Context.t()) ::
-              {:ok, %{plan: map(), digest: String.t(), effects: map()}} | {:error, refusal()}
+              {:ok, prepared()} | {:error, refusal()}
 
   @doc "The digest of a plan. It must not depend on anything but the plan."
   @callback digest(operation(), plan :: map()) :: String.t()

@@ -2,7 +2,7 @@
 
 ExOS core talks to a provider, such as [`exos-incus`](incus-provider.md), with HTTP/1.1 and JSON over the provider's private Unix socket. The Mix project in [`providers/sdk`](../providers/sdk) (`exos_provider`) implements the provider's side. Each provider is a Mix project of its own that uses it.
 
-Core checks which providers are there and [activates their operations](#activation-in-core). It does not plan, read or submit through them yet. The requirements are in the [provider protocol spec](../openspec/changes/add-routed-workload-providers/specs/provider-protocol/spec.md).
+Core checks which providers are there and [activates their operations](#activation-in-core). It runs their [reads](execution-intake.md#reads-of-a-provider). It does not plan or submit through them yet. The requirements are in the [provider protocol spec](../openspec/changes/add-routed-workload-providers/specs/provider-protocol/spec.md).
 
 ## Requests
 
@@ -29,7 +29,9 @@ An error is `{"error": {"kind", "message", ...}}`. **An error means that this re
 
 ## Plans and submissions
 
-A plan request names `provider`, `target`, `generation`, `operation_id`, `contract_version` and `input`. The answer has the `plan`, its `digest`, its `effects` for the policy decision, and the `guard`.
+A plan request names `provider`, `target`, `generation`, `operation_id`, `contract_version` and `input`. The answer has the `plan`, its `digest`, its `effects` for the policy decision, the `guard`, and the `preview` for the person who approves.
+
+The `preview` is a JSON object that the provider makes, because only the provider knows which values may be passwords. It must name such a value instead of showing it. A provider that has no preview leaves the field out. ExOS asks nobody to approve such a plan. Core shows the preview once it [decides governed writes of providers](../openspec/changes/add-governed-incus-providers/tasks.md) (task 2.19). For a create on Incus, see [what the approver sees](incus-provider.md#what-the-approver-sees).
 
 A submission names the same binding and operation, and `execution_id`, `step_id`, `guard`, `plan`, `policy` and `restricted`, the restricted settings that ExOS admitted. The provider refuses it unless:
 
@@ -84,7 +86,19 @@ Receipts hold the step, the target and generation, the digest, the result and th
 
 A provider that serves a native protocol reports each outcome with `ExOS.Provider.Outcomes.report/4`: the admission's journal sequence, the HTTP status and the created resource. They stay on disk until core sends `{"type": "acknowledge", "id": ...}` on `/provider/observe`. At most 10,000 are kept. Later ones are counted in a `gap` record with the range of sequences and the count.
 
-An outcome can arrive twice after a reconnect. Core must ignore an `id` that it has journalled.
+An outcome can arrive twice after a reconnect. Core matches it by the sequence of its admission, not by its `id`, because a provider that lost its state directory numbers its records from 1 again. It accepts one outcome for each admission, and only from the provider that serves its host. It acknowledges a repeated one and stores nothing. An outcome that matches no admission is journalled as a gap.
+
+Core also accepts these records and fields. `Outcomes` does not send them yet, and core does not connect to `/provider/observe` yet.
+
+| Record | Fields |
+| --- | --- |
+| `outcome` | `request` and `response`: `{"length"}` with one of `content` (1 byte to 64 KiB, `{"id", "key_id", "sealed"}`), `sha256` (above 64 KiB) or `omitted` (`over_limit` or `reader_key_unavailable`). An empty body has only its length |
+| `stream`, `event: "opened"` | `sequence`, `at` |
+| `stream`, `event: "closed"` | `sequence`, `at`, `reason` (lowercase letters and `_`), `received` and `sent`: `{"length"}`, with `sha256` only above 64 KiB |
+
+A record with any other field or value is refused as a whole. For the answer to a `GET`, `HEAD` or `OPTIONS`, core keeps only the length, and the provider needs to send no more than that.
+
+Core can match a record only while its journal has the admission. [Entries leave](linux-bootstrap.md#journal-storage) past their age limit, a year by default. Core does not keep them for a connection that is still open, because a provider that lost the closing would then stop all removal. A closing that arrives later is journalled as a gap.
 
 ## Who can connect
 

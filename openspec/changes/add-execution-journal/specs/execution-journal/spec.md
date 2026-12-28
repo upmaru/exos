@@ -189,7 +189,7 @@ ExOS SHALL serve journal metadata, sealed content and checkpoints on private rou
 
 #### Scenario: Owner reads an agent's output
 
-- **WHEN** the owner, holding operator read and `journal.content.read`, opens a command result in the app
+- **WHEN** the owner, holding operator read and `journal.content.read`, opens a command result through a gateway that opens results for the owner
 - **THEN** ExOS returns the sealed content, the gateway decrypts it, and the owner sees the full output
 
 #### Scenario: Agent reads another agent's output
