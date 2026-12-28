@@ -114,7 +114,8 @@ pkgs.testers.runNixOSTest {
 
     def last_entry():
         """The sequence of the newest journal entry that no provider reported. Those come at any time."""
-        return int(machine.succeed(journal("max(sequence)", "kind NOT IN ('routed_outcome', 'journal')")))
+        others = "kind != 'journal' AND json_extract(metadata, '$.admission_sequence') IS NULL"
+        return int(machine.succeed(journal("max(sequence)", others)))
 
     def delivered():
         """How many requests reached the provider's routed protocol."""
