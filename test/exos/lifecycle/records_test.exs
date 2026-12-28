@@ -2,17 +2,18 @@ defmodule ExOS.Lifecycle.RecordsTest do
   @moduledoc "Executions, approvals and policy installations move with their entry or not at all."
   use ExOS.DataCase
 
-  import ExOS.JournalFixtures, only: [append: 3, execution: 3, execution: 5, tip: 0]
+  import ExOS.JournalFixtures, only: [append: 3, execution: 3, execution: 5, tip: 0, uncertain: 3]
 
   alias ExOS.Capability.{Approval, Audit}
-  alias ExOS.Executions.{Execution, Unsent}
-  alias ExOS.{Journal, Lifecycle, UUIDv7}
-  alias ExOS.Journal.{Entry, Projection, Replay, Writer}
+  alias ExOS.{Executions, Journal, Lifecycle, UUIDv7}
+  alias ExOS.Executions.{Events, Execution, Unsent}
+  alias ExOS.Journal.{Entry, Projection, Replay, Visibility, Writer}
   alias ExOS.Policy.Installation
 
   @plan String.duplicate("b", 64)
   @actor %{gateway: "macus", principal: "agent", target: ExOS.GatewayFixtures.host_id()}
   @identity %{"operation_id" => "read", "contract_version" => "1"}
+  @void %{"code" => "revoked", "submitted" => false, "reason" => "provider_refused"}
 
   setup do
     provision_reader()
@@ -94,6 +95,10 @@ defmodule ExOS.Lifecycle.RecordsTest do
       {waiting("approved"), "not_submitted", "execution_not_submitted",
        &Unsent.finish(&1, "restarted", 100)},
       {waiting("approved"), "running", "capability_intent", &intent(&1, %{})},
+      {running(), "running", "capability_accepted", &accept(&1, "operation")},
+      {unknown(), "succeeded", "capability_reconciled", &correct(&1, %{"code" => "ok"})},
+      {unknown(), "failed", "capability_reconciled", &correct(&1, %{"code" => "failed"})},
+      {unknown(), "not_submitted", "capability_reconciled", &correct(&1, @void)},
       {decided, "expired", "approval_expired", &move(&1, "approval_expired", expired)},
       {installation(), "ended", "transition",
        &Lifecycle.transition_in_transaction(&1, :system, "end")}
@@ -103,6 +108,39 @@ defmodule ExOS.Lifecycle.RecordsTest do
   defp intent(%Execution{} = record, more) do
     metadata = @identity |> Map.put("execution_id", record.id) |> Map.merge(more)
     move(record, "capability_intent", metadata)
+  end
+
+  # A write that a provider may have got.
+  defp running do
+    write = waiting("approved")
+    {:ok, {running, _}} = Writer.run(fn -> intent(write, %{}) end)
+    running
+  end
+
+  # One whose provider could not say how it ended.
+  defp unknown do
+    record = running()
+    m = %{"execution_id" => record.id, "intent_sequence" => record.intent_sequence}
+    m = Map.merge(@identity, Map.put(m, "code", "indeterminate"))
+    {:ok, {unknown, _}} = Writer.run(fn -> move(record, "capability_outcome", m) end)
+    unknown
+  end
+
+  defp correct(%Execution{} = record, fields) do
+    metadata =
+      Map.merge(@identity, %{
+        "execution_id" => record.id,
+        "intent_sequence" => record.intent_sequence,
+        "outcome_sequence" => record.journal_sequence
+      })
+
+    move(record, "capability_reconciled", Map.merge(metadata, fields))
+  end
+
+  defp accept(%Execution{} = record, native) do
+    ids = %{"execution_id" => record.id, "intent_sequence" => record.intent_sequence}
+    metadata = @identity |> Map.merge(ids) |> Map.put("native_operation_id", native)
+    move(record, "capability_accepted", metadata)
   end
 
   defp move(record, kind, metadata) do
@@ -221,6 +259,139 @@ defmodule ExOS.Lifecycle.RecordsTest do
       assert tip() == before
     end
 
+    test "is accepted once, by whoever is first, and under one ID" do
+      record = running()
+      before = tip()
+      accept = fn n -> Task.async(fn -> Writer.run(fn -> accept(record, "op-#{n}") end) end) end
+      results = 1..8 |> Enum.map(accept) |> Task.await_many()
+      assert [{:ok, {accepted, _}}] = Enum.filter(results, &match?({:ok, _}, &1))
+      assert state(record) == accepted
+      assert accepted.current_state == "running"
+      assert tip() == before + 1
+
+      ids = %{"execution_id" => record.id, "intent_sequence" => record.intent_sequence}
+
+      finish = fn native ->
+        m = Map.merge(ids, %{"code" => "ok", "native_operation_id" => native})
+        Writer.run(fn -> move(accepted, "capability_outcome", Map.merge(@identity, m)) end)
+      end
+
+      assert {:error, :journal_unavailable} = finish.("another")
+      assert {:ok, {%{current_state: "succeeded"}, _}} = finish.(accepted.native_operation_id)
+      assert {:ok, _} = Replay.verify()
+    end
+
+    test "is corrected once, by whoever is first" do
+      record = unknown()
+      before = tip()
+
+      results =
+        for(n <- 1..8, do: %{"code" => Enum.at(["ok", "failed"], rem(n, 2))})
+        |> Enum.map(&Task.async(fn -> Writer.run(fn -> correct(record, &1) end) end))
+        |> Task.await_many()
+
+      assert [{:ok, {corrected, _}}] = Enum.filter(results, &match?({:ok, _}, &1))
+      assert corrected.current_state in ["succeeded", "failed"]
+      assert corrected.lock_version == record.lock_version + 1
+      assert state(record) == corrected
+      assert tip() == before + 1
+      assert {:ok, _} = Replay.verify()
+      assert {:ok, _} = Replay.rebuild()
+      assert state(record) == corrected
+    end
+
+    test "is corrected only by an entry that names its intent and its outcome" do
+      record = unknown()
+
+      for wrong <- [
+            %{"intent_sequence" => record.journal_sequence},
+            %{"outcome_sequence" => record.intent_sequence},
+            %{"outcome_sequence" => nil},
+            %{"operation_id" => "other", "step_id" => "other"},
+            %{"native_operation_id" => "a b"}
+          ] do
+        fields = Map.put(wrong, "code", "ok")
+        assert {:error, :journal_unavailable} = Writer.run(fn -> correct(record, fields) end)
+      end
+
+      # A write that runs has no outcome to correct, and a second outcome is no correction.
+      open = running()
+      fields = %{"code" => "ok", "outcome_sequence" => open.journal_sequence}
+      assert {:error, :journal_unavailable} = Writer.run(fn -> correct(open, fields) end)
+
+      again = %{
+        "execution_id" => record.id,
+        "intent_sequence" => record.intent_sequence,
+        "code" => "ok"
+      }
+
+      outcome = fn -> move(record, "capability_outcome", Map.merge(@identity, again)) end
+      assert {:error, :journal_unavailable} = Writer.run(outcome)
+      assert state(record) == record
+      assert state(open) == open
+      assert {:ok, _} = Replay.verify()
+    end
+
+    test "that was corrected shows each stage, and its result to its submitter" do
+      previous = for key <- [Audit, Executions], do: {key, Application.fetch_env(:exos, key)}
+      target = @actor.target
+      Application.put_env(:exos, Audit, %{{"macus", "owner", target} => ["journal.read"]})
+      Application.put_env(:exos, Executions, %{{"macus", "agent", target} => %{read_own: true}})
+
+      on_exit(fn ->
+        for {key, value} <- previous do
+          case value do
+            {:ok, prior} -> Application.put_env(:exos, key, prior)
+            :error -> Application.delete_env(:exos, key)
+          end
+        end
+      end)
+
+      now = System.os_time(:millisecond)
+      id = uncertain("late", now, now)
+      agent = %{gateway: "macus", principal: "agent", target: target, scopes: ["executions.read"]}
+      agent = Map.merge(agent, %{api_version: "1", generation: nil})
+      {:ok, %{events: events}} = Events.page(agent, "executions:" <> id, 0)
+      stages = for {"execution", e} <- events, do: {e.stage, e[:native_operation_id]}
+
+      assert stages == [
+               {"recorded", nil},
+               {"awaiting_approval", nil},
+               {"running", nil},
+               {"running", "operation-1"},
+               {"indeterminate", "operation-1"},
+               {"succeeded", "operation-1"}
+             ]
+
+      correction = Repo.get_by!(Entry, kind: "capability_reconciled")
+      {:ok, access} = Visibility.new(agent)
+      assert Visibility.content(access, correction) == :ok
+      {:ok, access} = Visibility.new(%{agent | principal: "owner", scopes: ["journal.read"]})
+      assert Visibility.content(access, correction) == {:error, :content_forbidden}
+
+      owner = %{agent | principal: "owner", scopes: ["journal.read"]}
+      assert {:ok, history} = Audit.lookup(owner, id)
+      assert [_, _, accepted, lost, last] = history
+      assert accepted.metadata["native_operation_id"] == "operation-1"
+      assert last.metadata["outcome_sequence"] == lost.sequence
+    end
+
+    test "keeps the native ID that was recorded first, in a known form" do
+      record = running()
+
+      for id <- ["", "a b", String.duplicate("a", 129), "a\n", nil],
+          do: assert({:error, _} = Writer.run(fn -> accept(record, id) end))
+
+      assert state(record) == record
+      longest = String.duplicate("a", 128)
+      assert {:ok, {accepted, _}} = Writer.run(fn -> accept(record, longest) end)
+      assert accepted.native_operation_id == longest
+      # Neither the row nor the version says that anything else changed.
+      assert {accepted.current_state, accepted.lock_version} == {"running", 4}
+      assert {:ok, _} = Replay.rebuild()
+      assert state(record) == accepted
+    end
+
     test "runs only after it waited, and never ends as denied" do
       write = governed()
       denied = %{"execution_id" => write.id, "code" => "unavailable"}
@@ -261,6 +432,25 @@ defmodule ExOS.Lifecycle.RecordsTest do
     assert {:error, :journal_unavailable} = Replay.verify()
     assert {:error, :journal_unavailable} = Replay.rebuild()
     assert state(execution) == closed
+  end
+
+  for kind <- ~w(capability_accepted capability_reconciled) do
+    test "a #{kind} of an execution that never existed is not skipped" do
+      append(unquote(kind), %{"execution_id" => UUIDv7.generate(), "code" => "ok"}, 100)
+      assert {:error, :journal_unavailable} = Replay.verify()
+    end
+  end
+
+  # The database refuses a second outcome as well. Replay does not rely on that.
+  test "a second outcome is no correction of the first one" do
+    record = unknown()
+    Repo.query!("DROP TRIGGER journal_entries_no_replace")
+    Repo.query!("DROP INDEX journal_capability_outcomes")
+    ids = %{"execution_id" => record.id, "intent_sequence" => record.intent_sequence}
+    append("capability_outcome", Map.put(ids, "code", "ok"), 100)
+    assert {:error, :journal_unavailable} = Replay.verify()
+    assert {:error, :journal_unavailable} = Replay.rebuild()
+    assert state(record) == record
   end
 
   describe "an intent that consumes an approval and starts an execution" do

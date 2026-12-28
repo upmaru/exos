@@ -23,6 +23,8 @@ defmodule ExOS.Executions.Execution do
     field :governed, :string
     field :result, :map, virtual: true
     field :journal_sequence, :integer
+    field :intent_sequence, :integer
+    field :native_operation_id, :string
   end
 
   # Why a step never started. A submitter gets no more precise cause than this.
@@ -45,6 +47,7 @@ defmodule ExOS.Executions.Execution do
   @spec event(String.t(), map()) :: String.t()
   def event("approval_requested", _), do: "await"
   def event("capability_intent", _), do: "dispatch"
+  def event("capability_accepted", _), do: "accept"
   def event("capability_denied", _), do: "refuse"
   def event("execution_not_submitted", %{"reason" => _}), do: "withhold"
   def event("execution_not_submitted", _), do: "expire"
@@ -53,6 +56,18 @@ defmodule ExOS.Executions.Execution do
   def event("capability_outcome", %{"code" => "revoked"}), do: "revoke"
   def event("capability_outcome", %{"code" => "indeterminate"}), do: "lose"
   def event("capability_outcome", %{"code" => _}), do: "fail"
+  # What a provider could say later about a write that was `indeterminate`.
+  def event("capability_reconciled", %{"submitted" => false}), do: "void"
+  def event("capability_reconciled", %{"code" => "ok"}), do: "succeed"
+  def event("capability_reconciled", %{"code" => "failed"}), do: "fail"
+
+  @doc """
+  Whether this can be the ID of an operation of a provider's backend. A provider chooses it,
+  and every reader of the execution sees it.
+  """
+  @spec native_operation_id?(term()) :: boolean()
+  def native_operation_id?(id),
+    do: is_binary(id) and Regex.match?(~r/\A[A-Za-z0-9._:-]{1,128}\z/, id)
 
   @doc "Why an execution that this entry ends as `not_submitted` never started, or `nil`."
   @spec reason(String.t(), map()) :: String.t() | nil
@@ -66,10 +81,16 @@ defmodule ExOS.Executions.Execution do
 
   defp known!(reason) when reason in @reasons, do: reason
 
-  @doc "The stage as every answer and event shows it. Only `not_submitted` has a reason."
-  @spec stage(String.t(), String.t() | nil) :: map()
-  def stage("not_submitted", reason) when is_binary(reason),
+  @doc """
+  The stage as every answer and event shows it. Only `not_submitted` has a reason. The ID
+  of the backend's operation is there once it is known.
+  """
+  @spec stage(String.t(), String.t() | nil, String.t() | nil) :: map()
+  def stage(state, reason, native_operation_id \\ nil)
+
+  def stage("not_submitted", reason, nil) when is_binary(reason),
     do: %{stage: "not_submitted", reason: reason}
 
-  def stage(state, nil), do: %{stage: state}
+  def stage(state, nil, nil), do: %{stage: state}
+  def stage(state, nil, id), do: %{stage: state, native_operation_id: id}
 end

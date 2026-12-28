@@ -259,6 +259,27 @@ defmodule ExOS.Journal.RetentionTest do
       end
     end
 
+    test "of an indeterminate write stay for the whole window after its correction" do
+      execution("finished", ago(4000), [:intent, "ok"])
+      finished = tip()
+      open = uncertain("open", ago(4000))
+      drop_contents()
+      :ok = Retention.sweep()
+      assert {:ok, %{"sequence" => ^finished}} = Retention.propose_cut(host_id())
+      assert Repo.get!(Execution, open).current_state == "indeterminate"
+    end
+
+    test "of a corrected write count from the correction" do
+      id = uncertain("late", ago(40), ago(20))
+      assert Repo.get!(Execution, id).current_state == "succeeded"
+      drop_contents()
+      limits(metadata_age_ms: @day, reconciliation_ms: 30 * @day)
+      assert Retention.propose_cut(host_id()) == {:error, :no_eligible_cut}
+      limits(metadata_age_ms: @day, reconciliation_ms: 10 * @day)
+      last = tip()
+      assert {:ok, %{"sequence" => ^last}} = Retention.propose_cut(host_id())
+    end
+
     test "stay for the reconciliation window after their execution ended" do
       execution("ended", ago(20), [:intent, "ok"])
       drop_contents()

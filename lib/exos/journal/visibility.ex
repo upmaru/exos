@@ -126,7 +126,7 @@ defmodule ExOS.Journal.Visibility do
   @spec content(t(), Entry.t()) :: :ok | {:error, :not_found | :content_forbidden}
   def content(access, entry) do
     own =
-      entry.kind in ["request", "execution_output", "capability_outcome"] and
+      entry.kind in ["request", "execution_output", "capability_outcome", "capability_reconciled"] and
         on_target?(access, entry) and
         own?(access, entry, Journal.metadata(entry))
 
