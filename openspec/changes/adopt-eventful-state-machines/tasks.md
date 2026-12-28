@@ -12,4 +12,7 @@ Foundation evidence lives in [the lifecycle tests](../../../test/exos/lifecycle_
 
 ## 2. Records
 
-- [ ] 2.1 Govern each record in design decision 4 as its change implements it, with a test of the full transition list and a concurrency test per graph. Verification: listed in each change's own tasks.
+- [x] 2.1 Govern the records that ExOS has: executions, approvals and policy installations. Verification: a test of each full transition list; tests per graph that a record in another state or version than was read does not move, and that none moves without its entry; tests that an intent moves its approval and its execution or neither; a rebuild of a journal with an execution and an approval in every state, with the same rows and feed.
+- [ ] 2.2 Govern each further record in design decision 4 as its change implements it, with a test of the full transition list and a concurrency test per graph. Verification: listed in each change's own tasks.
+
+Evidence for 2.1 lives in [the graph tests](../../../test/exos/lifecycle/graphs_test.exs), [the record tests](../../../test/exos/lifecycle/records_test.exs) and [the rebuild test](../../../test/exos/lifecycle/rebuild_test.exs).

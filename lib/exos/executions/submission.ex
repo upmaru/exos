@@ -1,23 +1,17 @@
 defmodule ExOS.Executions.Submission do
   @moduledoc "The single-step request accepted by execution API version 1."
-  defstruct [:dispatch_id, :step_id, :operation_id, :contract_version, :input, :nonce]
+  defstruct [:dispatch_id, :step_id, :operation_id, :contract_version, :input]
 
   alias ExOS.Nonce
 
-  @doc """
-  Parses a submission. A body signed before nonces were required parses with a nil
-  `:nonce`, so its receipt can still be recovered. It cannot create a new one.
-  """
+  @doc "Parses a submission. Its `nonce` has to be valid and is not returned."
   def parse(%{"nonce" => nonce} = body) do
-    with {:ok, submission} <- parse_steps(Map.delete(body, "nonce")),
-         true <- Nonce.valid?(nonce) do
-      {:ok, %{submission | nonce: nonce}}
-    else
-      _ -> {:error, :invalid_submission}
-    end
+    if Nonce.valid?(nonce),
+      do: parse_steps(Map.delete(body, "nonce")),
+      else: {:error, :invalid_submission}
   end
 
-  def parse(body), do: parse_steps(body)
+  def parse(_), do: {:error, :invalid_submission}
 
   defp parse_steps(
          %{

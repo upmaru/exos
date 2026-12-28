@@ -84,7 +84,7 @@ Every refusal SHALL stay in the journal with its caller, time, reason and, if th
 
 ### Requirement: Content sealed to the reader key
 
-ExOS SHALL encrypt each entry's content to a reader public key that the gateway provisions, using a separate `exos-seal/1` envelope with a fresh X-Wing encapsulation per content item, so that ExOS cannot decrypt content after writing it. The seal context SHALL bind the host and a content ID that the entry's metadata names. The entry SHALL chain the digest of the envelope, and metadata SHALL carry the plaintext length and reader key ID. ExOS SHALL NOT store a digest that confirms a guess at sealed content. A gateway SHALL put a fresh `nonce` of at least 128 random bits in every execution and search body, so that the signed body digest cannot confirm a guess at the rest. ExOS SHALL store the nonce only in sealed content and SHALL refuse a new submission or a search without a well-formed one. Approval plan digests SHALL be keyed with a secret that ExOS never stores. ExOS SHALL refuse a seed whose reader key is not a usable X-Wing public key. When no reader key is provisioned, ExOS SHALL refuse operations, dry runs and catalog searches. A reader key rotation SHALL be journaled, and earlier content SHALL stay sealed to its original key.
+ExOS SHALL encrypt each entry's content to a reader public key that the gateway provisions, using a separate `exos-seal/1` envelope with a fresh X-Wing encapsulation per content item, so that ExOS cannot decrypt content after writing it. The seal context SHALL bind the host and a content ID that the entry's metadata names. The entry SHALL chain the digest of the envelope, and metadata SHALL carry the plaintext length and reader key ID. ExOS SHALL NOT store a digest that confirms a guess at sealed content. A gateway SHALL put a fresh `nonce` of at least 128 random bits in every execution and search body, so that the signed body digest cannot confirm a guess at the rest. ExOS SHALL store the nonce only in sealed content and SHALL refuse a submission or a search without a well-formed one. Approval plan digests SHALL be keyed with a secret that ExOS never stores. ExOS SHALL refuse a seed whose reader key is not a usable X-Wing public key. When no reader key is provisioned, ExOS SHALL refuse operations, dry runs and catalog searches. A reader key rotation SHALL be journaled, and earlier content SHALL stay sealed to its original key.
 
 #### Scenario: Copied appliance disk
 
@@ -109,8 +109,8 @@ ExOS SHALL encrypt each entry's content to a reader public key that the gateway 
 
 #### Scenario: Submission without a nonce
 
-- **WHEN** a gateway submits a new dispatch whose body has no `nonce`, or one shorter than 128 bits
-- **THEN** ExOS refuses it and records no receipt
+- **WHEN** a gateway sends a submission whose body has no `nonce`, or one shorter than 128 bits, for a new dispatch or one that has a receipt
+- **THEN** ExOS refuses it, records no receipt and leaves an existing one as it was
 
 #### Scenario: Envelope moved to another entry
 

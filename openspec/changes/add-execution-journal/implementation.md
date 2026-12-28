@@ -2,14 +2,14 @@
 
 ## Replay from genesis (1.2)
 
-The [migration](../../../priv/repo/migrations/20261214193810_extend_journal.exs) extends the existing single-step intake. The `executions` row projects the execution, single step and receipt. Read-only `execution_steps` and `execution_receipts` views expose the two shapes without separate writes. Local destructive decisions use `capability_approvals`. Batch and provider operations will need their own transitions when they land.
+The [migration](../../../priv/repo/migrations/20261214193810_extend_journal.exs) extends the existing single-step intake. The `executions` row projects the execution, single step and receipt. Local destructive decisions use `capability_approvals`. Batch and provider operations will need their own transitions when they land.
 
-A new receipt hashes the dispatch ID and request digest. For earlier receipts the upgrade validates the admission, request digest, attribution and projected state, appending a `receipt_bound` entry with the original sequence. Approval requests also need their original issue time, which can precede the writer's timestamp. The upgrade binds that value in `approval_bound`. Validation and both bindings share the migration transaction. A binding cannot prove the integrity of a previously unhashed value before migration.
+A receipt's entry hashes the dispatch ID and request digest, and an approval request its original issue time, which can precede the writer's timestamp. An entry without them is refused. There is no upgrade for a database from before they were hashed.
 
-[Replay](../../../lib/exos/journal/replay.ex) checks the full chain before startup reconciliation. A missing or conflicting projection fails closed. During recovery, isolate the service, preserve the database including its WAL and compare against any independently retained checkpoint first. With only the migrated repository and journal writer started, `ExOS.Journal.Replay.rebuild/0` rebuilds both projections in one transaction. It returns `{:ok, sequence}` after validation. It neither invokes handlers nor creates new admissions. A chain or binding failure requires trusted recovery. Never delete history or invent a dispatch ID to make recovery pass.
+[Replay](../../../lib/exos/journal/replay.ex) checks the full chain before startup reconciliation. A missing or conflicting projection fails closed. During recovery, isolate the service, preserve the database including its WAL and compare against any independently retained checkpoint first. With only the migrated repository and journal writer started, `ExOS.Journal.Replay.rebuild/0` rebuilds both projections in one transaction. It returns `{:ok, sequence}` after validation. It neither invokes handlers nor creates new admissions. A chain or projection failure requires trusted recovery. Never delete history or invent a dispatch ID to make recovery pass.
 
-- [Upgrade and replay tests](../../../test/exos/journal_replay_test.exs) cover old bindings, mismatches, idempotence, missing proof and transaction rollback. A separate SQLite upgrade from migration 20261214184203 with a two-entry legacy fixture verified through sequence 3 after restart.
-- [Execution tests](../../../test/exos/web/execution_controller_test.exs) recover both views and check lost receipts, expiry, attribution, retry and dispatch count. [Approval tests](../../../test/exos/approvals_test.exs) restore a consumed approval without authorizing another effect.
+- [Replay tests](../../../test/exos/journal_replay_test.exs) cover missing and conflicting proof. [A rebuild test](../../../test/exos/lifecycle/rebuild_test.exs) restores a record in every state.
+- [Execution tests](../../../test/exos/web/execution_controller_test.exs) recover a lost row and check lost receipts, expiry, attribution, retry and dispatch count. [Approval tests](../../../test/exos/approvals_test.exs) restore a consumed approval without authorizing another effect.
 - [Journal tests](../../../test/exos/journal_test.exs) exercise update, delete, replacement and ignored writes. No metadata prefix is removed.
 
 ## Checkpoints and pages (3.1 and 5.1)
@@ -127,12 +127,11 @@ A caller seals with [Content.seal/1](../../../lib/exos/journal/content.ex) befor
 
 [Content.with_sealed/2](../../../lib/exos/journal/content.ex) seals before the writer and seals again if the key rotates first. The [dispatcher](../../../lib/exos/dispatcher.ex) releases a response only after its entry commits.
 
-- [Entry tests](../../../test/exos/journal/entry_content_test.exs) open each kind with the reader key and compare it with what was sent and returned, including 40 KiB of output. They search a dump of every table for the input, the output, the nonce and the digest of each sealed plaintext other than the signed request. They cover a missing key, rotation before and after the handler runs, withdrawal during a read and a mutation, refused, ambiguous and oversized bodies, and a receipt from before nonces.
+- [Entry tests](../../../test/exos/journal/entry_content_test.exs) open each kind with the reader key and compare it with what was sent and returned, including 40 KiB of output. They search a dump of every table for the input, the output, the nonce and the digest of each sealed plaintext other than the signed request. They cover a missing key, rotation before and after the handler runs, withdrawal during a read and a mutation, refused, ambiguous and oversized bodies, and a missing nonce, also for a dispatch that has a receipt.
 - The [NixOS service test](../../../nix/tests/service.nix) checks the same for a signed inspection of the packaged release.
 
 The command in these tests is a fixture with a command's shape. ExOS has no governed command until the provider work, so task 2.3 repeats the check on a real one.
 
 **Open limits.**
 
-- Digests in history from before this change stay as they were. The journal is append-only.
 - A routed provider request, such as an Incus or Docker API call, uses its native body, which has no place for a nonce. Its `routed_request` digest can still confirm a guess. Settle this with [routed workload providers](../add-routed-workload-providers/design.md) before those requests are recorded in full.

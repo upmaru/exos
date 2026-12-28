@@ -450,7 +450,7 @@ defmodule ExOS.Web.ExecutionControllerTest do
 
       assert_received {:read, %{correlation_id: ^id, principal: "owner"}, %{"profile" => "alpha"}}
 
-      assert %Execution{stage: "succeeded", outcome_code: "ok", result: nil} =
+      assert %Execution{current_state: "succeeded", outcome_code: "ok", result: nil} =
                Repo.get!(Execution, id)
 
       assert %Entry{kind: "capability_outcome"} = outcome = Repo.get!(Entry, seq)
@@ -478,16 +478,10 @@ defmodule ExOS.Web.ExecutionControllerTest do
       assert %{"execution_id" => id} = json_response(read(key), 202)
       assert_received {:read, _, _}
       before = Repo.get!(Execution, id)
-      steps = Repo.query!("SELECT * FROM execution_steps").rows
-      receipts = Repo.query!("SELECT * FROM execution_receipts").rows
-      assert [[^id | _]] = steps
-      assert [[^id | _]] = receipts
       Repo.delete_all(Execution)
       assert json_response(read(key), 503)
       assert {:ok, _} = Replay.rebuild()
       assert Repo.get!(Execution, id) == before
-      assert Repo.query!("SELECT * FROM execution_steps").rows == steps
-      assert Repo.query!("SELECT * FROM execution_receipts").rows == receipts
       assert %{"execution_id" => ^id, "stage" => "succeeded"} = json_response(read(key), 202)
       refute_received {:read, _, _}
     end
@@ -504,7 +498,7 @@ defmodule ExOS.Web.ExecutionControllerTest do
       assert Enum.count(responses, &Map.has_key?(&1, "result")) == 1
       assert_received {:read, _, _}
       refute_received {:read, _, _}
-      assert Repo.one!(Execution).stage == "succeeded"
+      assert Repo.one!(Execution).current_state == "succeeded"
     end
 
     test "local and gateway decisions agree on malformed, hidden and wrong-resource calls", %{
@@ -679,7 +673,7 @@ defmodule ExOS.Web.ExecutionControllerTest do
       block_stage("running")
       assert json_response(read(key, %{}, mutation_scopes()), 503)
       assert is_nil(Repo.get!(Approval, id).intent_sequence)
-      assert Repo.one!(Execution).stage == "recorded"
+      assert Repo.one!(Execution).current_state == "recorded"
       refute Repo.get_by(Entry, kind: "capability_intent")
       refute_received {:read, _, _}
     end
@@ -789,7 +783,7 @@ defmodule ExOS.Web.ExecutionControllerTest do
     test "a failed intent projection rolls back before starting work", %{key: key} do
       block_stage("running")
       assert %{"error" => %{"code" => "journal_unavailable"}} = json_response(read(key), 503)
-      assert Repo.one!(Execution).stage == "recorded"
+      assert Repo.one!(Execution).current_state == "recorded"
       refute Repo.get_by(Entry, kind: "capability_intent")
       assert %{"stage" => "recorded"} = json_response(read(key), 202)
       refute_received {:read, _, _}
@@ -801,7 +795,7 @@ defmodule ExOS.Web.ExecutionControllerTest do
       block_stage("succeeded")
       assert %{"error" => %{"code" => "journal_unavailable"}} = json_response(read(key), 503)
       assert_received {:read, %{correlation_id: id}, _}
-      assert Repo.get!(Execution, id).stage == "running"
+      assert Repo.get!(Execution, id).current_state == "running"
       refute Repo.get_by(Entry, kind: "capability_outcome")
       Repo.query!("DROP TRIGGER block_stage")
       :ok = Supervisor.terminate_child(ExOS.Supervisor, Runtime)
@@ -884,8 +878,8 @@ defmodule ExOS.Web.ExecutionControllerTest do
 
   defp block_stage(stage) do
     Repo.query!("""
-    CREATE TRIGGER block_stage BEFORE UPDATE OF stage ON executions
-    WHEN NEW.stage = '#{stage}' BEGIN SELECT RAISE(ABORT, 'failed projection'); END
+    CREATE TRIGGER block_stage BEFORE UPDATE OF current_state ON executions
+    WHEN NEW.current_state = '#{stage}' BEGIN SELECT RAISE(ABORT, 'failed projection'); END
     """)
   end
 
@@ -1057,7 +1051,7 @@ defmodule ExOS.Web.ExecutionControllerTest do
              closed = json_response(status(key, path), 200)
 
     assert json_response(submit(key), 202) == closed
-    assert Repo.get!(Execution, id).stage == "not_submitted"
+    assert Repo.get!(Execution, id).current_state == "not_submitted"
 
     assert Repo.get_by!(Entry, kind: "execution_not_submitted").sequence ==
              closed["journal_sequence"]

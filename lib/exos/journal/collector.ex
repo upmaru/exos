@@ -138,7 +138,7 @@ defmodule ExOS.Journal.Collector do
 
     %{
       attempt: attempt,
-      started: match?(%{stage: "running"}, Repo.get(Execution, attempt.execution_id)),
+      started: match?(%{current_state: "running"}, Repo.get(Execution, attempt.execution_id)),
       imported: done,
       import: Enum.min([done + 1 | stored]),
       persist: done + 1,
@@ -324,7 +324,7 @@ defmodule ExOS.Journal.Collector do
 
   defp conclude(attempt, n, reason) do
     with {:ok, _} <- if(reason, do: record_gap(attempt, n, reason), else: {:ok, nil}),
-         %Execution{stage: "running"} = execution <-
+         %Execution{current_state: "running"} = execution <-
            Projection.checked(Execution, attempt.execution_id) do
       outcome(attempt, execution, "indeterminate", key(attempt))
     else
@@ -335,7 +335,7 @@ defmodule ExOS.Journal.Collector do
 
   defp import_record(attempt, n, record) do
     with {:ok, :new} <- known(attempt, n, record),
-         %Execution{stage: "running"} = execution <-
+         %Execution{current_state: "running"} = execution <-
            Projection.checked(Execution, attempt.execution_id) do
       append(attempt, execution, n, record)
     else

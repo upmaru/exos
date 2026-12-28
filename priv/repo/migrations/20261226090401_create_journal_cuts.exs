@@ -60,7 +60,7 @@ defmodule ExOS.Repo.Migrations.CreateJournalCuts do
     # A dispatch ID stays used after its receipt has expired.
     execute """
     CREATE TRIGGER journal_entries_no_reuse BEFORE INSERT ON journal_entries
-    WHEN NEW.kind IN ('execution_recorded', 'receipt_bound') AND EXISTS (
+    WHEN NEW.kind = 'execution_recorded' AND EXISTS (
       SELECT 1 FROM journal_markers WHERE kind = 'dispatch' AND gateway = NEW.gateway
       AND key = json_extract(NEW.metadata, '$.dispatch_id'))
     BEGIN SELECT RAISE(ABORT, 'dispatch ID is already used'); END

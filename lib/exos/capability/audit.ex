@@ -213,28 +213,26 @@ defmodule ExOS.Capability.Audit do
   defp append_and_project(attrs), do: append_and_project(attrs, System.os_time(:millisecond))
 
   @doc false
-  def append_and_project(attrs, now) do
-    attrs = bind_step(attrs)
+  def append_and_project(%{metadata: %{"execution_id" => id}} = attrs, now) do
+    record = Projection.checked(Execution, id)
+    attrs = put_in(attrs, [:metadata, "step_id"], record.step_id)
+    append = fn -> append(attrs, now) end
 
-    with {:ok, _} <- require_reader(attrs),
-         {:ok, entry} <- Journal.append_in_transaction(attrs, now),
-         :ok <- Execution.project(entry, attrs.metadata) do
-      {:ok, entry}
-    end
+    with {:ok, {_, entry}} <- Projection.move(record, attrs.kind, attrs.metadata, append),
+         do: {:ok, entry}
   end
+
+  def append_and_project(attrs, now), do: append(attrs, now)
 
   # A gateway's input is sealed already, so its intent carries no content for the
   # journal to check. Check here, under the write lock, or work could start after
   # the key was withdrawn while the intent was queued.
-  defp require_reader(%{kind: "capability_intent"}), do: Content.require_reader()
-  defp require_reader(_), do: {:ok, nil}
-
-  defp bind_step(%{metadata: %{"execution_id" => id}} = attrs) do
-    record = Projection.checked(Execution, id)
-    put_in(attrs, [:metadata, "step_id"], record.step_id)
+  defp append(attrs, now) do
+    with {:ok, _} <- require_reader(attrs), do: Journal.append_in_transaction(attrs, now)
   end
 
-  defp bind_step(attrs), do: attrs
+  defp require_reader(%{kind: "capability_intent"}), do: Content.require_reader()
+  defp require_reader(_), do: {:ok, nil}
 
   defp attrs(identity, kind, metadata) do
     identity

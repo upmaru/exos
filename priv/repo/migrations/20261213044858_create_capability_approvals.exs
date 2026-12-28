@@ -9,13 +9,15 @@ defmodule ExOS.Repo.Migrations.CreateCapabilityApprovals do
       add :expires_at, :integer, null: false
       add :approver_gateway, :text
       add :approver_principal, :text
-      add :decision, :text
+      add :current_state, :text, null: false, default: "pending"
+      add :lock_version, :integer, null: false, default: 1
 
       add :request_sequence, references(:journal_entries, column: :sequence, type: :integer),
         null: false
 
       add :decision_sequence, references(:journal_entries, column: :sequence, type: :integer)
       add :intent_sequence, references(:journal_entries, column: :sequence, type: :integer)
+      add :expiry_sequence, references(:journal_entries, column: :sequence, type: :integer)
     end
   end
 end

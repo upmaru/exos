@@ -97,7 +97,7 @@ Each decision puts the policy's identity in the metadata of its [journal entry](
 
 The entries are `approval_requested`, `approval_decided`, `capability_intent`, `capability_outcome` and a `capability_denied` that the policy caused. The outcome repeats the identity of its intent. The two approval entries also name the policy installation, because a mode change ends them. A denial adds `policy_reason` and, if one document was at fault, `policy_layer`. Without a usable policy it has only the reason, such as `clock_unreliable`. The caller gets `unavailable`, or `approval_required` if an approval is missing or no longer counts.
 
-Core capabilities and entries from before this feature have no `policy` field. Readers must accept that.
+Entries of core capabilities have no `policy` field. Readers must accept that.
 
 ## Select a mode
 

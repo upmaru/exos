@@ -139,7 +139,7 @@ defmodule ExOS.Journal.Visibility do
     now = System.os_time(:millisecond)
 
     with true <- entry.principal != a.principal,
-         %Approval{decision: nil, expiry_sequence: nil, expires_at: expiry} when expiry > now <-
+         %Approval{current_state: "pending", expires_at: expiry} when expiry > now <-
            Projection.checked(Approval, m["approval_id"]),
          %{} = resources <- Enum.find(bindings(a, m), &(digest(m, &1) == m["resources_sha256"])) do
       decidable?(a, m, resources)

@@ -17,67 +17,6 @@ defmodule ExOS.Journal.Replay do
   def verify, do: Writer.run(fn -> run(:verify) end, @maintenance)
   def rebuild, do: Writer.run(fn -> run(:rebuild) end, @maintenance)
 
-  # Runs inside the migration that precedes cuts, so there is no table for them yet.
-  @doc false
-  def upgrade!(append) do
-    {:ok, through} = verify_genesis()
-
-    for {schema, kind, key} <- [
-          {Execution, "execution_recorded", "dispatch_id"},
-          {Approval, "approval_requested", "issued_at"}
-        ] do
-      each_source(kind, through, &bind(&1, schema, key, append))
-    end
-
-    {:ok, through} = verify_genesis()
-    {:ok, _} = project(through, :verify)
-    :ok
-  end
-
-  defp verify_genesis do
-    with {:ok, {through, _}} <-
-           Journal.verified_tip({0, Cut.genesis().entry_hash}, &Cut.genesis/0),
-         do: {:ok, through}
-  end
-
-  defp bind(entry, schema, key, append) do
-    m = Journal.metadata(entry)
-
-    unless Map.has_key?(m, key) or bound?(entry) do
-      {binding, metadata} = binding(schema, m)
-
-      attrs =
-        entry
-        |> Map.take([:gateway, :target, :principal])
-        |> Map.merge(%{
-          kind: binding,
-          metadata: Map.put(metadata, "source_sequence", entry.sequence)
-        })
-
-      {:ok, _} = append.(attrs)
-    end
-  end
-
-  defp bound?(entry) do
-    Repo.exists?(
-      from e in Entry,
-        where: fragment("? IN ('receipt_bound', 'approval_bound')", e.kind),
-        where: fragment("json_extract(?, '$.source_sequence')", e.metadata) == ^entry.sequence
-    )
-  end
-
-  defp binding(Execution, m) do
-    record = Repo.get!(Execution, m["execution_id"])
-    fields = Map.take(m, ~w(execution_id step_id request_sha256))
-    {"receipt_bound", Map.put(fields, "dispatch_id", record.dispatch_id)}
-  end
-
-  defp binding(Approval, m) do
-    record = Repo.get!(Approval, m["approval_id"])
-    fields = Map.take(m, ~w(approval_id plan_sha256))
-    {"approval_bound", Map.put(fields, "issued_at", record.issued_at)}
-  end
-
   defp run(mode) do
     with {:ok, through} <- Journal.verify_chain(),
          :ok <- Cut.verify(Cut.current()),
@@ -96,9 +35,9 @@ defmodule ExOS.Journal.Replay do
   defp reject_orphans! do
     for {key, source, kinds} <- [
           {"execution_id", "execution_recorded",
-           ~w(receipt_bound execution_not_submitted capability_intent capability_outcome capability_denied)},
+           ~w(execution_not_submitted capability_intent capability_outcome capability_denied)},
           {"approval_id", "approval_requested",
-           ~w(approval_bound approval_decided approval_expired capability_intent)}
+           ~w(approval_decided approval_expired capability_intent)}
         ] do
       sql = """
       SELECT 1 FROM journal_entries AS e

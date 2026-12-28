@@ -4,7 +4,7 @@ defmodule ExOS.JournalReplayTest do
   alias ExOS.Capability.Approval
   alias ExOS.{Executions, Journal, UUIDv7}
   alias ExOS.Executions.{Events, Execution}
-  alias ExOS.Journal.{Entry, Replay, Writer}
+  alias ExOS.Journal.{Entry, Replay}
 
   @actor %{target: "host", principal: "owner", gateway: "gateway"}
   @digest String.duplicate("a", 64)
@@ -14,7 +14,7 @@ defmodule ExOS.JournalReplayTest do
     entry
   end
 
-  defp legacy do
+  defp records do
     admission =
       append("routed_request", %{
         "method" => "POST",
@@ -28,6 +28,7 @@ defmodule ExOS.JournalReplayTest do
       append("execution_recorded", %{
         "admission_sequence" => admission.sequence,
         "execution_id" => id,
+        "dispatch_id" => "original",
         "step_id" => "step",
         "operation_id" => "read",
         "contract_version" => "1",
@@ -58,6 +59,7 @@ defmodule ExOS.JournalReplayTest do
       append("approval_requested", %{
         "approval_id" => aid,
         "plan_sha256" => @digest,
+        "issued_at" => 98,
         "expires_at" => 200
       })
 
@@ -73,18 +75,10 @@ defmodule ExOS.JournalReplayTest do
     {record, approval}
   end
 
-  defp upgrade do
-    Writer.run(fn ->
-      :ok = Replay.upgrade!(&Journal.append_in_transaction(&1, 110))
-      {:ok, :bound}
-    end)
-  end
-
   @tag :tmp_dir
   test "a stream snapshot survives a committed transition between its receipt and history queries",
        %{tmp_dir: dir} do
-    {receipt, _} = legacy()
-    {:ok, :bound} = upgrade()
+    {receipt, _} = records()
     records = Repo.all(from e in Entry, order_by: e.sequence)
 
     transition =
@@ -154,17 +148,21 @@ defmodule ExOS.JournalReplayTest do
         Repo.insert!(transition)
 
         Repo.update_all(Execution,
-          set: [stage: "not_submitted", journal_sequence: transition.sequence]
+          set: [
+            current_state: "not_submitted",
+            lock_version: 2,
+            journal_sequence: transition.sequence
+          ]
         )
       end)
 
     send(reader.pid, :resume)
 
-    assert {:ok, %{events: [{"execution", %{stage: "recorded"}}], after: 5, more: false}} =
+    assert {:ok, %{events: [{"execution", %{stage: "recorded"}}], after: 3, more: false}} =
              Task.await(reader)
 
-    assert {:ok, %{events: [{"execution", %{stage: "not_submitted"}}], after: 6, more: false}} =
-             Events.page(a, topic, 5)
+    assert {:ok, %{events: [{"execution", %{stage: "not_submitted"}}], after: 4, more: false}} =
+             Events.page(a, topic, 3)
   end
 
   def pause_read(_, _, %{source: "executions"}, {pid, parent}) when pid == self() do
@@ -180,53 +178,58 @@ defmodule ExOS.JournalReplayTest do
 
   def pause_read(_, _, _, _), do: :ok
 
-  test "one upgrade binds both missing values without changing any prior bytes" do
-    {execution, approval} = legacy()
-    old = Repo.all(from e in Entry, order_by: e.sequence)
-    assert {:error, :journal_unavailable} = Replay.rebuild()
-    assert {:ok, :bound} = upgrade()
-    assert {:ok, :bound} = upgrade()
-    assert Repo.all(from e in Entry, where: e.sequence <= 3, order_by: e.sequence) == old
-
-    assert %{"source_sequence" => 2, "dispatch_id" => "original", "request_sha256" => @digest} =
-             Journal.metadata(Repo.get_by!(Entry, kind: "receipt_bound"))
-
-    assert %{"source_sequence" => 3, "issued_at" => 98} =
-             Journal.metadata(Repo.get_by!(Entry, kind: "approval_bound"))
-
+  test "records are rebuilt as they were" do
+    {execution, approval} = records()
     Repo.delete_all(Execution)
     Repo.delete_all(Approval)
-    assert {:ok, 5} = Replay.rebuild()
+    assert {:ok, 3} = Replay.rebuild()
     assert Repo.one!(Execution) == execution
     assert Repo.one!(Approval) == approval
-    assert {:ok, 5} = Replay.verify()
+    assert {:ok, 3} = Replay.verify()
   end
 
-  test "a mismatched legacy record rolls back even an earlier valid binding" do
-    {record, _} = legacy()
-    Repo.update_all(Approval, set: [plan_sha256: "incorrect"])
-    assert {:error, :journal_unavailable} = upgrade()
-    assert {:ok, 3} = Journal.verify_chain()
-    assert Repo.one!(Execution) == record
+  test "a row that differs from the journal, or is missing, is noticed" do
+    records()
+
+    for schema <- [Execution, Approval] do
+      row = Repo.one!(schema)
+      changed = [deadline: 301, expires_at: 201, current_state: "denied", lock_version: 2]
+
+      for {field, value} <- changed, field in schema.__schema__(:fields) do
+        Repo.update_all(schema, set: [{field, value}])
+        assert {:error, :journal_unavailable} = Replay.verify()
+        Repo.update_all(schema, set: [{field, Map.fetch!(row, field)}])
+        assert {:ok, 3} = Replay.verify()
+      end
+
+      Repo.delete_all(schema)
+      assert {:error, :journal_unavailable} = Replay.verify()
+      Repo.insert!(row)
+    end
+
+    assert {:ok, 3} = Replay.verify()
   end
 
-  test "a second binding or an unrelated binding cannot redirect a dispatch" do
-    {record, _} = legacy()
-    assert {:ok, :bound} = upgrade()
-    original = Journal.metadata(Repo.get_by!(Entry, kind: "receipt_bound"))
-    append("receipt_bound", %{original | "dispatch_id" => "second"})
-    assert {:error, :journal_unavailable} = Replay.rebuild()
-    assert Repo.one!(Execution) == record
+  for {kind, id, field} <- [
+        {"execution_recorded", "execution_id", "dispatch_id"},
+        {"approval_requested", "approval_id", "issued_at"}
+      ] do
+    test "an #{kind} entry without #{field} is not rebuilt" do
+      records = records()
+      m = Journal.metadata(Repo.get_by!(Entry, kind: unquote(kind)))
+      append(unquote(kind), %{Map.delete(m, unquote(field)) | unquote(id) => UUIDv7.generate()})
+      assert {:error, :journal_unavailable} = Replay.rebuild()
+      assert {Repo.one!(Execution), Repo.one!(Approval)} == records
+    end
   end
 
-  test "an orphan binding cannot be skipped during recovery" do
-    append("receipt_bound", %{"execution_id" => UUIDv7.generate(), "dispatch_id" => "missing"})
+  test "a transition of a record that never existed cannot be skipped during recovery" do
+    append("execution_not_submitted", %{"execution_id" => UUIDv7.generate(), "deadline" => 300})
     assert {:error, :journal_unavailable} = Replay.rebuild()
   end
 
   test "a damaged hash or invalid metadata prevents rebuild without deleting records" do
-    {record, _} = legacy()
-    assert {:ok, :bound} = upgrade()
+    {record, _} = records()
     Repo.query!("DROP TRIGGER journal_entries_no_update")
     Repo.query!("UPDATE journal_entries SET principal = 'someone' WHERE sequence = 1")
     assert {:error, {:broken_at, 1}} = Replay.rebuild()

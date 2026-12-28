@@ -14,6 +14,8 @@ defmodule ExOS.Repo.Migrations.CreatePolicyInstallations do
       add :refresh_required, :integer, null: false, default: 0
       add :started_at, :integer, null: false
       add :ended_at, :integer
+      add :current_state, :text, null: false, default: "active"
+      add :lock_version, :integer, null: false, default: 1
     end
 
     # At most one installation is in force.

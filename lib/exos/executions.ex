@@ -180,7 +180,7 @@ defmodule ExOS.Executions do
   defp close_batch(now) do
     expired =
       from x in Execution,
-        where: x.stage == "recorded" and x.deadline <= ^now,
+        where: x.current_state == "recorded" and x.deadline <= ^now,
         order_by: x.deadline,
         limit: 64,
         select: x.id
@@ -194,24 +194,17 @@ defmodule ExOS.Executions do
 
   # Expiry is terminal. Persist the observation with its event so a clock
   # correction cannot resurrect a receipt that a caller saw close.
-  defp current(%Execution{stage: "recorded", deadline: deadline} = e, now) when deadline <= now do
-    attrs = %{
-      kind: "execution_not_submitted",
-      gateway: e.gateway,
-      principal: e.principal,
-      target: e.target,
-      metadata: %{"execution_id" => e.id, "step_id" => e.step_id, "deadline" => deadline}
-    }
+  defp current(%Execution{current_state: "recorded", deadline: deadline} = e, now)
+       when deadline <= now do
+    kind = "execution_not_submitted"
+    metadata = %{"execution_id" => e.id, "step_id" => e.step_id, "deadline" => deadline}
+    attrs = Map.take(e, [:gateway, :principal, :target])
+    attrs = Map.merge(attrs, %{kind: kind, metadata: metadata})
+    append = fn -> Journal.append_in_transaction(attrs, now) end
 
-    case Journal.append_in_transaction(attrs, now) do
-      {:ok, entry} ->
-        changes =
-          Ecto.Changeset.change(e, stage: "not_submitted", journal_sequence: entry.sequence)
-
-        {:ok, Repo.update!(changes)}
-
-      _ ->
-        {:error, :journal_unavailable}
+    case Projection.move(e, kind, metadata, append) do
+      {:ok, {closed, _}} -> {:ok, closed}
+      _ -> {:error, :journal_unavailable}
     end
   end
 
@@ -243,9 +236,6 @@ defmodule ExOS.Executions do
 
       not can_submit?(a, step, grants) ->
         {:error, :execution_forbidden}
-
-      is_nil(step.nonce) ->
-        {:error, :invalid_submission}
 
       match?({:error, _}, request) ->
         request

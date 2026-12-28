@@ -38,14 +38,26 @@ The first version of this change kept Eventful's events in a table next to the j
 - **The journal is the only history.** The entry of a transition is its event. A record whose changes already have entries of their own keeps them. Any other record gets an entry of kind `transition` with the record type and ID, the event name, `from` and `to`.
 - `ExOS.Lifecycle.move/3` moves one record inside a write of the journal writer: Eventful's checked update of the state and version, and then the entry. Any failure undoes both and the rest of that write, even if the caller ignores the error. A record that has moved since it was read is refused as `state_changed`.
 - Eventful 3.4 builds a transition only as an `Ecto.Multi` that also inserts an event row. `move/3` takes the update out of that Multi and leaves the insert out. It refuses a transition with a trigger, which would be a third step. A recorder in Eventful (zacksiri/eventful#26) can replace this function later.
-- A change that moves two records makes two moves in one write. Both commit or neither does. If one entry records both, the second move is given the entry that the first one appended.
+- A change that moves two records makes two moves in one write. Both commit or neither does. If one entry records both, the second move runs as the entry step of the first one and appends it. So one `capability_intent` consumes an approval and starts its execution.
+- Executions and approvals keep the kinds of entries they have. `Execution.event/2` and `Approval.event/2` read the whole entry and name the transition it stands for. The live path, replay and the event feed all use them. An entry that names no execution moves none.
+- `ExOS.Journal.Projection.move/4` moves such a record. After the entry it stores the entry's sequence and the other fields, taken from the function that replay uses. So a row cannot differ from its replay.
+- `lock_version` is 1 plus the number of transitions, which replay counts as well.
 - `ExOS.Lifecycle.transition/3` is the same for a single record with a `transition` entry. It takes an authorized admission or the internal `:system`. The writer matches the signed assertion digest, principal, gateway and target against the admitted journal sequence. It accepts no caller-supplied comments or parameters.
 
 ### 4. Graphs
 
+Records that ExOS has today:
+
+- **execution** (one step): `recorded` → `running` (dispatch) | `denied` (refuse) | `not_submitted` (expire); `running` → `succeeded` (succeed) | `denied` (revoke) | `indeterminate` (lose) | `failed` (fail). Callers see the state as `stage`.
+- **approval**: `pending` → `approved` (approve) | `denied` (deny); `pending` | `approved` → `expired` (expire); `approved` → `consumed` (consume). The state replaces the `decision` column. `consumed` is internal.
+- **policy installation**: `active` → `ended` (end), with a `transition` entry by `system:exos`.
+
+A name leads to one state in each of these graphs, because the feed has only the entry. A change adds a transition together with the code that reaches it. Governed writes and waiting for an approval will need more of them, and a new field in an existing kind of entry can tell them apart.
+
+Records that other changes add:
+
 - **execution step** (`add-batch-execution`): `pending` → `running` (dispatch) → `ok` (complete) | `failed` (fail) | `unknown` (lose, by `system:exos` after a restart); `pending` → `not_run` (skip). No transition leaves `unknown`.
-- **execution**: `pending` → `awaiting_approval` (require) → `approved` (approve) | `denied` (deny) | `expired`; `pending` | `approved` → `running` → `settled` | `failed` | `unknown`.
-- **approval**: `pending` → `approved` | `denied` | `expired`.
+- **execution** with several steps: `pending` → `awaiting_approval` (require) → `approved` (approve) | `denied` (deny) | `expired`; `pending` | `approved` → `running` → `settled` | `failed` | `unknown`.
 - **policy draft** (`add-policy-drafts`): `proposed` → `applied` | `rejected` | `withdrawn` | `stale` | `expired`; `proposed` → `proposed` (revise); a draft refused by the baseline is created `refused` and has no transitions.
 - **agent** (`add-agent-gateway`): `planned` → `provisioning` → `ready` | `failed`; `ready` → `stopped` → `ready`; any → `removed`.
 - **agent task** (`add-agent-delegation`): `running` → `waiting` (ask) → `running` (answer); `running` | `waiting` → `settled` | `failed` | `interrupted`.
@@ -70,4 +82,6 @@ ExOS has not launched, so no database from before this change needs an upgrade. 
 - A database from before this change is not upgraded. It is deleted and made new.
 - ExOS refuses to start on it and changes nothing in it. At start it compares the migrations that the database has applied with its own. One that is missing between its own means an earlier implementation. One after its newest means a later version, and does not stop the start.
 
-Record-specific graphs and their migrations land with their owning features under task 2.1.
+Executions, approvals and policy installations are created with `current_state` and `lock_version`. Their earlier migrations are edited in place, and no migration converts rows. The journal has no entries or code for records from before that.
+
+The graphs of further records land with their owning features under task 2.2.

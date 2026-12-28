@@ -30,7 +30,7 @@ defmodule ExOS.Journal do
 
   alias ExOS.{Assertion, CanonicalJSON, Repo}
   alias ExOS.Gateway.{Keys, Seed}
-  alias ExOS.Journal.{AssertionUse, Content, Cut, Entry, Replay, Writer}
+  alias ExOS.Journal.{AssertionUse, Content, Cut, Entry, Writer}
 
   @genesis String.duplicate("0", 64)
   @domain "exos-journal/1" <> <<0>>
@@ -297,13 +297,6 @@ defmodule ExOS.Journal do
   def valid?(entry) do
     match?({:ok, _}, CanonicalJSON.decode_canonical(entry.metadata)) and
       entry.entry_hash == hash(entry)
-  end
-
-  @doc false
-  def bind_legacy! do
-    true = Repo.in_transaction?()
-    nil = Process.whereis(Writer)
-    Replay.upgrade!(fn attrs -> insert_entry(attrs, now()) end)
   end
 
   defp verify_segment(entries, sequence, hash),

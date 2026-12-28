@@ -114,7 +114,7 @@ defmodule ExOS.Journal.CollectorTest do
     end
   end
 
-  defp stage(attempt), do: Repo.get!(Execution, attempt.execution_id).stage
+  defp stage(attempt), do: Repo.get!(Execution, attempt.execution_id).current_state
   defp ended?(attempt), do: stage(attempt) != "running" and attempt.id not in File.ls!(root())
   defp root, do: Application.fetch_env!(:exos, Spool)[:directory]
   defp file(attempt, n), do: Path.join([root(), attempt.id, "00000#{n}.json"])

@@ -237,6 +237,23 @@ defmodule ExOS.LifecycleTest do
       end
     end
 
+    test "an unknown caller that the write ignores takes everything back too", ctx do
+      other = Repo.insert!(%Step{})
+      test = self()
+
+      assert {:error, :rollback} =
+               Writer.run(fn ->
+                 {:ok, _} = Lifecycle.move(ctx.step, "dispatch", &append/1)
+                 refused = Lifecycle.transition_in_transaction(other, "agent:pi", "dispatch")
+                 send(test, refused)
+                 {:ok, :ignored}
+               end)
+
+      assert_received {:error, :invalid_actor}
+      unchanged(ctx.step, 0)
+      unchanged(other, 0)
+    end
+
     test "only the journal writer can move a record", ctx do
       # Not even with an entry that is already there, which needs no append.
       reuse = fn -> Lifecycle.move(ctx.step, "dispatch", fn _ -> {:ok, %Entry{}} end) end
