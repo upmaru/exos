@@ -194,7 +194,7 @@ Anything else is refused with `403 body_integrity`, also a body without an asser
 services.exos.providers.exos-example.uploadMiB = 20480;
 ```
 
-This is the most that all uploads together may have in the state directory, so it is also the largest upload. The receipts and outcomes are in the same directory. Choose a value that leaves the disk room for them, because nothing reserves it.
+This is the most that all uploads together may have in the state directory, so it is also the largest upload. The receipts and outcomes are in the same directory, and the outcomes can have [64 MiB of sealed bodies](#sealed-bodies). Choose a value that leaves the disk room for them, because nothing reserves it. A body of at most 64 KiB waits in memory and does not count.
 
 The provider reads the limit from `EXOS_PROVIDER_UPLOAD_MIB` and passes it to the SDK in bytes, with the option `:streamed_bodies`. Its package says so with `passthru.exosUploads = true`. NixOS refuses `uploadMiB` for an enabled provider with any other package, because core would then admit uploads that the provider refuses. The Incus provider does not take uploads yet.
 

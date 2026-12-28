@@ -125,16 +125,24 @@ pkgs.testers.runNixOSTest {
         # Neither reached the handler, which would have added a line.
         t.assertEqual(len(machine.succeed("cat /var/lib/exos-test/requests").splitlines()), len(sizes))
 
-    with subtest("The journal has every admission, and the outcome of the changed upload"):
+    with subtest("The journal has every admission, and what became of each"):
         admitted = [entry["body"] for entry in journal("routed_request")]
         t.assertEqual(admitted.count({"streamed": True}), 4)
         t.assertEqual(len(admitted), 6)
-        # The changed upload was admitted last. The one that was sent again was not admitted.
-        outcome = (
-            "SELECT json_extract(metadata, '$.status') FROM journal_entries WHERE kind = 'routed_outcome' "
-            "AND json_extract(metadata, '$.admission_sequence') = "
-            "(SELECT max(sequence) FROM journal_entries WHERE kind = 'routed_request')"
+        machine.wait_until_succeeds(
+            "sqlite3 -readonly /var/lib/exos/exos.db "
+            "\"SELECT count(*) FROM journal_entries WHERE kind = 'routed_outcome'\" | grep -x 6"
         )
-        machine.wait_until_succeeds(f'sqlite3 -readonly /var/lib/exos/exos.db "{outcome}" | grep -x 403')
+        outcomes = sorted(journal("routed_outcome"), key=lambda entry: entry["admission_sequence"])
+        # Of a body over 64 KiB only the length and the SHA-256 are kept, without the end record.
+        requests = [
+            {"length": size, "sha256": hashlib.sha256(body(size)).hexdigest()} if size else None
+            for size in sizes.values()
+        ]
+        # The changed upload was admitted last. The one that was sent again was not admitted.
+        t.assertEqual(
+            [(entry["status"], entry.get("request"), entry.get("response")) for entry in outcomes],
+            [(200, request, {"length": 0}) for request in requests] + [(403, None, None)],
+        )
   '';
 }

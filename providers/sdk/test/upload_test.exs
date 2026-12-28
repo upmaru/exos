@@ -7,12 +7,14 @@ defmodule ExOS.Provider.UploadTest do
 
   Task 2.7 of `add-routed-workload-providers`: a request whose body is refused or never ends
   has one outcome.
+
+  Task 2.8 there: uploads while the provider has no reader key, or cannot write outcomes.
   """
   use ExUnit.Case, async: true
   import ExOS.Provider.Fixture
   import ExOS.Provider.UploadFixture
   import ExUnit.CaptureLog
-  alias ExOS.Provider.{Bundle, Listener}
+  alias ExOS.Provider.{Bundle, Listener, Outcomes, Server}
   alias ExOS.SealReader
 
   @vector "../../../test/fixtures/gateway-assertion-v1.json"
@@ -352,8 +354,7 @@ defmodule ExOS.Provider.UploadTest do
     client = connect(provider.socket)
     :ok = :gen_tcp.send(client, binary_part(wire, 0, byte_size(wire) - 100))
     # Another upload meanwhile could take the room from it.
-    options = :ranch.get_protocol_options(Module.concat(provider.name, Listener))
-    eventually(fn -> :atomics.get(options.cowboy.exos_uploads.staged, 1) > 290_000 end)
+    eventually(fn -> staged(provider) > 290_000 end)
     assert too_much(context, :binary.copy("x", 65_537))
     # A body that waits in memory needs none of it.
     assert {200, _} = upload(context, :binary.copy("x", 65_536))
@@ -466,6 +467,69 @@ defmodule ExOS.Provider.UploadTest do
       assert "HTTP/1.1 403" <> _ = exchange(context, 9_007_199_254_740_991, "body", key: nil)
       ended(context, 9_007_199_254_740_991, 403)
     end
+
+    @tag :capture_log
+    test "is refused at the head is not asked for", context do
+      assert {403, "admission_required"} = ask(context, nil)
+      put_reader(context, context.observer, nil)
+      assert {503, "reader_key_unavailable"} = ask(context, 1)
+      context = ended(context, 1, 503)
+
+      {public, _} = SealReader.keypair()
+      put_reader(context, context.observer, public)
+      fill(context, 2)
+      assert {503, "storage_low"} = ask(context, 3)
+
+      assert staged(context) == 0
+      refute_received :started
+    end
+
+    @tag :capture_log
+    test "is refused after it arrived gives its room back", context do
+      upload = almost(context, 1)
+      put_reader(context, context.observer, nil)
+      assert {503, "reader_key_unavailable"} = finish(upload)
+      assert staged(context) == 0
+      context = ended(context, 1, 503)
+
+      {public, _} = SealReader.keypair()
+      put_reader(context, context.observer, public)
+      upload = almost(context, 2)
+      fill(context, 3)
+      assert {503, "storage_low"} = finish(upload)
+      assert staged(context) == 0
+      refute_received :started
+
+      # Both outcomes are in the gap, and then uploads go on.
+      change(context, "DROP TRIGGER full")
+      assert {200, _} = upload(context, :crypto.strong_rand_bytes(100_000))
+      {gap, _} = acknowledge_frame(context.observer)
+      assert %{"type" => "gap", "first_sequence" => 2, "last_sequence" => 3, "count" => 2} = gap
+    end
+  end
+
+  test "a large upload needs no room for sealed content, and a short one is served without",
+       context do
+    # Not even one byte fits when it is sealed.
+    opts = [routed: {CowboyBackend, self()}, streamed_bodies: 300_000, content_limit: 1_000]
+    context = Map.merge(context, with_key(provider([], opts)))
+    large = :crypto.strong_rand_bytes(65_537)
+    sha256 = Base.encode16(:crypto.hash(:sha256, large), case: :lower)
+
+    cases = [
+      {"body", %{"length" => 4, "omitted" => "over_limit"}},
+      {large, %{"length" => 65_537, "sha256" => sha256}}
+    ]
+
+    for {{body, request}, sequence} <- Enum.with_index(cases, 1), reduce: context do
+      context ->
+        assert "HTTP/1.1 200" <> _ = exchange(context, sequence, body, [])
+        assert_received {:committed, ^body, _}
+        {record, observer} = acknowledge_frame(context.observer)
+        assert %{"sequence" => ^sequence, "status" => 200, "request" => ^request} = record
+        assert record["response"] == %{"length" => 0}
+        %{context | observer: observer}
+    end
   end
 
   test "a refusal is still sent when its outcome cannot be reported, and no body is logged",
@@ -530,6 +594,60 @@ defmodule ExOS.Provider.UploadTest do
     end
   end
 
+  # What all uploads together have on the disk.
+  defp staged(provider) do
+    options = :ranch.get_protocol_options(Module.concat(provider.name, Listener))
+    :atomics.get(options.cowboy.exos_uploads.staged, 1)
+  end
+
+  # Sends the head of an upload that waits for permission, and reads the refusal.
+  defp ask(context, sequence) do
+    admission = if sequence, do: [{"exos-journal-sequence", "#{sequence}"}], else: []
+    [head | _] = wire(context, "body", headers: [{"expect", "100-continue"} | admission])
+    client = connect(context.socket)
+    :ok = :gen_tcp.send(client, head)
+    refusal(client)
+  end
+
+  # An upload on the disk of which only the last byte is missing.
+  defp almost(context, sequence) do
+    wire = context |> routed(sequence, :crypto.strong_rand_bytes(100_000), [])
+    wire = IO.iodata_to_binary(wire)
+    client = connect(context.socket)
+    :ok = :gen_tcp.send(client, binary_part(wire, 0, byte_size(wire) - 1))
+    eventually(fn -> staged(context) > 65_536 end)
+    {client, binary_part(wire, byte_size(wire), -1)}
+  end
+
+  # The outcome is reported before the connection ends.
+  defp finish({client, last}) do
+    :ok = :gen_tcp.send(client, last)
+    refusal = refusal(client)
+    assert read_to_end(client) == ""
+    refusal
+  end
+
+  defp refusal(client) do
+    {status, error} = answer(client)
+    {status, error["code"]}
+  end
+
+  # Writes to the store fail as they do on a full disk. The outcome of `sequence` shows it.
+  defp fill(provider, sequence) do
+    change(
+      provider,
+      "CREATE TRIGGER full BEFORE INSERT ON outcomes BEGIN SELECT RAISE(ABORT, 'full'); END"
+    )
+
+    assert {:error, :not_stored} = Outcomes.report(Server.outcomes(provider.name), sequence, 200)
+  end
+
+  defp change(provider, sql) do
+    {:ok, db} = Exqlite.Sqlite3.open(Path.join(provider.directory, "outcomes.sqlite3"))
+    :ok = Exqlite.Sqlite3.execute(db, sql)
+    :ok = Exqlite.Sqlite3.close(db)
+  end
+
   # Refused with core's form of the error, before any handler started.
   defp refused(context, body, opts) do
     {403, error} = upload(context, body, opts)
@@ -553,6 +671,10 @@ defmodule ExOS.Provider.UploadTest do
         else: opts
 
     :ok = :gen_tcp.send(client, wire(context, body, opts))
+    answer(client)
+  end
+
+  defp answer(client) do
     {"HTTP/1.1 " <> <<status::binary-size(3), _::binary>> = head, rest} = read_head(client)
     [size] = Regex.run(~r/content-length: (\d+)/, head, capture: :all_but_first)
     answer = read(client, rest, String.to_integer(size))

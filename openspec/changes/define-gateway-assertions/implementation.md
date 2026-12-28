@@ -39,7 +39,8 @@ The [router VM test](../../../nix/tests/router.nix) repeats this with the packag
 For task 5.4, a [VM test](../../../nix/tests/upload-provider.nix) sends the uploads in the [capture of Macus `033b6fa`](../../../nix/tests/uploads/macus-requests.json) through the packaged router and core's release to a provider on the SDK:
 
 - **Valid.** An empty body, 4 MiB, 4 MiB + 1 byte and unknown lengths (300,000 bytes and empty). The handler must get each body once, with the right length and SHA-256.
-- **Refused.** An upload with a changed byte by the SDK, with its outcome in the journal, and a repeated assertion by core. Neither may reach the handler.
+- **Refused.** An upload with a changed byte by the SDK, and a repeated assertion by core. Neither may reach the handler.
+- **Journal.** One outcome for each admitted upload, with its status. For a body over 64 KiB it also has the length and SHA-256, which must not cover the end record.
 
 [CI ran it](https://github.com/upmaru/exos/actions/runs/52330199971/job/161846998898) on x86_64 at commit `aba6045` with **Caddy 2.11.7** from nixpkgs `9aa1957a97793db1ac0df0b9f6a9d1da286a24f9`. All five valid uploads returned 200 and reached the handler once. The changed one got `403 body_integrity`, and the repeated one `401 assertion_replayed`.
 
