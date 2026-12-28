@@ -153,6 +153,53 @@ defmodule ExOS.Web.WorkloadRouterTest do
     assert Repo.aggregate(AssertionUse, :count) == 0
   end
 
+  describe "with streamed bodies" do
+    setup do
+      config = Application.fetch_env!(:exos, ExOS.Admission)
+      on_exit(fn -> Application.put_env(:exos, ExOS.Admission, config) end)
+      Application.put_env(:exos, ExOS.Admission, Keyword.put(config, :streamed_bodies, true))
+    end
+
+    @load %{"method" => "POST", "path" => "/images/load", "body" => %{"streamed" => true}}
+
+    test "the router gets the key that signed the assertion, and only for them" do
+      {old, _} = keypair()
+      {public, private} = keypair()
+      seed = seed(old)
+      key = seed.keys[{"macus", "k1"}]
+      keys = Map.put(seed.keys, {"macus", "k2"}, %{key | key_id: "k2", public_key: public})
+      :ok = Keys.put(%{seed | keys: keys})
+
+      streamed = signed(claims(Map.put(@load, "key_id", "k2")), private)
+      assert streamed.status == 204
+      assert [encoded] = get_resp_header(streamed, "exos-gateway-key")
+      assert Base.url_decode64!(encoded, padding: false) == public
+      assert Jason.decode!(List.last(entries()).metadata)["body"] == %{"streamed" => true}
+
+      inline = signed(claims(%{"key_id" => "k2"}), private)
+      assert inline.status == 204
+      assert get_resp_header(inline, "exos-gateway-key") == []
+    end
+
+    test "a refused request does not bring a key", %{private: private} do
+      {_, other} = keypair()
+      claims = claims(@load)
+      refused(signed(claims, other), 401, "signature_invalid")
+      refused(signed(Map.put(claims, "scopes", []), private), 403, "scope_missing")
+      assert signed(claims, private).status == 204
+      refused(signed(claims, private), 401, "assertion_replayed")
+
+      :ok = Keys.put(%{seed(<<0::15_616>>) | keys: %{}})
+      refused(signed(claims(@load), private), 401, "unknown_key")
+    end
+
+    test "ExOS itself still takes none", %{private: private} do
+      context = %{"host" => "macus.internal", "path" => "/executions"}
+      refused(signed(claims(Map.merge(@load, context)), private), 403, "body_integrity")
+      assert kinds() == ["refusal"]
+    end
+  end
+
   test "the query of a provider request is neither journaled nor logged", %{private: private} do
     incus = %{"host" => "incus.macus.internal"}
     websocket = "/1.0/operations/6d1c/websocket"

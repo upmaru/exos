@@ -15,8 +15,7 @@ let
   routed = lib.filterAttrs (_: provider: provider.enable && provider.label != null) cfg.providers;
   byLabel = lib.groupBy (name: routed.${name}.label) (lib.attrNames routed);
 
-  # What core tells the router about an admitted request. Only a client with a
-  # certificate has the last one.
+  # What core tells the router about an admitted request.
   identity = [
     "Exos-Principal"
     "Exos-Gateway"
@@ -25,7 +24,9 @@ let
     "Exos-Assertion-Id"
     "Exos-Journal-Sequence"
   ];
-  certificate = "Exos-Client-Sha256";
+  # The fingerprint of a client with a certificate, and the public key for the end record
+  # of a streamed body. Any other request does not get the header at all.
+  optional = [ "Exos-Client-Sha256" "Exos-Gateway-Key" ];
   admitted = name: "{http.reverse_proxy.header.${name}}";
 
   json = status: body: {
@@ -87,11 +88,10 @@ let
               { handler = "headers"; request.set = lib.genAttrs identity (name: [ (admitted name) ]); }
             ];
           }
-          {
-            match = [ { not = [ { vars.${admitted certificate} = [ "" ]; } ]; } ];
-            handle = [ { handler = "headers"; request.set.${certificate} = [ (admitted certificate) ]; } ];
-          }
-        ];
+        ] ++ map (name: {
+          match = [ { not = [ { vars.${admitted name} = [ "" ]; } ]; } ];
+          handle = [ { handler = "headers"; request.set.${name} = [ (admitted name) ]; } ];
+        }) optional;
       }
     ];
   };
@@ -137,7 +137,7 @@ let
           }
           {
             handle = [
-              { handler = "headers"; request.delete = identity ++ [ certificate "X-Forwarded-*" ]; }
+              { handler = "headers"; request.delete = identity ++ optional ++ [ "X-Forwarded-*" ]; }
               admission
             ];
           }

@@ -28,8 +28,10 @@ defmodule ExOS.Admission do
   Without a reader key a provider request that changes something is refused, because its
   query and bodies could not be recorded. Its assertion stays unused.
 
-  A streamed body is refused with `body_integrity`: no receiver can verify one yet
-  (upmaru/exos#71).
+  A streamed body is refused with `body_integrity` unless `:streamed_bodies` is set, which
+  waits for upmaru/exos#71. A context never takes one. If a provider may get one, the
+  answer has the public key that verified the assertion, because only the provider sees the
+  end record. A key that is withdrawn here is therefore withdrawn for every provider.
   """
 
   alias ExOS.Admission.{Error, Routes}
@@ -59,24 +61,27 @@ defmodule ExOS.Admission do
 
   defmodule Admitted do
     @moduledoc """
-    A successful admission, the sequence of its journal entry and, on the second
-    hop, the exact signed body.
+    A successful admission and the sequence of its journal entry. `gateway_key` is the raw
+    public key of the assertion, for a streamed body only. `body` is the exact signed body,
+    on the second hop.
     """
     @derive {Inspect, except: [:body]}
-    defstruct [:assertion, :route, :journal_sequence, :join_key, :body]
+    defstruct [:assertion, :route, :journal_sequence, :join_key, :gateway_key, :body]
 
     @type t :: %__MODULE__{
             assertion: ExOS.Assertion.t(),
             route: ExOS.Admission.Routes.route(),
             journal_sequence: pos_integer(),
             join_key: binary() | nil,
+            gateway_key: binary() | nil,
             body: binary() | nil
           }
   end
 
   @doc """
-  Admits a request. Options: `:now` (Unix ms), `:seed` (instead of `ExOS.Gateway.Keys`)
-  and the journal writer options `:writer`, `:start_within` and `:timeout`.
+  Admits a request. Options: `:now` (Unix ms), `:seed` (instead of `ExOS.Gateway.Keys`),
+  `:streamed_bodies` (instead of the configured value) and the journal writer options
+  `:writer`, `:start_within` and `:timeout`.
   """
   @spec admit(Request.t(), keyword()) :: {:ok, Admitted.t()} | {:error, Error.t()}
   def admit(%Request{} = request, opts \\ []) do
@@ -168,12 +173,20 @@ defmodule ExOS.Admission do
     config = Application.get_env(:exos, __MODULE__, [])
     skew = Keyword.get(config, :skew_ms, 30_000)
     max_lifetime = Keyword.get(config, :max_lifetime_ms, 300_000)
+    streamed? = Keyword.get(Keyword.merge(config, opts), :streamed_bodies, false)
 
     with {:ok, seed} <- seed(opts),
          :ok <- forwarded(request),
          {:ok, unverified} <- wrap(Assertion.decode(request.assertion)),
          {:ok, assertion} <- wrap(Assertion.verify(unverified, seed)) do
-      context = %{seed: seed, now: now, skew: skew, max_lifetime: max_lifetime, opts: opts}
+      context = %{
+        seed: seed,
+        now: now,
+        skew: skew,
+        max_lifetime: max_lifetime,
+        streamed?: streamed?,
+        opts: opts
+      }
 
       case authenticated(assertion, request, mode, context) do
         {:ok, admitted} ->
@@ -193,7 +206,7 @@ defmodule ExOS.Admission do
          :ok <- freshness(assertion, context),
          :ok <- binding(assertion, request),
          :ok <- target(assertion, context.seed),
-         {:ok, route} <- route(assertion, context.seed, mode) do
+         {:ok, route} <- route(assertion, context.seed, mode, context.streamed?) do
       finish(assertion, route, mode, context)
     end
   end
@@ -263,7 +276,7 @@ defmodule ExOS.Admission do
     if target in targets, do: :ok, else: {:error, Error.new(:wrong_target)}
   end
 
-  defp route(assertion, seed, {:join, upgrade, topic}) do
+  defp route(assertion, seed, {:join, upgrade, topic}, _) do
     cond do
       assertion.gateway != upgrade.gateway ->
         mismatch("gateway")
@@ -289,12 +302,12 @@ defmodule ExOS.Admission do
   end
 
   # JOIN is reserved for channel frames. It is never a forwarded HTTP method.
-  defp route(%Assertion{method: "JOIN"}, _, _), do: mismatch("method")
+  defp route(%Assertion{method: "JOIN"}, _, _, _), do: mismatch("method")
 
-  defp route(assertion, seed, _) do
+  defp route(assertion, seed, _, streamed?) do
     with {:ok, route} <- wrap(Routes.classify(assertion.host, assertion.path, seed.domain)),
          :ok <- scope(route, assertion.scopes),
-         :ok <- receivable(assertion.body),
+         :ok <- receivable(assertion.body, route, streamed?),
          do: {:ok, route}
   end
 
@@ -312,8 +325,9 @@ defmodule ExOS.Admission do
     if scope in scopes, do: :ok, else: {:error, Error.new(:scope_missing, scope: scope)}
   end
 
-  defp receivable(:streamed), do: {:error, Error.new(:body_integrity)}
-  defp receivable(_), do: :ok
+  defp receivable(:streamed, {:provider, _, _}, true), do: :ok
+  defp receivable(:streamed, _, _), do: {:error, Error.new(:body_integrity)}
+  defp receivable(_, _, _), do: :ok
 
   defp finish(assertion, {:context, _} = route, {:delivery, sequence}, _) do
     case Journal.take_delivery(assertion, sequence) do
@@ -324,7 +338,7 @@ defmodule ExOS.Admission do
 
   defp finish(_, _, {:delivery, _}, _), do: {:error, Error.new(:host_not_routed)}
 
-  defp finish(assertion, route, _, %{now: now, skew: skew, opts: opts}) do
+  defp finish(assertion, route, _, %{seed: seed, now: now, skew: skew, opts: opts}) do
     opts = Keyword.put(journal_opts(opts, now), :skew_ms, skew)
     metadata = routed_metadata(assertion, route)
 
@@ -340,12 +354,24 @@ defmodule ExOS.Admission do
     case admitted do
       {:ok, journal_entry} ->
         {:ok,
-         %Admitted{assertion: assertion, route: route, journal_sequence: journal_entry.sequence}}
+         %Admitted{
+           assertion: assertion,
+           route: route,
+           journal_sequence: journal_entry.sequence,
+           gateway_key: gateway_key(assertion, seed)
+         }}
 
       {:error, reason} ->
         {:error, Error.new(reason)}
     end
   end
+
+  defp gateway_key(%Assertion{body: :streamed} = assertion, seed) do
+    {:ok, key} = Seed.key(seed, assertion.gateway, assertion.key_id)
+    key.public_key
+  end
+
+  defp gateway_key(_, _), do: nil
 
   defp changes?(assertion, {:provider, _, _}), do: assertion.method not in @safe_methods
   defp changes?(_, {:context, _}), do: false
@@ -422,6 +448,8 @@ defmodule ExOS.Admission do
 
   defp route_name({:provider, label, _scope}), do: label
   defp route_name({:context, context}), do: "context:" <> context
+
+  defp body_metadata(:streamed, _), do: %{"streamed" => true}
 
   defp body_metadata(%{length: length}, {:provider, _, _}) when length <= @max_body,
     do: %{"length" => length}

@@ -88,6 +88,18 @@ A provider that serves a native protocol reports each outcome with `ExOS.Provide
 
 An outcome can arrive twice after a reconnect. Core must ignore an `id` that it has journalled.
 
+## Bodies of routed requests
+
+A gateway streams a body that is larger than 4 MiB or whose length it does not know, and ends it with a [signed record](../openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). `ExOS.Provider.Upload` in the SDK checks this before the routed handler starts:
+
+- It writes the body to the provider's state directory and compares its length and SHA-256 with the record. It verifies the record and the assertion with the gateway's public key, which core sends with each such request in `exos-gateway-key`.
+- The handler then gets a request with a `content-length` and without the record, and reads it with `:cowboy_req.read_body` or `Plug.Conn.read_body`.
+- Anything else is refused with `403 body_integrity`, and with `503 storage_low` if the body cannot be stored. Both have the form of core's own errors. The handler does not run.
+
+**Streamed bodies are refused by default**, by core and by the SDK, until upmaru/exos#71 has passed. The SDK then takes them with the option `:streamed_bodies`. The state directory needs room for every upload that arrives at the same time, because the SDK sets no limit.
+
+A body without a `content-length` is refused on every path unless it is such an upload. A body with a length passes through unchanged, and the SDK does not compare it with the assertion.
+
 ## Who can connect
 
 The socket's directory and its mode, `0660`, decide which users can connect. The provider also asks the kernel for the peer's user ID and refuses one that is not listed, before it reads a byte. It logs the user ID and nothing else. A connection that the kernel refused never reaches the provider, so only the system's own audit can record it.

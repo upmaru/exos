@@ -100,7 +100,7 @@ It does not check that the journal can append. A full disk therefore shows as re
 
 - The gateway streams request bodies without buffering, hashes them in flight and ends them with the signed end record defined by `gateway-assertions`.
 - The router forwards chunked bodies unchanged and flushes immediately (`flush_interval -1`).
-- Providers stage uploads (build contexts, image tarballs, `file push`, image imports) in their state directory, hash them as they arrive and commit only after the end record matches the received bytes. A mismatch, a truncated body or a missing record discards the staged bytes and the request fails with no effect.
+- Providers stage uploads (build contexts, image tarballs, `file push`, image imports) in their state directory, hash them as they arrive and commit only after the end record matches the received bytes. A mismatch, a truncated body or a missing record discards the staged bytes and the request fails with no effect. The provider SDK does this before the workload library starts, with the gateway's public key from core's admission answer (`gateway-assertions`, decision 6).
 - Responses stream back without buffering. Docker progress streams and Incus operation output pass through as they are produced.
 
 ### 6. `exos-incus-gateway`: native `/1.0`

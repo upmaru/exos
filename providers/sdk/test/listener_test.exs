@@ -71,7 +71,11 @@ defmodule ExOS.Provider.ListenerTest do
     # Cowboy checks a value's length only while its end has not arrived, so what it
     # accepts depends on how the bytes come in.
     test "brings any assertion that core accepts, however the bytes are split", %{socket: socket} do
-      signed = @vector |> File.read!() |> Jason.decode!() |> Map.fetch!("assertion")
+      vector = @vector |> File.read!() |> Jason.decode!()
+      ["v1", _, signature] = String.split(vector["assertion"], ".")
+      # The vector is for a streamed body, which this request does not have.
+      claims = String.replace(vector["canonical_payload"], ~s("streamed":true), ~s("length":0))
+      signed = "v1.#{Base.url_encode64(claims, padding: false)}.#{signature}"
       # The ML-DSA signature alone is longer than Cowboy's default.
       assert byte_size(signed) > 4_096
 
@@ -109,7 +113,9 @@ defmodule ExOS.Provider.ListenerTest do
 
     defp routed(assertion, before, path \\ "/info") do
       padding = {"x-before", String.duplicate("b", before)}
-      IO.iodata_to_binary(head("GET", path, [padding, {"exos-assertion", assertion}]))
+      # As long as the public key that the router adds for a streamed body.
+      key = {"exos-gateway-key", String.duplicate("k", 2_603)}
+      IO.iodata_to_binary(head("GET", path, [padding, key, {"exos-assertion", assertion}]))
     end
 
     # Sends pieces of these sizes and then the rest, each on its own.
