@@ -61,7 +61,8 @@ defmodule ExOS.Executions.SubmittedTest do
   end
 
   defp open_intent(id) do
-    [intent] = for i <- Submitted.open(10), Journal.metadata(i)["execution_id"] == id, do: i
+    open = Submitted.intents(Submitted.open())
+    [intent] = for i <- open, Journal.metadata(i)["execution_id"] == id, do: i
     intent
   end
 
@@ -352,7 +353,7 @@ defmodule ExOS.Executions.SubmittedTest do
       late = %{intent | recorded_at: System.os_time(:millisecond) - :timer.hours(30)}
       assert Submitted.record(late, :unknown, 0) == :ended
       ends(id, "indeterminate")
-      assert Submitted.open(10) == []
+      assert Submitted.open() == []
       assert [^intent] = Submitted.unresolved(0, 10)
       assert Submitted.unresolved(intent.sequence, 10) == []
       {id, intent}
@@ -455,6 +456,42 @@ defmodule ExOS.Executions.SubmittedTest do
       assert Submitted.follow(intent, 1_000) == :ended
       assert Repo.aggregate(Entry, :count) == before + 1
       ends(id, "succeeded")
+    end
+  end
+
+  # More than any limit of the follower. All but the newest have no answer.
+  test "a write is asked for however many older ones are open" do
+    provider = scripted()
+    stop_follower()
+    id = submitted()
+    %{"provider" => evidence} = Journal.metadata(open_intent(id))
+    # They stay open for the whole test.
+    evidence = Map.update!(evidence, "submit_by", &(&1 + :timer.minutes(10)))
+    older = JournalFixtures.admitted_creates(600, %{"provider" => evidence})
+    newest = submitted("newest")
+    assert length(Submitted.open()) == 602
+    progress(provider, newest, completed())
+    start_follower(provider.root, interval: 1)
+    until(fn -> Repo.get!(Execution, newest).current_state == "succeeded" end, 3_000)
+    assert Repo.get!(Execution, hd(older)).current_state == "running"
+    assert count(newest) == 1
+  end
+
+  test "indeterminate writes are asked for each time, also if they are just as many" do
+    provider = scripted()
+    stop_follower()
+    script(provider, :submit, &{200, %{"receipt" => Map.put(&1, "stage", "indeterminate")}})
+    ids = for n <- 1..4, do: submitted("web-#{n}")
+    for id <- ids, do: progress(provider, id, %{"stage" => "indeterminate"})
+    receipts = ids |> Enum.map(&Writes.receipt_id(&1, "create")) |> Enum.sort()
+    follower = start_follower(provider.root, late_interval: :timer.hours(1))
+
+    for _ <- 1..3 do
+      send(follower, :late)
+      asked = for _ <- 1..4, do: elem(assert_receive({:asked, _}, 5_000), 1)
+      assert Enum.sort(asked) == receipts
+      until(fn -> :sys.get_state(follower).running == %{} end)
+      refute_received {:asked, _}
     end
   end
 

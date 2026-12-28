@@ -65,6 +65,12 @@ defmodule ExOS.JournalFixtures do
   Returns its ID.
   """
   def execution(dispatch, now, stages, deadline \\ 300, more \\ %{}) do
+    id = append_execution(dispatch, now, stages, deadline, more)
+    {:ok, _} = Replay.rebuild()
+    id
+  end
+
+  defp append_execution(dispatch, now, stages, deadline, more) do
     body = %{"sha256" => @digest}
     route = %{"method" => "POST", "route" => "context:executions", "body" => body}
     admission = append("routed_request", route, now)
@@ -94,12 +100,23 @@ defmodule ExOS.JournalFixtures do
         append("capability_outcome", outcome, now, if(code == "ok", do: "result " <> dispatch))
     end)
 
-    {:ok, _} = Replay.rebuild()
     ids["execution_id"]
   end
 
   @doc "A governed create that was admitted now. `more` is what its intent says as well."
   def admitted_create(more) do
+    [id] = admitted_creates(1, more)
+    id
+  end
+
+  @doc "As many of them, oldest first."
+  def admitted_creates(count, more) do
+    ids = for _ <- 1..count, do: append_create(more)
+    {:ok, _} = Replay.rebuild()
+    ids
+  end
+
+  defp append_create(more) do
     now = System.os_time(:millisecond)
 
     step = %{
@@ -110,7 +127,7 @@ defmodule ExOS.JournalFixtures do
 
     more = Map.merge(step, more)
     write = Map.put(step, "governed", "write")
-    id = execution("d" <> UUIDv7.generate(), now, [], now + 60_000, write)
+    id = append_execution("d" <> UUIDv7.generate(), now, [], now + 60_000, write)
     ids = Map.merge(step, %{"execution_id" => id, "correlation_id" => id})
 
     request = %{
@@ -122,7 +139,6 @@ defmodule ExOS.JournalFixtures do
 
     append("approval_requested", Map.merge(ids, request), now)
     append("capability_intent", Map.merge(ids, more), now)
-    {:ok, _} = Replay.rebuild()
     id
   end
 

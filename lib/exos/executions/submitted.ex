@@ -31,33 +31,41 @@ defmodule ExOS.Executions.Submitted do
   @type answer :: {:receipt, map()} | {:void, String.t()} | :not_found | :unknown
 
   @doc """
-  The writes that a provider may have got and whose end is not recorded, oldest first. An
-  intent without a provider belongs to an operation of ExOS core.
+  The writes that a provider may have got and whose end is not recorded, oldest first, as
+  the sequences of their intents. An intent without a provider belongs to an operation of
+  ExOS core.
   """
-  @spec open(pos_integer()) :: [Entry.t()]
-  def open(limit) do
+  @spec open() :: [pos_integer()]
+  def open do
     # The states are written out, so that SQLite can use the partial index of each.
-    from([x, e] in intents(limit), where: x.current_state == "running") |> Repo.all()
+    from(x in sent(), where: x.current_state == "running", select: x.intent_sequence)
+    |> Repo.all()
+  end
+
+  @doc "The entries of these intents, oldest first."
+  @spec intents([pos_integer()]) :: [Entry.t()]
+  def intents(sequences) do
+    from(e in Entry, where: e.sequence in ^sequences, order_by: e.sequence) |> Repo.all()
   end
 
   @doc "The writes with an intent after `sequence` whose end the provider may still know."
   @spec unresolved(non_neg_integer(), pos_integer()) :: [Entry.t()]
   def unresolved(sequence, limit) do
-    from([x, e] in intents(limit),
-      where: x.current_state == "indeterminate" and x.intent_sequence > ^sequence
+    from([x, e] in sent(),
+      where: x.current_state == "indeterminate" and x.intent_sequence > ^sequence,
+      limit: ^limit,
+      select: e
     )
     |> Repo.all()
   end
 
-  defp intents(limit) do
+  defp sent do
     from x in Execution,
       join: e in Entry,
       on: e.sequence == x.intent_sequence,
       where: x.governed == "write",
       where: fragment("json_extract(?, '$.provider') IS NOT NULL", e.metadata),
-      order_by: x.intent_sequence,
-      limit: ^limit,
-      select: e
+      order_by: x.intent_sequence
   end
 
   @doc "Asks for the receipt of such a write and records what it says."

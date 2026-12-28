@@ -1,8 +1,8 @@
 defmodule ExOS.ScriptedProvider do
   @moduledoc """
   A provider with a create, as a script. It keeps receipts like the SDK does and creates
-  nothing. Each contact arrives at the test as `{:planned, body}` or
-  `{:submitted, body, headers}`.
+  nothing. Each contact arrives at the test as `{:planned, body}`,
+  `{:submitted, body, headers}` or `{:asked, receipt_id}`.
   """
   import ExOS.DataCase, only: [between_queries: 1]
   import ExOS.GatewayFixtures, only: [host_id: 0]
@@ -207,6 +207,8 @@ defmodule ExOS.ScriptedProvider do
   end
 
   defp answer(%{request_path: "/provider/receipts/" <> id}, state, _, _) do
+    send(state.test, {:asked, id})
+
     case state.receipts do
       %{^id => receipt} -> {200, %{"receipt" => receipt}}
       _ -> error(404, "not_found")

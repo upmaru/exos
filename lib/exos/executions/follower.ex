@@ -22,7 +22,6 @@ defmodule ExOS.Executions.Follower do
   @concurrent 8
   # Of these, the most for writes that are `indeterminate`.
   @late 4
-  @most 512
 
   @doc """
   Starts it. `:directory` holds the enabled providers. Without it there are no writes to
@@ -86,24 +85,26 @@ defmodule ExOS.Executions.Follower do
     do: {:noreply, %{state | running: Map.delete(state.running, ref)}}
 
   defp follow(state) do
-    intents = read(fn -> Submitted.open(@most) end)
-    asked = Map.take(state.asked, Enum.map(intents, & &1.sequence))
+    open = read(&Submitted.open/0)
+    asked = Map.take(state.asked, open)
     busy = Map.values(state.running)
 
-    # The ones that waited longest first, so that none is left out.
+    # The ones that waited longest first, so that none is left out, however many there are.
     next =
-      intents
-      |> Enum.reject(&(&1.sequence in busy))
-      |> Enum.sort_by(&Map.get(asked, &1.sequence, 0))
+      open
+      |> Enum.reject(&(&1 in busy))
+      |> Enum.sort_by(&Map.get(asked, &1, 0))
       |> Enum.take(@concurrent - length(busy))
 
-    Enum.reduce(next, %{state | asked: asked}, fn intent, state ->
+    intents = if next == [], do: [], else: read(fn -> Submitted.intents(next) end)
+
+    Enum.reduce(intents, %{state | asked: asked}, fn intent, state ->
       count = System.unique_integer([:monotonic, :positive])
       ask(%{state | asked: Map.put(state.asked, intent.sequence, count)}, intent)
     end)
   end
 
-  # Goes on after the last one that it asked for, and begins again after the end.
+  # Goes on after the last one that it asked for, and from the end at once to the beginning.
   defp follow_late(state) do
     case min(@late, @concurrent - map_size(state.running)) do
       0 ->
@@ -111,13 +112,20 @@ defmodule ExOS.Executions.Follower do
 
       room ->
         busy = Map.values(state.running)
-        intents = read(fn -> Submitted.unresolved(state.late_after, room) end)
-        last = if length(intents) == room, do: List.last(intents).sequence, else: 0
+        intents = read(fn -> in_turn(state.late_after, room) end)
+        last = if intents == [], do: 0, else: List.last(intents).sequence
 
         intents
         |> Enum.reject(&(&1.sequence in busy))
         |> Enum.reduce(%{state | late_after: last}, &ask(&2, &1))
     end
+  end
+
+  defp in_turn(sequence, room) do
+    later = Submitted.unresolved(sequence, room)
+    left = room - length(later)
+    first = if left > 0, do: Submitted.unresolved(0, left), else: []
+    Enum.uniq_by(later ++ first, & &1.sequence)
   end
 
   defp ask(state, intent) do
