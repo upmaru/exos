@@ -1006,6 +1006,26 @@ defmodule ExOS.Web.GovernedWriteTest do
     refute inspect(:sys.get_status(pid), limit: :infinity) =~ "private-name"
   end
 
+  test "a write that crashes leaves its input and plan out of the log", %{key: key} do
+    submitted(key)
+    [pid] = waiting()
+    level = Logger.level()
+    Logger.configure(level: :debug, handle_sasl_reports: true)
+    on_exit(fn -> Logger.configure(level: level, handle_sasl_reports: false) end)
+
+    log =
+      ExUnit.CaptureLog.capture_log([level: :debug, metadata: :all], fn ->
+        ref = Process.monitor(pid)
+        # The arguments of the function that raises have the whole plan.
+        reason = catch_exit(GenServer.call(pid, {:decide, :no_caller, :no_decision}, 2_000))
+        assert_receive {:DOWN, ^ref, _, _, {:write_failed, FunctionClauseError}}, 2_000
+        refute inspect(reason, limit: :infinity) =~ "private-name"
+      end)
+
+    assert log =~ "write_failed"
+    refute log =~ "private-name"
+  end
+
   test "a write of ExOS core still needs its exact input in the host configuration",
        %{key: key} do
     Registry.withdraw("fixture.create")

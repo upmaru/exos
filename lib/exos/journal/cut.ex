@@ -11,7 +11,8 @@ defmodule ExOS.Journal.Cut do
   cut hash.
 
   A cut never separates entries that belong together, and never includes an execution
-  or a local call that is unfinished or indeterminate, nor an admission whose request
+  or a local call that is unfinished or indeterminate. One whose outcome was corrected
+  later can go with that correction. A cut also never includes an admission whose request
   could still be delivered. What it may include by age is the caller's decision.
   """
 
@@ -250,7 +251,7 @@ defmodule ExOS.Journal.Cut do
         WHERE e.kind = 'execution_recorded' AND e.sequence > ?2 AND e.sequence <= ?1 AND NOT EXISTS (
           SELECT 1 FROM journal_entries AS last
           WHERE json_extract(last.metadata, '$.execution_id') = json_extract(e.metadata, '$.execution_id')
-          AND (last.kind IN ('execution_not_submitted', 'capability_denied') OR (
+          AND (last.kind IN ('execution_not_submitted', 'capability_denied', 'capability_reconciled') OR (
             last.kind = 'capability_outcome'
             AND json_extract(last.metadata, '$.code') <> 'indeterminate')))
         """,
@@ -266,6 +267,9 @@ defmodule ExOS.Journal.Cut do
           SELECT 1 FROM journal_entries AS last WHERE last.kind = 'capability_outcome'
           AND json_extract(last.metadata, '$.intent_sequence') = +e.sequence
           AND json_extract(last.metadata, '$.code') <> 'indeterminate')
+        AND NOT EXISTS (
+          SELECT 1 FROM journal_entries AS late WHERE late.kind = 'capability_reconciled'
+          AND json_extract(late.metadata, '$.intent_sequence') = +e.sequence)
         """,
         [cut, base]
       )

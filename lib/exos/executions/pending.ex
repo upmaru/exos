@@ -103,7 +103,7 @@ defmodule ExOS.Executions.Pending do
 
   @impl true
   def handle_continue(:propose, %{caller: caller, step: step, execution: execution} = state) do
-    case Dispatcher.propose_recorded(caller, step, execution) do
+    case quietly(fn -> Dispatcher.propose_recorded(caller, step, execution) end) do
       {:ok, %{result: plan}} -> {:noreply, expire_at(%{state | plan: plan}, plan.expires_at)}
       {:error, %{reason: reason}} -> finish(state, reason)
     end
@@ -113,7 +113,7 @@ defmodule ExOS.Executions.Pending do
   def handle_call(:settled, _from, state), do: {:reply, :ok, state}
 
   def handle_call({:decide, a, decision}, _from, %{execution: %{id: id}} = state) do
-    answer = Decision.decide(a, id, decision, state.plan)
+    answer = quietly(fn -> Decision.decide(a, id, decision, state.plan) end)
 
     case answer do
       # Also after an answer that got lost, but never twice.
@@ -134,7 +134,8 @@ defmodule ExOS.Executions.Pending do
 
   # Outside this process, so that another decision gets its answer while the write runs.
   defp start_run(%{caller: caller, step: step, execution: execution}) do
-    Task.async(fn -> Dispatcher.dispatch_approved(caller, step, execution.id) end).ref
+    run = fn -> Dispatcher.dispatch_approved(caller, step, execution.id) end
+    Task.async(fn -> quietly(run) end).ref
   end
 
   @impl true
@@ -154,6 +155,16 @@ defmodule ExOS.Executions.Pending do
   def handle_info(:expired, %{run: run} = state) when is_reference(run), do: {:noreply, state}
   def handle_info(:expired, state), do: finish(state, "expired")
   def handle_info(_, state), do: {:noreply, state}
+
+  # An exception and its stack trace can hold the arguments of a function, and so the input
+  # and the plan. The process still ends, but its reason says only what kind of error it was.
+  defp quietly(fun) do
+    fun.()
+  rescue
+    error -> exit({:write_failed, error.__struct__})
+  catch
+    _, _ -> exit(:write_failed)
+  end
 
   # Keeps the input and the plan out of crash reports.
   @impl true

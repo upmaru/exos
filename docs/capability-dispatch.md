@@ -204,6 +204,8 @@ Whoever has a copy of the result and can open the sealed request can check that 
 | `capability_denied` | Authorization, validation or admission fails. No handler runs. |
 | `capability_intent` | The initial policy and input checks pass. The dispatcher waits for commit, then rechecks registration and authorization in the worker before calling the handler. |
 | `capability_outcome` | The attempt ends. The entry links to the intent sequence and records a stable code such as `ok`, `revoked`, `failed` or `limit_exceeded`. |
+| `capability_accepted` | The backend of a provider took a write. The entry has its `native_operation_id`. Nothing in ExOS writes this entry yet. |
+| `capability_reconciled` | A provider could say later how a write ended whose outcome was `indeterminate`. The entry names that outcome in `outcome_sequence`. There is at most one for each intent. Nothing in ExOS writes this entry yet. |
 
 Failure to commit an intent blocks the handler and returns `:journal_unavailable`. Failure to commit an outcome withholds the result and returns `:journal_unavailable` for a read or `:indeterminate` for a destructive operation. A caller exit or service interruption can also leave an intent without an outcome.
 

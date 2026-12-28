@@ -360,6 +360,35 @@ defmodule ExOS.Journal.CutTest do
       end
     end
 
+    test "of an indeterminate write, until its outcome was corrected", %{host: host} do
+      execution("finished", [:intent, "ok"])
+      last = tip()
+      now = System.os_time(:millisecond)
+      id = uncertain("open", now)
+      drop_contents()
+      Process.sleep(5)
+      append("policy", %{})
+      assert cut_at(host, tip()) == last
+
+      %{journal_sequence: lost, intent_sequence: intent} = Repo.get!(Execution, id)
+
+      append("capability_reconciled", %{
+        "execution_id" => id,
+        "step_id" => "step",
+        "intent_sequence" => intent,
+        "outcome_sequence" => lost,
+        "native_operation_id" => "operation-1",
+        "code" => "ok"
+      })
+
+      corrected = tip()
+      append("policy", %{})
+      {:ok, _} = Replay.rebuild()
+      assert cut_at(host, tip()) == tip()
+      # The correction is never left alone behind the cut.
+      assert cut_at(host, corrected - 1) == last
+    end
+
     test "from the middle of one execution", %{host: host} do
       first = tip()
       execution("whole", [:intent, "ok"])
