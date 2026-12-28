@@ -63,6 +63,33 @@ defmodule ExOS.Provider.PlanTest do
     assert refusal == %{"kind" => "not_found", "message" => "no such image"}
   end
 
+  test "a preview is passed on as the provider made it" do
+    shown = %{"name" => "one", "omitted" => ["password"]}
+
+    prepare = fn input, _ ->
+      {:ok, %{plan: input, digest: Digest.of(input), effects: %{}, preview: shown}}
+    end
+
+    assert {200, _, %{"preview" => ^shown}} = plan(provider(prepare: prepare))
+  end
+
+  test "a plan without a preview says so by leaving it out" do
+    assert {200, _, body} = plan(provider())
+    assert Enum.sort(Map.keys(body)) == ~w(digest effects guard plan)
+  end
+
+  @tag capture_log: true
+  test "a plan with an unusable preview is never handed out" do
+    for preview <- [nil, "text", [], {:no, :json}, %{"a" => String.duplicate("a", 600_000)}] do
+      prepare = fn input, _ ->
+        {:ok, %{plan: input, digest: Digest.of(input), effects: %{}, preview: preview}}
+      end
+
+      assert {500, _, %{"error" => %{"kind" => "provider_failed"}}} =
+               plan(provider(prepare: prepare))
+    end
+  end
+
   test "a plan whose digest does not fit is never handed out" do
     wrong = fn input, _ -> {:ok, %{plan: input, digest: Digest.of("other"), effects: %{}}} end
     assert {500, _, %{"error" => %{"kind" => "provider_failed"}}} = plan(provider(prepare: wrong))
