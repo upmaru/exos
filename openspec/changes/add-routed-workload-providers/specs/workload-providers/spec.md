@@ -63,13 +63,55 @@ Defines the native Incus and Docker providers, how routed traffic is journaled, 
 
 ### Requirement: Routed traffic journaled
 
-ExOS SHALL journal every routed request, outcome and upgraded connection as `routed_request`, `routed_outcome` and `routed_stream` entries. Request and response bodies up to the content limit and interactive terminal streams SHALL be stored as sealed content. Larger bodies and binary transfers SHALL be recorded as SHA-256 digest and size. No routed content SHALL appear in events, the feed, journal metadata, logs or telemetry.
+ExOS SHALL journal every routed request, outcome and upgraded connection as `routed_request`, `routed_outcome` and `routed_stream` entries. A request changes something if its method is not `GET`, `HEAD` or `OPTIONS`. No routed content SHALL appear in events, the feed, journal metadata, logs or telemetry.
+
+- **Queries.** The `routed_request` of a request that changes something SHALL hold the request target with its query as sealed content, if it has a query. Any other SHALL only say that a query was left out.
+- **Bodies.** The provider SHALL seal a request body, and the response body of a request that changes something, if it has at most 64 KiB. It SHALL seal to the reader key and report the body with the outcome. Core SHALL append it in the transaction of the `routed_outcome`, in an entry that names the admission. A larger one SHALL be recorded as SHA-256 digest and size.
+- **Answers to reads.** The response body of a request that changes nothing SHALL be recorded only by its size, without content or digest.
+- **Digests.** ExOS SHALL NOT store a digest of a body or binary transfer of at most 64 KiB, neither at admission nor later. It SHALL store the size.
+- **Streams.** Interactive terminal streams SHALL be stored as sealed content. A binary transfer over an upgraded connection SHALL be recorded as size and, above 64 KiB, SHA-256 digest.
+- **No reader key.** Without one, core SHALL refuse a request that changes something with `503 reader_key_unavailable`, before it consumes the assertion. A provider that has no reader key SHALL refuse it before it calls the backend. Whatever the method, it SHALL then also refuse every upgrade on which the client can change something, such as a terminal, SFTP or a block device, and every upgrade that it does not know. When the key is withdrawn, it SHALL close the open connections of this kind. Other requests SHALL be served.
+- **Missing bodies.** If a body cannot be sealed or kept, or was sealed to a reader key that is no longer current, ExOS SHALL record the outcome without it and say why.
 
 #### Scenario: Image pull
 
 - **WHEN** the owner pulls a 2 GiB image
 - **THEN** the journal records the request, the outcome and the transfer's digest and size
 - **AND** stores none of the image bytes.
+
+#### Scenario: Create with a secret
+
+- **WHEN** the owner sends a `POST /containers/create?name=db` of 2 KiB with a password in it
+- **THEN** the `routed_request` entry holds the path and the length, with the query in its sealed content
+- **AND** a later entry holds the sealed body and names that admission
+- **AND** no digest in the journal confirms a guess at the password.
+
+#### Scenario: Polling client
+
+- **WHEN** a client sends `GET /containers/json?all=1` once a second
+- **THEN** each `routed_request` says `query_omitted` and has no content
+- **AND** each `routed_outcome` holds the size of the answer, without its content or a digest.
+
+#### Scenario: Change without a reader key
+
+- **WHEN** a `POST` for a provider host arrives on a host that has no reader key
+- **THEN** core answers `503 reader_key_unavailable` and the provider never sees the request
+- **AND** the same assertion is accepted once a reader key is provisioned, if it is still valid.
+
+#### Scenario: Terminal or file transfer without a reader key
+
+- **WHEN** `GET /containers/{id}/attach/ws` or `GET /1.0/instances/{name}/sftp` arrives at a provider that has no reader key
+- **THEN** the provider refuses it with `503 reader_key_unavailable`, does not call the backend and upgrades nothing.
+
+#### Scenario: Reader key withdrawn during a session
+
+- **WHEN** the reader key is withdrawn while a terminal is open
+- **THEN** the provider closes the terminal, `routed_stream` records why, and a new terminal is refused.
+
+#### Scenario: Reader key replaced while a body waits
+
+- **WHEN** a provider sealed a body while core was away and the reader key is replaced before core has it
+- **THEN** core records the outcome without the body and says `reader_key_changed`.
 
 #### Scenario: Terminal session
 

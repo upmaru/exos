@@ -120,14 +120,55 @@ It does not check that the journal can append. A full disk therefore shows as re
 
 ### 8. Journaling routed traffic
 
+A request that changes something is one with any method except `GET`, `HEAD` and `OPTIONS`. Core decides by the method alone, because it does not know the Incus or Docker routes.
+
 | Kind | Recorded | Content |
 | --- | --- | --- |
-| `routed_request` | Admission: principal, gateway, host, method, path without its query, declared length and digest | Request body sealed, or digest and size above the content limit |
-| `routed_outcome` | Provider-reported status, duration, Incus operation ID or container ID | Response body sealed, or digest and size above the content limit |
-| `routed_stream` | Opening and closing of an upgraded or streamed connection, byte counts | Interactive terminal streams sealed. Binary transfers as digest and size |
+| `routed_request` | Admission: principal, gateway, host, method, path without its query, declared length | The request target with its query, if there is one and the request changes something |
+| `request` | With the outcome, if there is a request body to keep | Request body |
+| `routed_outcome` | Provider-reported status, end time, Incus operation ID or container ID, size of the response | Response body, if the request changes something |
+| `routed_stream` | Opening and closing of an upgraded connection, byte counts, reason of the closing | Interactive terminal streams. Binary transfers only by size, with a digest above 64 KiB |
+| `journal` with the event `routed_gap` | Outcomes that core cannot match or that the provider could not keep: provider, range of sequences, count, reason | None |
 
-- Providers report outcomes on `/provider/observe`. An outcome without a matching admission entry is recorded as a gap.
-- Sealed content follows `add-execution-journal`: sealed to the gateway-held reader key and never placed in events, the feed, logs or telemetry.
+Sealed content follows `add-execution-journal`: sealed to the gateway-held reader key and never placed in events, the feed, logs or telemetry.
+
+**Bodies.**
+
+- **The provider seals them.** `forward_auth` sends no body, so core never sees one, and `routed_request` is written before the body arrives. Core gives the provider the reader's public key, its key ID and the host ID on `/provider/observe`, when it connects and after each change. When the key is withdrawn, core says that there is none, and the provider forgets the key it had. The provider seals each body that is kept as `add-execution-journal` does, with a new content ID, and reports it with the outcome. Its disk then holds no readable body while core is away.
+- **They arrive later.** Core appends the `request` entry and the `routed_outcome` in one transaction. Both name the sequence of the admission. An entry never changes, so the body cannot be added to `routed_request`.
+- **Only the size of an answer to a read.** The response to a request that changes nothing is recorded by its size, without content or digest. History shows the read and not its answer, as for [agents](../add-governed-incus-providers/design.md#9-read-instances-without-a-plan-or-receipt).
+- **At most 64 KiB each.** Request and response count separately, in plain bytes. That is the limit for refused requests too. A larger one is recorded as SHA-256 and size in the outcome.
+- **No digest up to that size.** A digest of a short body would confirm a guess at a password in it. `routed_request` then has only the length, and the outcome has no digest. The digest of the assertion confirms nothing either, because it covers the signature (`define-gateway-assertions`). The seal authenticates the body to the reader.
+
+**Queries** are sealed only for requests that change something. For others the entry says `query_omitted`, as today.
+
+**Without a reader key** core refuses a request that changes something with `503 reader_key_unavailable` and does not consume its assertion. A provider that has not received the key refuses it too, before it calls the backend. Other requests are served.
+
+The method does not say everything. An upgraded connection can open with `GET` and still change something: a terminal, such as Docker's `GET /containers/{id}/attach/ws`, or a file transfer, such as Incus's `GET /1.0/instances/{name}/sftp`. Core cannot tell, but the provider knows its routes. Without a reader key it refuses every upgrade on which the client can change something, before it calls the backend. A stream that only reports, such as `GET /1.0/events`, is served. An upgrade that the provider does not know counts as one that can change something. When the key is withdrawn, the provider closes the open connections of this kind.
+
+**A body that cannot be kept** never costs the outcome. The outcome is recorded without it and says why: `reader_key_unavailable`, `over_limit` when the provider already keeps too much for core, or `reader_key_changed` when the key was replaced while the body waited. Core stores nothing that is sealed to a key that is no longer current, and the provider has no plain body left to seal again.
+
+**Matching outcomes.** Core matches an outcome by the sequence of its admission, not by the provider's own `id`.
+
+- It accepts one outcome for each `routed_request`, and only from the provider that serves its host. For an upgraded connection it accepts one opening and one closing instead.
+- It acknowledges a repeated one and stores nothing. The `id` cannot decide this: a provider that lost its state directory starts again at 1, and core would drop new outcomes.
+- An outcome that names no such admission becomes a `routed_gap`. So does a gap that the provider reports. The same gap reported again is stored once.
+- An admission without an outcome stays without one. ExOS does not invent it.
+
+**Choices for the owner.** Merging accepts them.
+
+| Choice | Instead of | Cost |
+| --- | --- | --- |
+| The provider seals bodies, and they arrive in a later entry | Core seals them at admission, which the router makes impossible | If the provider loses its state directory first, the bodies and outcomes it still kept are lost. The admission stays |
+| 64 KiB for each body | 1 MiB, this plan's starting value | Larger bodies, such as a long build log or a large list, cannot be read later. With 1 MiB, about 750 bodies fill the default budget of 1 GiB and push out older content |
+| No digest for a body up to 64 KiB | A digest for every body | Without the reader's private key nobody can check such a body. For a larger one, someone who knows all the rest can still confirm a guess at a short secret in it |
+| Queries sealed only for requests that change something | Every query sealed | The query of a read is lost. A sealed query takes about 1.6 KB, so a client that asks once a second would add about 137 MB a day |
+| Only the size of an answer to a read | Its body, sealed | Nobody can look up later what `incus list` or `docker inspect` answered. Sealed, a client that asks once a second and gets 10 KB would add about 1.3 GB a day, more than the default budget of 1 GiB |
+| No change without a reader key, and no terminal or file transfer | Record them without the content | A host without a reader key has read-only `incus` and `docker`, and withdrawing the key ends open terminals and transfers |
+| Outcomes matched by admission | By the provider's `id` | A second, different outcome for the same admission is not stored |
+
+- *Rejected: core reads the bodies from the router.* The router would have to copy every upload to core, which must not know the workload protocols.
+- *Rejected: a keyed digest for short bodies.* The key would have to stay on the host, next to the digest, to be of any use.
 
 ### 9. Live workload Channels
 
@@ -174,4 +215,5 @@ Repeat the previous outage checks at each stage. Stage 1 exercises the apex, wor
 
 - Whether `exos-router` uses systemd socket activation, so its socket exists before Caddy is ready.
 - Opsmaru's transport to the router: terminating TLS on the host or tunnelling over its connector.
-- The content limit above which routed bodies are recorded as digest and size. 1 MiB is the starting value.
+- How terminal streams are divided into entries, and how much one session may add. An open session has no end that would bound it. Task 2.7 has to settle it first.
+- How many sealed bodies a provider keeps while core is away. 64 MiB is the starting value.

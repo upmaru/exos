@@ -35,9 +35,10 @@ Execution, step, approval and receipt tables are projections that ExOS updates i
 
 | Entry kind | Recorded when | Content |
 | --- | --- | --- |
-| `routed_request` | Gateway admission consumes the signed assertion | None. Record the verified request binding without credentials |
+| `routed_request` | Gateway admission consumes the signed assertion | None. Record the verified request binding without credentials. For a [request to a provider that changes something](../add-routed-workload-providers/design.md#8-journaling-routed-traffic), the request target with its query |
+| `routed_outcome`, `routed_stream` | A provider reports the end of a routed request, or the opening or closing of an upgraded connection | As [routed traffic](../add-routed-workload-providers/design.md#8-journaling-routed-traffic) says |
 | `execution_recorded`, `execution_not_submitted` | Intake records a receipt or closes it at its original deadline | None. A receipt alone grants no provider authority |
-| `request` | ExOS records an authenticated submission, or a context refuses a request it had admitted | The exact signed body, with the complete operation input including environment values and stdin |
+| `request` | ExOS records an authenticated submission, a context refuses a request it had admitted, or a provider reports the body of a routed request | The exact signed body, with the complete operation input including environment values and stdin |
 | `plan` | Preparation completes | Canonical plan |
 | `decision` | Policy is evaluated | None. Metadata lists the matched grants and policy identity |
 | `approval_requested`, `approval_decided` | An approval is requested or decided | Preview |
@@ -53,7 +54,7 @@ Execution, step, approval and receipt tables are projections that ExOS updates i
 | `policy` | The mode, baseline, owner grants or enrollment change | The policy document |
 | `provider` | A provider is activated, withdrawn or replaced | None |
 | `ungoverned_change` | Incus reports a lifecycle event that ExOS did not cause | The Incus event |
-| `journal` | Retention prunes content, the follower has a gap, or a checkpoint is issued | None |
+| `journal` | Retention prunes content, the follower or a provider has a gap, or a checkpoint is issued | None |
 
 A registered read has no kind of its own. Its input must be durable before the handler runs, so it is recorded like a mutation: the input first, the response with the outcome. `plan`, `decision`, `admission`, `submission`, `stage`, `result`, `provider` and `ungoverned_change` belong to provider steps and arrive with `add-governed-incus-providers`.
 

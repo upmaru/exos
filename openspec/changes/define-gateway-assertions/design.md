@@ -53,7 +53,7 @@ base64url is RFC 4648 §5 without padding. The whole header value is at most 20,
 
 The router, core (Bandit) and every Cowboy provider accept a header value of that size. That is above Cowboy's default of 4,096 bytes, so each provider raises `max_header_value_length`.
 
-A verifier checks the signature over the received bytes, so it never re-serializes to verify. It also decodes the payload, re-encodes it canonically and requires the same bytes. That refuses duplicate keys, alternative number forms and whitespace, so one assertion has exactly one byte string and its SHA-256 identifies it in the journal.
+A verifier checks the signature over the received bytes, so it never re-serializes to verify. It also decodes the payload, re-encodes it canonically and requires the same bytes. That refuses duplicate keys, alternative number forms and whitespace, so one payload has exactly one byte string. The journal identifies an assertion by the SHA-256 of the complete header value.
 
 **Canonical JSON.** The Elixir services already use Jason. Restricting numbers to integers simplifies canonical encoding, and the verifier rejects any payload that fails the byte-for-byte round trip.
 
@@ -201,14 +201,14 @@ ExOS context routes need no host-level scope at admission, because the context e
 7. lifetime (`401 assertion_lifetime_invalid`), not yet valid (`401 assertion_not_yet_valid`), expired (`401 assertion_expired`);
 8. method, host, path and headers against the forwarded request (`403 request_mismatch` with the field);
 9. target among the seed's targets (`403 wrong_target`);
-10. host and route (`403 host_not_routed`, `404 unknown_route`), then scope (`403 scope_missing` with the scope), then a streamed body (`403 body_integrity`);
+10. host and route (`403 host_not_routed`, `404 unknown_route`), then scope (`403 scope_missing` with the scope), then a streamed body (`403 body_integrity`), then, for a provider request that changes something, a reader key (`503 reader_key_unavailable`);
 11. in one transaction: claim `(gateway, id)` (`401 assertion_replayed`) and append the `routed_request` entry (`503 journal_unavailable` on any failure).
 
 **A caller timeout must not turn a successful commit into a refusal.** One writer serializes journal writes. It skips jobs still queued after 4 s and rolls back work that misses the 4.5 s commit decision deadline or whose caller has exited before the decision. At 5 s the caller can cancel a pending job. Cancellation and permission to commit compete for the same atomic flag, so only one can succeed. If the writer has claimed permission, the caller waits for SQLite's result even after 5 s. A client disconnect or process crash during commit can still leave the client uncertain about delivery.
 
 From step 5 on, the gateway is authenticated, so a refusal other than `clock_unreliable` (which would append out of order) and `journal_unavailable` is journaled as a `refusal` entry with the code, gateway, key ID, assertion ID, principal, method, host and path, and no body. A refusal is returned even if that append fails. Refusals before step 5 are not journaled, so an unauthenticated peer cannot fill the journal.
 
-**Queries of provider requests are not recorded.** Metadata is readable by an operator without `journal.content.read`, and Incus and Docker put secrets in queries: operation WebSocket and image secrets, and `docker build` arguments. The entry holds the path up to `?` and `query_omitted`. Context requests keep theirs, such as `/journal?after=17`, because ExOS defines those routes and none takes a secret. A request that names no context, for example Incus paths on the apex, counts as a provider request. Sealing the whole request belongs to `add-routed-workload-providers` task 2.5.
+**Queries of provider requests are not recorded.** Metadata is readable by an operator without `journal.content.read`, and Incus and Docker put secrets in queries: operation WebSocket and image secrets, and `docker build` arguments. The entry holds the path up to `?` and `query_omitted`. Context requests keep theirs, such as `/journal?after=17`, because ExOS defines those routes and none takes a secret. A request that names no context, for example Incus paths on the apex, counts as a provider request. For a request that changes something, `add-routed-workload-providers` (design section 8, task 2.5) keeps the query as sealed content and leaves out the digest of a short body.
 
 **Refusals are bounded per assertion.** Without a bound, replaying one captured assertion (expired, replayed, bound to another request) would add an entry per attempt. ExOS journals at most one `refusal` per `(gateway, assertion ID, code)`: in the same writer transaction that would append it, it looks for an existing refusal with that gateway and the same `assertion_id` and `code` in its metadata, through a partial expression index on `journal_entries`, and appends nothing if one exists. The first sighting of each failure is journaled, later attempts are only refused, and one signed assertion can add at most one entry per refusal code however often or late it is replayed. The journal stays the only record, so no claim table, pruning or clock reasoning is needed, and the hash chain is unchanged. Distinct assertions can each add entries, but only a gateway holding a seed key can mint them. Retention (#9 task 5.2) must keep the earliest refusal per key, or carry its key forward, to preserve the bound.
 
@@ -254,7 +254,7 @@ There are two exceptions:
 
 - **Caddy `forward_auth` details.** Admission depends on Caddy passing the original headers and the three `X-Forwarded-*` values. `add-routed-workload-providers` task 1.1 qualifies this. A gap means the router config must copy the values explicitly.
 - **A compromised gateway key** can assert any principal and scope the gateway may grant until it is removed from the seed. The restricted provider credentials remain the backstop.
-- **Older journal entries.** `assertion_sha256` covers the complete header value, signature included, so that it does not confirm a guess at an omitted query. Entries written before this rule hold a digest of the payload alone and keep it, because the journal is append-only.
+- **Digests confirm guesses.** `assertion_sha256` covers the complete header value, signature included, so that it does not confirm a guess at an omitted query.
 - **Signer interoperability.** The shared [OpenSSL test vector](../../../test/fixtures/gateway-assertion-v1.json) covers the seed, canonical payload, header digest, detached signatures and negative cases. Its synthetic private key is public test data. Never provision it on an appliance.
 - **SQLite on the admission path.** Each admitted request costs one write transaction. #11 task 1.2 measures it on the VZ appliance.
 
