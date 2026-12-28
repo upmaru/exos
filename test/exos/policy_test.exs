@@ -78,6 +78,70 @@ defmodule ExOS.PolicyTest do
     end
   end
 
+  describe "projects" do
+    test "are those that a decision would allow, whatever the grants" do
+      :rand.seed(:exsss, {1, 2, 3})
+      names = ["agents", "builds", "staging"]
+      some = fn list -> Enum.filter(list, fn _ -> :rand.uniform(2) == 1 end) end
+
+      found =
+        for _ <- 1..500 do
+          document = fn ->
+            grants =
+              for n <- 1..3 do
+                grant(%{
+                  "id" => "g#{n}",
+                  "projects" => some.(names),
+                  "operations" => ["incus_instance_list" | some.(["incus_instance_get"])],
+                  "principals" => ["agent:pi" | some.(["agent:claude", "agent:claude-2"])],
+                  "limits" => Enum.random([%{}, %{}, %{}, %{"cpu" => 1}]),
+                  "approval" => Enum.random(["restricted", "restricted", "restricted", "always"])
+                })
+              end
+
+            %{"grants" => grants}
+          end
+
+          policy = policy(:baseline, %{baseline: document.(), owner_grants: document.()})
+          request = read()
+          allowed = &match?({:allow, _}, decide(policy, %{request | project: &1}))
+          projects = Policy.projects(policy, request, @now)
+          assert projects == Enum.filter(names, allowed)
+          projects
+        end
+
+      # The documents are neither all closed nor all open.
+      assert [] in found and Enum.any?(found, &(length(&1) == 1)) and
+               Enum.any?(found, &(length(&1) > 1))
+    end
+
+    test "need the scope, a valid policy and a request without restricted settings" do
+      open = grants(%{"operations" => ["incus_instance_get"], "limits" => %{}})
+      policy = policy(:standalone, %{standalone: Map.put(open, "expires_at", @now + 1)})
+      assert Policy.projects(policy, read(), @now) == ["agents"]
+      assert Policy.projects(policy, read(), @now + 1) == []
+      assert Policy.projects(policy, %{read() | scopes: ["incus.write"]}, @now) == []
+      restricted = [%{key: "limits.cpu", restricted: true}]
+      assert Policy.projects(policy, %{read() | config: restricted}, @now) == []
+    end
+
+    defp read do
+      plan(%{
+        operation: "incus_instance_get",
+        required_scopes: ["incus.read"],
+        plan_digest: nil,
+        project: "ignored",
+        image: nil,
+        instance_type: nil,
+        profiles: [],
+        networks: [],
+        config: [],
+        devices: [],
+        limits: %{}
+      })
+    end
+  end
+
   describe "new principals of a baseline" do
     defp opened(principals, overrides \\ %{}) do
       policy(:baseline, %{

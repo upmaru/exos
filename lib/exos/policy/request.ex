@@ -13,6 +13,7 @@ defmodule ExOS.Policy.Request do
       the local store has the remote `"local"`.
     * `config` and `devices` carry the provider's `restricted` classification. Any
       value but `false` counts as restricted, and so does a device with a host path.
+    * `plan_digest` is `nil` for a read by a provider. It has no plan, and so no approval.
     * `limits` states every amount the operation consumes. `nil` is unbounded, which
       no grant covers.
   """
@@ -40,7 +41,7 @@ defmodule ExOS.Policy.Request do
           required_scopes: [String.t(), ...],
           target: String.t(),
           operation: String.t(),
-          plan_digest: String.t(),
+          plan_digest: String.t() | nil,
           project: String.t() | nil,
           image: %{remote: String.t(), fingerprint: String.t()} | nil,
           instance_type: String.t() | nil,
