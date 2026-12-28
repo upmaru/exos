@@ -127,7 +127,7 @@ defmodule ExOS.Web.ExecutionController do
   defp outcome_status(_), do: 500
 
   defp receipt(e) do
-    stage = Execution.stage(e.current_state, e.reason)
+    stage = Execution.stage(e.current_state, e.reason, e.native_operation_id)
 
     %{
       execution_id: e.id,

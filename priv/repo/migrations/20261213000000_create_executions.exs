@@ -21,7 +21,22 @@ defmodule ExOS.Repo.Migrations.CreateExecutions do
 
       add :journal_sequence, references(:journal_entries, column: :sequence, type: :integer),
         null: false
+
+      # Of a step that was admitted: its intent, and what the backend calls the work.
+      add :intent_sequence, references(:journal_entries, column: :sequence, type: :integer)
+      add :native_operation_id, :text
     end
+
+    # The few that may still be running at a provider, or whose end is not known.
+    create index(:executions, [:intent_sequence],
+             where: "current_state = 'running'",
+             name: :executions_running
+           )
+
+    create index(:executions, [:intent_sequence],
+             where: "current_state = 'indeterminate'",
+             name: :executions_indeterminate
+           )
 
     create unique_index(:executions, [:gateway, :dispatch_id])
   end

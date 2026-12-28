@@ -791,6 +791,12 @@ ExOS SHALL retain unfinished or indeterminate executions, their receipts and rec
 - **WHEN** a dispatch ID already claimed for one request arrives with a different request digest
 - **THEN** ExOS rejects the call and submits nothing
 
+#### Scenario: A provider returns after ExOS stopped waiting
+
+- **WHEN** an execution is `indeterminate` and its provider later has a receipt for exactly this step that says how the work ended
+- **THEN** ExOS records the end once, as a correction that names the earlier outcome, and submits nothing
+- **AND** a missing receipt, or one of another step, target, generation or native operation, leaves the execution `indeterminate`
+
 #### Scenario: Restart after native acceptance
 
 - **WHEN** the host restarts after Incus accepted the create and before the gateway received a reply

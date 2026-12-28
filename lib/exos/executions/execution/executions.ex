@@ -1,9 +1,11 @@
 defmodule ExOS.Executions.Execution.Executions do
   @moduledoc """
-  How an execution changes state. A finished one never changes again.
+  How an execution changes state. One that ended never changes again, except that evidence
+  can still show how an `indeterminate` one ended.
 
   Only a governed write waits for an approval, and only it can end as `not_submitted`
-  after it was admitted, if ExOS stopped it before the provider was called.
+  after it was admitted, if it certainly had no effect. `accept` leaves it `running`: the
+  provider's backend took the work, and the entry says under which ID.
   """
   use Eventful.Transition, repo: ExOS.Repo
   @behaviour Eventful.Handler
@@ -51,7 +53,27 @@ defmodule ExOS.Executions.Execution.Executions do
   end)
 
   Execution
+  |> transition([from: "running", to: "running", via: "accept"], fn changes ->
+    transit(changes)
+  end)
+
+  Execution
   |> transition([from: "running", to: "not_submitted", via: "void"], fn changes ->
+    transit(changes)
+  end)
+
+  Execution
+  |> transition([from: "indeterminate", to: "not_submitted", via: "void"], fn changes ->
+    transit(changes)
+  end)
+
+  Execution
+  |> transition([from: "indeterminate", to: "succeeded", via: "succeed"], fn changes ->
+    transit(changes)
+  end)
+
+  Execution
+  |> transition([from: "indeterminate", to: "failed", via: "fail"], fn changes ->
     transit(changes)
   end)
 

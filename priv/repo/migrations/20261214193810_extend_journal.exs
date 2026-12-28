@@ -46,6 +46,9 @@ defmodule ExOS.Repo.Migrations.ExtendJournal do
       OR (NEW.kind = 'capability_outcome' AND EXISTS (
         SELECT 1 FROM journal_entries WHERE kind = 'capability_outcome'
         AND json_extract(metadata, '$.intent_sequence') = json_extract(NEW.metadata, '$.intent_sequence')))
+      OR (NEW.kind = 'capability_reconciled' AND EXISTS (
+        SELECT 1 FROM journal_entries WHERE kind = 'capability_reconciled'
+        AND json_extract(metadata, '$.intent_sequence') = json_extract(NEW.metadata, '$.intent_sequence')))
       OR (NEW.kind IN ('routed_outcome', 'routed_stream') AND EXISTS (
         SELECT 1 FROM journal_entries WHERE kind IN ('routed_outcome', 'routed_stream')
         AND json_extract(metadata, '$.admission_sequence') = json_extract(NEW.metadata, '$.admission_sequence')

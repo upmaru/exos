@@ -98,6 +98,41 @@ defmodule ExOS.JournalFixtures do
     ids["execution_id"]
   end
 
+  @doc """
+  A governed write that a provider's backend took, as `operation-1`, and whose end was not
+  known at `now`. The ID of the write is also its correlation ID. `later` is when its provider could say
+  that it had worked, or `nil`.
+  """
+  def uncertain(dispatch, now, later \\ nil) do
+    id = execution(dispatch, now, [], now + 1, %{"governed" => "write"})
+    ids = %{"execution_id" => id, "step_id" => "step"}
+    ids = Map.put(ids, "correlation_id", id)
+    metadata = Map.merge(ids, %{"operation_id" => "read", "contract_version" => "1"})
+
+    request = %{
+      "approval_id" => id,
+      "plan_sha256" => @digest,
+      "issued_at" => now,
+      "expires_at" => now + 1
+    }
+
+    append("approval_requested", Map.merge(metadata, request), now)
+    intent = append("capability_intent", metadata, now)
+    native = %{"intent_sequence" => intent.sequence, "native_operation_id" => "operation-1"}
+    accepted = Map.merge(ids, native)
+    append("capability_accepted", accepted, now)
+    outcome = Map.put(accepted, "code", "indeterminate")
+    lost = append("capability_outcome", outcome, now)
+
+    if later do
+      correction = Map.merge(outcome, %{"outcome_sequence" => lost.sequence, "code" => "ok"})
+      append("capability_reconciled", correction, later, "late " <> dispatch)
+    end
+
+    {:ok, _} = Replay.rebuild()
+    id
+  end
+
   def tip, do: Repo.aggregate(Entry, :max, :sequence)
 
   @doc "Ends the replay window of every admitted request, as time would."
