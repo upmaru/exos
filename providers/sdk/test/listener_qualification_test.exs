@@ -6,6 +6,7 @@ defmodule ExOS.Provider.ListenerQualificationTest do
   """
   use ExUnit.Case, async: true
   import ExOS.Provider.Fixture
+  import ExOS.Provider.UploadFixture, only: [inline: 2, key: 0, wire: 3]
 
   alias ExOS.Provider.Fixture
   alias Opsmaru.Containers.Docker.Capabilities
@@ -79,11 +80,14 @@ defmodule ExOS.Provider.ListenerQualificationTest do
        %{
          host: DockerHost,
          host_peer: docker_context(docker_path),
-         fallback: {ExOS.Provider.NotFound, []}
+         fallback: {Plug.Cowboy.Handler, {Gateway.Plug, Gateway.Plug.init(gateway: gateway)}}
        }}
 
     socket =
-      listener(routed: {Gateway.CowboyHandler, %{gateway: gateway, fallback: docker}})
+      listener(
+        routed: {Gateway.CowboyHandler, %{gateway: gateway, fallback: docker}},
+        uploads: {directory(), 10_000_000}
+      )
 
     %{socket: socket, incus: listen(incus_path), docker: listen(docker_path)}
   end
@@ -139,6 +143,64 @@ defmodule ExOS.Provider.ListenerQualificationTest do
       :ok = :gen_tcp.send(client.socket, "still sending")
       assert read(backend.socket, backend.rest, 13) == "still sending"
     end
+  end
+
+  test "an Incus image import relays the verified body without its record", context do
+    client = connect(context.socket)
+    image = :crypto.strong_rand_bytes(4_194_305)
+    upload = wire(key(), image, path: "/1.0/images")
+    sender = Task.async(fn -> :gen_tcp.send(client, upload) end)
+
+    backend = accept(context.incus)
+    {head, rest} = read_head(backend)
+    assert head =~ "POST /1.0/images"
+    assert String.downcase(head) =~ "content-length: 4194305"
+    refute String.downcase(head) =~ "transfer-encoding"
+    refute head =~ "exos-gateway-key"
+    assert read(backend, rest, 4_194_305) == image
+    assert Task.await(sender) == :ok
+
+    :ok = :gen_tcp.send(backend, "HTTP/1.1 202 Accepted\r\ncontent-length: 2\r\n\r\n{}")
+    assert {"HTTP/1.1 202" <> _, _} = read_head(client)
+    # Neither the record nor anything else follows.
+    assert {:error, _} = :gen_tcp.recv(backend, 0, 100)
+  end
+
+  for kind <- [:streamed, :inline] do
+    test "a Docker exec reads a verified #{kind} body and then relays raw bytes", context do
+      docker_exec(context, unquote(kind))
+    end
+  end
+
+  defp docker_exec(context, kind) do
+    client = connect(context.socket)
+    key = key()
+
+    upgrade = [
+      {"connection", "Upgrade"},
+      {"upgrade", "tcp"},
+      {"content-type", "application/json"}
+    ]
+
+    body = ~s({"Detach":false,"Tty":true})
+    signed = if kind == :inline, do: inline(key, body), else: []
+    upload = wire(key, body, [path: "/v1.51/exec/web/start", headers: upgrade] ++ signed)
+    :ok = :gen_tcp.send(client, [upload, "early client bytes"])
+
+    backend = accept(context.docker)
+    {_, rest} = read_head(backend)
+    assert read(backend, rest, byte_size(body)) == body
+
+    :ok =
+      :gen_tcp.send(backend, [
+        "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\n",
+        "Connection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
+      ])
+
+    assert {"HTTP/1.1 101" <> _, ""} = read_head(client)
+    assert read(backend, "", 18) == "early client bytes"
+    :ok = :gen_tcp.send(backend, "output")
+    assert read(client, "", 6) == "output"
   end
 
   defp upgrade(context, client_bytes, backend_bytes) do

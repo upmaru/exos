@@ -37,6 +37,8 @@ NAMES = ("exos-body-length", "exos-body-sha256", "exos-body-signature")
 # SubjectPublicKeyInfo header of a raw ML-DSA-65 public key.
 SPKI = bytes.fromhex("308207b2300b0609608648016503040312038207a100")
 TIMEOUT = 20
+# A sender's own copy of the key that core hands to the provider.
+SPOOFED = b"exos-gateway-key: none\r\n"
 COMMITTED = "committed"
 INCOMPLETE = "incomplete"
 
@@ -74,6 +76,8 @@ class Receiver:
         self.committed = workdir / "committed"
         self.staging.mkdir()
         self.committed.mkdir()
+        # What the router must add to each request, if there is one.
+        self.expected_key = None
         self.carrier = None
         self.lose_reply = False
         self.staged = threading.Event()
@@ -132,6 +136,8 @@ class Receiver:
         return True
 
     def receive(self, method, path, headers, stream, staged, seen):
+        if self.expected_key and headers.get("exos-gateway-key") != self.expected_key:
+            raise Refused("gateway key")
         claims = self.assertion(headers.get("exos-assertion", ""))
         host = headers.get("host")
         if (claims["method"], claims["path"], claims["host"]) != (method, path, host):
@@ -402,6 +408,10 @@ def run(receiver, path, routed, case):
     receiver.carrier = carrier
     receiver.lose_reply = lose_reply
     receiver.staged.clear()
+    if routed:
+        at = wire.index(b"\r\n") + 2
+        wire = wire[:at] + SPOOFED + wire[at:]
+        stop = stop and stop + len(SPOOFED)
     before = len(list(receiver.committed.iterdir()))
     status = send(path, wire, stop, receiver)
     deliveries = []
@@ -449,6 +459,8 @@ def main(openssl, requests, workdir, receiver_path, router_path=None):
     workdir.mkdir()
     key = decode(fixture["public_key"])
     receiver = Receiver(openssl, key, workdir, receiver_path)
+    if router_path:
+        receiver.expected_key = fixture["public_key"]
     path = router_path or receiver_path
     print(f"Macus {fixture['macus_commit']}, {'routed' if router_path else 'direct'}")
     results = [run(receiver, path, router_path is not None, case) for case in cases(uploads)]

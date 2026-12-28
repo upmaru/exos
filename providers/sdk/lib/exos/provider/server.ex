@@ -10,6 +10,11 @@ defmodule ExOS.Provider.Server do
     * `:state_directory` (required) - an existing directory that only the provider can
       reach. It holds the replay guard and the outcomes that ExOS does not have yet.
     * `:socket`, `:peers`, `:routed`, `:mode` - see `ExOS.Provider.Listener`.
+    * `:streamed_bodies` - takes routed requests whose body is streamed and ends with a
+      signed record, and names the most bytes that all of them together may have in the
+      state directory. The disk must have that much room besides the receipts and outcomes.
+      One that does not fit is refused with `storage_low`. Without this option all are
+      refused, because no provider may take one before it passed upmaru/exos#71.
     * `:handler` - the `ExOS.Provider.Handler`, for a provider with operations.
     * `:options` - a term for the handler's context.
     * `:concurrency` - how many plans, submissions and lookups run at once, 32 by
@@ -58,6 +63,9 @@ defmodule ExOS.Provider.Server do
       opts
       |> Keyword.take([:socket, :peers, :routed, :mode])
       |> Keyword.merge(name: Module.concat(name, Listener), provider: config)
+      |> Keyword.merge(
+        if(limit = opts[:streamed_bodies], do: [uploads: {directory, limit}], else: [])
+      )
 
     outcomes =
       [name: config.outcomes, directory: directory, observers: observers] ++

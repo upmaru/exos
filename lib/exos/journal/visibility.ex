@@ -5,7 +5,7 @@ defmodule ExOS.Journal.Visibility do
   | Reader | Entries | Content |
   | --- | --- | --- |
   | Submitter with the host's `read_own` | Their own executions | Their own requests and results |
-  | Any other submitter | Their own governed reads and writes | The same of these |
+  | Any other submitter with such executions, or whom the policy names | Their own governed reads and writes | The same of these |
   | Approver of ExOS core, from the host | An approval request they can decide now | With `journal.content.read` |
   | Approver of governed writes, from the policy | The same | The preview of that request |
   | Operator | Every entry on the target | With `journal.content.read` |

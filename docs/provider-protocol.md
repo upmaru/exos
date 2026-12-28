@@ -100,6 +100,23 @@ A record with any other field or value is refused as a whole. For the answer to 
 
 Core can match a record only while its journal has the admission. [Entries leave](linux-bootstrap.md#journal-storage) past their age limit, a year by default. Core does not keep them for a connection that is still open, because a provider that lost the closing would then stop all removal. A closing that arrives later is journalled as a gap.
 
+## Bodies of routed requests
+
+The assertion of a routed request [binds its body](../openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). `ExOS.Provider.Upload` in the SDK checks the body before the routed handler starts, so a handler has nothing to verify.
+
+**A body of at most 4 MiB** must have the length and the SHA-256 in the assertion. It waits in memory and is never written to disk.
+
+**A larger body, or one of unknown length**, is streamed and ends with a signed record:
+
+- The SDK writes the body to the provider's state directory and compares its length and SHA-256 with the record. It verifies the record and the assertion with the gateway's public key, which core sends with each such request in `exos-gateway-key`.
+- The handler then gets a request with a `content-length` and without the record, and reads it with `:cowboy_req.read_body` or `Plug.Conn.read_body`.
+
+Anything else is refused with `403 body_integrity`, also a body without an assertion. An upload that cannot be stored is refused with `503 storage_low`. Both have the form of core's own errors. The handler does not run.
+
+**Streamed bodies are refused by default**, by core and by the SDK, until upmaru/exos#71 has passed. The SDK then takes them with the option `:streamed_bodies`, for example `streamed_bodies: 20_000_000_000`. This is the most bytes that all uploads together may have in the state directory, so it is also the largest upload. The receipts and outcomes are in the same directory. Choose a value that leaves the disk room for them.
+
+Core's own requests under `/provider/` have no assertion. Their body needs a `content-length` and is not checked.
+
 ## Who can connect
 
 The socket's directory and its mode, `0660`, decide which users can connect. The provider also asks the kernel for the peer's user ID and refuses one that is not listed, before it reads a byte. It logs the user ID and nothing else. A connection that the kernel refused never reaches the provider, so only the system's own audit can record it.

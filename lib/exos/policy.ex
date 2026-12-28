@@ -236,6 +236,15 @@ defmodule ExOS.Policy do
     end)
   end
 
+  @doc "Whether every document has a grant for this caller and target for one same operation."
+  @spec named?(t(), map()) :: boolean()
+  def named?(%__MODULE__{layers: [first | _]} = policy, caller) do
+    first.grants
+    |> Enum.flat_map(& &1.operations)
+    |> Enum.uniq()
+    |> Enum.any?(&listed?(policy, caller, &1))
+  end
+
   @doc """
   The projects that every document grants this caller for an operation, in ascending byte
   order. That is enough to submit it there. `evaluate/4` then decides on the plan, and a

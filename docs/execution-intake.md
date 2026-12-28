@@ -115,7 +115,7 @@ ExOS checks the policy again when it records the intent. If the policy was withd
 
 **The result is not stored.** It is only in the response to the first submission, and a lost one has to be read again with a new dispatch ID. The outcome has its [size and digest](capability-dispatch.md#results-of-provider-reads).
 
-The caller can read the receipt, events and journal entries of these executions with `executions.read` alone, also after the policy stops naming them. A caller who has none yet and no `read_own` gets `403`.
+The caller can read the receipt, events and journal entries of these executions with `executions.read` alone, also after the policy stops naming them. A caller who has none yet can already list and follow, as long as the policy names them for some operation. So an agent that the owner [connects later](deployment-policy.md#agents-that-the-owner-names-later) needs nothing in the host configuration. Without executions, a name in the policy and `read_own`, the answer is `403`.
 
 ## Read the journal
 
@@ -132,7 +132,7 @@ What a caller sees depends on current host grants as well as the signed scopes.
 | Caller | Needs | Entries | Content |
 | --- | --- | --- | --- |
 | Submitter | `executions.read` and `read_own` | Their own executions. Entries that name an approval are left out | Their own requests, output and results, including those of approved operations |
-| Submitter without `read_own` | `executions.read` | Their own [governed writes](#governed-writes) and [reads of a provider](#reads-of-a-provider) | Their own requests and results of these |
+| Submitter without `read_own` | `executions.read`, and an earlier governed execution or a policy that names them | Their own [governed writes](#governed-writes) and [reads of a provider](#reads-of-a-provider) | Their own requests and results of these |
 | Approver of ExOS core | `approvals.decide` and an approval grant for the same resources | A request by someone else, while they could still decide it | With the content grant |
 | Approver of [governed writes](#decide-a-governed-write) | `approvals.decide` and a policy that names them for the project | The same | The preview of that request, without the content grant |
 | Operator | `journal.read`, and the [audit grant](capability-dispatch.md#operator-lookup) or a [policy that names them](deployment-policy.md#who-the-owner-can-name) | Every entry on the target | With the content grant |
@@ -162,7 +162,7 @@ After the [signed WebSocket upgrade](linux-bootstrap.md#forwarding-to-core), joi
 
 | Caller | Needs | Receives |
 | --- | --- | --- |
-| Submitter | `executions.read`, and `read_own` for executions of core | `execution` events of their own executions |
+| Submitter | `executions.read`, and `read_own` for executions of core. Without `read_own`, an earlier governed execution or a policy that names them | `execution` events of their own executions |
 | Operator | `journal.read` and an operator grant, as for [the journal](#read-the-journal) | `execution` and `approval` events of every caller on the target |
 | Approver | `approvals.decide`, and for a governed write a [policy that names them](deployment-policy.md#who-the-owner-can-name), otherwise an approval grant for the same resources | On `activity:{target}`, the `pending` event of a request by someone else, while they can still decide it |
 
@@ -345,7 +345,7 @@ After an approval ExOS resolves the plan again and checks the scopes, the host's
 
 A write that ended never starts again, and a [repeated submission](#repeat-a-submission) returns its end. To try again, submit it under a new dispatch ID, which needs a new approval.
 
-The caller can read the receipt and events of these executions with `executions.read` alone, also after the policy stops naming them.
+The caller can read the receipt and events of these executions with `executions.read` alone, also after the policy stops naming them. A write that still waits at that moment never starts. It ends as `not_submitted`, at the latest when its time runs out, even if somebody approves it.
 
 ### Decide a governed write
 

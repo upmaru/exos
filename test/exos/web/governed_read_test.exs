@@ -175,6 +175,23 @@ defmodule ExOS.Web.GovernedReadTest do
     %{"requestBody" => %{"required" => true, "content" => content}}
   end
 
+  # Without a directory a check does nothing, also one that is already scheduled. One that is
+  # running would still notice a change, so this waits for a moment without any. Returns the
+  # directory.
+  defp pause_checks do
+    directory = :sys.get_state(Providers).directory
+
+    until(fn ->
+      :sys.replace_state(Providers, fn state ->
+        if Enum.all?(state.providers, fn {_, one} -> one.check == nil end),
+          do: %{state | directory: nil},
+          else: state
+      end).directory == nil
+    end)
+
+    directory
+  end
+
   defp answer(%{script: script}, fun), do: Agent.update(script, fn _ -> fun end)
 
   defp until(fun, attempts \\ 250) do
@@ -598,7 +615,9 @@ defmodule ExOS.Web.GovernedReadTest do
     test "is readable for its caller alone, without a host entry", %{key: key} do
       policy([grant()])
       paths = ["/executions", "/activity?after=0", "/journal"]
-      for path <- paths, do: assert(look(key, path).status == 403)
+      # The policy names the caller, who has nothing yet.
+      for {path, list} <- Enum.zip(paths, ["executions", "events", "entries"]),
+          do: assert(json_response(look(key, path), 200)[list] == [])
 
       body = body("incus_instance_get", @get)
       %{"execution_id" => id} = json_response(submit(key, body), 202)
@@ -641,8 +660,16 @@ defmodule ExOS.Web.GovernedReadTest do
       assert core["stage"] == "succeeded"
       Application.delete_env(:exos, Executions)
 
+      # An execution of core opens nothing for a caller whom the policy does not name.
+      policy([], 2)
+
       for path <- ["/executions", "/executions/" <> core["execution_id"], "/journal"],
           do: assert(look(key, path, owner).status == 403)
+
+      policy([grant(%{"principals" => ["owner"]})], 3)
+      assert look(key, "/executions/" <> core["execution_id"], owner).status == 404
+      assert json_response(look(key, "/executions", owner), 200)["executions"] == []
+      assert json_response(look(key, "/journal", owner), 200)["entries"] == []
 
       governed = json_response(submit(key, body("incus_instance_get", @get), owner), 202)
       page = json_response(look(key, "/executions", owner), 200)
@@ -727,9 +754,7 @@ defmodule ExOS.Web.GovernedReadTest do
     test "a provider that is away gets nothing", %{key: key, entry: entry, server: server} do
       policy([grant()])
       # Its last check still counts, but nobody listens any more.
-      interval = :sys.get_state(Providers).interval
-      :sys.replace_state(Providers, &%{&1 | interval: 60_000})
-      Process.sleep(3 * interval)
+      directory = pause_checks()
       ProviderFixture.stop(entry, server)
       conn = submit(key, body("incus_instance_get", @get))
       assert %{"stage" => "failed", "error" => error} = json_response(conn, 404)
@@ -737,6 +762,7 @@ defmodule ExOS.Web.GovernedReadTest do
       assert [{_, %{"code" => "unavailable"}}] = entries("capability_outcome")
 
       # The next check withdraws it.
+      :sys.replace_state(Providers, &%{&1 | directory: directory})
       send(Providers, :check)
       until(fn -> Providers.status()["exos-incus"] != :active end)
       assert listed(key) == []

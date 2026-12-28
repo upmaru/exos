@@ -234,6 +234,28 @@ defmodule ExOS.PolicyTest do
     end
   end
 
+  test "a caller is named if every document grants it one same operation" do
+    caller = %{gateway: "macus", principal: "agent:claude", target: target()}
+    [list, get] = ["incus_instance_list", "incus_instance_get"]
+    some = &%{"grants" => Enum.map(&1, fn more -> grant(more) end)}
+
+    for {baseline, owner, named} <- [
+          {[%{"operations" => [list, get]}], [%{"operations" => [get]}], true},
+          {[%{"operations" => [list]}], [%{"operations" => [get]}], false},
+          {[%{"operations" => [get]}], [], false},
+          {[%{"operations" => [get], "principals" => ["agent:pi"]}], [%{"operations" => [get]}],
+           false}
+        ] do
+      documents = %{baseline: some.(baseline), owner_grants: some.(owner)}
+      assert Policy.named?(policy(:baseline, documents), caller) == named
+    end
+
+    policy = policy(:standalone)
+    assert Policy.named?(policy, caller)
+    refute Policy.named?(policy, %{caller | principal: "agent:pi"})
+    refute Policy.named?(policy, %{caller | target: "exos-vz-2"})
+  end
+
   describe "new principals of a baseline" do
     defp opened(principals, overrides \\ %{}) do
       policy(:baseline, %{

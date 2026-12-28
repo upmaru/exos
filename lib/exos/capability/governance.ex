@@ -82,6 +82,19 @@ defmodule ExOS.Capability.Governance do
   end
 
   @doc """
+  Whether the active policy grants this caller a governed operation on the target. Raises
+  like `operator_reader?/1`, so that an agent does not take a failed read for a lost grant.
+  """
+  @spec named?(map()) :: boolean()
+  def named?(caller) do
+    case Store.current() do
+      {:ok, policy} -> Policy.named?(policy, Map.take(caller, [:gateway, :principal, :target]))
+      {:error, :policy_unavailable} -> raise Policy.UnavailableError
+      {:error, _} -> false
+    end
+  end
+
+  @doc """
   Whether the active policy lets this caller read all activity on the target, under
   the signed `journal.read` scope. Host configuration can grant the same without it.
 
