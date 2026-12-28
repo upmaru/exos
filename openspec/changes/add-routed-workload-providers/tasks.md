@@ -28,7 +28,7 @@ Start after `establish-nixos-vm-mvp` (as rewritten by upmaru/exos#10) qualifies 
 
 ## 4. Stage 2: Docker
 
-- [ ] 4.1 Create `providers/exos-containers-gateway` with `:opsmaru_containers`, the restricted Docker-project credential, the path table and port activity events. Verification: engine fixture tests, refused bind sources and unsupported endpoints.
+- [ ] 4.1 After the SDK checks inline bodies (`define-gateway-assertions` task 5.6), create `providers/exos-containers-gateway` with `:opsmaru_containers`, the restricted Docker-project credential, the path table and port activity events. Verification: engine fixture tests, refused bind sources and unsupported endpoints.
 - [ ] 4.2 Stage uploads and commit them only after the end record matches. Verification: tests for a match, a mismatch, a truncated body and a missing end record.
 - [ ] 4.3 Run `docker build`, `docker compose up`, `docker run -it`, `docker attach` and an image pull and load through Macus on isolated appliance state. Verification: hardware acceptance record, including journal entries with digests for the binary transfers. Pair with Macus 3.6 and outage check 7.4.
 
