@@ -92,7 +92,7 @@ Core connects to `/provider/observe` of every enabled provider that has a `label
 
 Core journals one record at a time and acknowledges it after the commit. While the journal cannot append, core closes the connection without an acknowledgement, and the provider sends the record again on the next one.
 
-A record that breaks the protocol is acknowledged too, because it would otherwise hold back all later ones. The journal gets a gap with the reason `invalid_record` and the record's `sequence`, if it has one, and nothing else of it. Core can do this only for a message of at most 256 KiB that is a JSON object with a `type` and a whole number as `id`. Any other message ends the connection, so a provider must not store such a record.
+A record that breaks the protocol is acknowledged too, because it would otherwise hold back all later ones. The journal gets a gap with the reason `invalid_record` and the record's `sequence`, if it has one, and nothing else of it. The same gap is stored once, so a second broken record without a `sequence`, or with the same one, leaves no entry of its own. Core can do this only for a message of at most 256 KiB that is a JSON object with a `type` and a whole number as `id`. Any other message ends the connection, so a provider must not store such a record.
 
 Core also accepts these records and fields. `Outcomes` does not send them yet.
 
