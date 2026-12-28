@@ -1,0 +1,47 @@
+defmodule ExOS.Provider.Drain do
+  @moduledoc """
+  Ends the routed requests that are open when the provider stops, so that each has an outcome
+  before the provider exits.
+
+  It is the last child of `ExOS.Provider.Server` and therefore the first to stop, while the
+  store of the outcomes still runs. It has 5 seconds. What is not stored by then is missing,
+  as after a crash.
+  """
+  use GenServer
+
+  @wait_ms 4_500
+
+  def start_link(opts), do: GenServer.start_link(__MODULE__, Keyword.fetch!(opts, :open))
+
+  @impl true
+  def init(open) do
+    Process.flag(:trap_exit, true)
+    :ok = Registry.put_meta(open, :stopping, false)
+    {:ok, open}
+  end
+
+  @impl true
+  def terminate(_, open) do
+    :ok = Registry.put_meta(open, :stopping, true)
+
+    waiting =
+      for {pid, id} <- Registry.lookup(open, :open), into: MapSet.new() do
+        ref = Process.monitor(pid)
+        send(pid, {{pid, id}, :exos_stop})
+        ref
+      end
+
+    wait(waiting, System.monotonic_time(:millisecond) + @wait_ms)
+  end
+
+  # A connection ends once its outcome is reported.
+  defp wait(waiting, until) do
+    if MapSet.size(waiting) > 0 do
+      receive do
+        {:DOWN, ref, :process, _, _} -> waiting |> MapSet.delete(ref) |> wait(until)
+      after
+        max(until - System.monotonic_time(:millisecond), 0) -> :ok
+      end
+    end
+  end
+end

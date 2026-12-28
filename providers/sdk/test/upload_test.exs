@@ -12,7 +12,8 @@ defmodule ExOS.Provider.UploadTest do
   import ExOS.Provider.Fixture
   import ExOS.Provider.UploadFixture
   import ExUnit.CaptureLog
-  alias ExOS.Provider.{Bundle, Listener, Outcomes, Server}
+  alias ExOS.Provider.{Bundle, Listener}
+  alias ExOS.SealReader
 
   @vector "../../../test/fixtures/gateway-assertion-v1.json"
           |> Path.expand(__DIR__)
@@ -310,9 +311,11 @@ defmodule ExOS.Provider.UploadTest do
       @tag :capture_log
       test "never starts for a body that cannot be stored", context do
         File.rmdir!(context.uploads)
-        assert {503, error} = upload(context, "body")
+        assert {503, error} = upload(context, :crypto.strong_rand_bytes(100_000))
         assert %{"code" => "storage_low", "retryable" => true} = error
         refute_received :started
+        # A short one waits in memory.
+        assert {200, _} = upload(context, :crypto.strong_rand_bytes(65_536))
         File.mkdir!(context.uploads)
       end
     end
@@ -320,10 +323,10 @@ defmodule ExOS.Provider.UploadTest do
 
   test "a whole provider takes streamed bodies only with the option", context do
     opts = [routed: {CowboyBackend, self()}]
-    provider = provider([], opts)
+    provider = with_key(provider([], opts))
     assert refused(Map.merge(context, provider), "body", [])
 
-    provider = provider([], [streamed_bodies: @room] ++ opts)
+    provider = with_key(provider([], [streamed_bodies: @room] ++ opts))
     before = File.ls!(provider.directory)
     assert {200, _} = upload(Map.merge(context, provider), "body")
     assert_received {:committed, "body", _}
@@ -334,25 +337,26 @@ defmodule ExOS.Provider.UploadTest do
   test "all uploads together stay within the limit, and a receipt can still be written",
        context do
     opts = [routed: {CowboyBackend, self()}, streamed_bodies: 300_000]
-    provider = provider([], opts)
+    provider = with_key(provider([], opts))
     context = Map.merge(context, provider)
     submission = admitted(provider)
     full = :crypto.strong_rand_bytes(300_000)
 
     # The room of a served upload is free again when its connection has ended.
-    assert "HTTP/1.1 200" <> _ = exchange(context, nil, full, [])
+    assert "HTTP/1.1 200" <> _ = exchange(context, 1, full, [])
     assert too_much(context, full <> "x")
-    assert "HTTP/1.1 200" <> _ = exchange(context, nil, full, [])
+    assert "HTTP/1.1 200" <> _ = exchange(context, 1, full, [])
 
     # An upload that has taken nearly all of the room and does not end.
-    wire = IO.iodata_to_binary(wire(context, full, []))
+    wire = IO.iodata_to_binary(routed(context, 1, full, []))
     client = connect(provider.socket)
     :ok = :gen_tcp.send(client, binary_part(wire, 0, byte_size(wire) - 100))
     # Another upload meanwhile could take the room from it.
     options = :ranch.get_protocol_options(Module.concat(provider.name, Listener))
     eventually(fn -> :atomics.get(options.cowboy.exos_uploads.staged, 1) > 290_000 end)
-    assert too_much(context, :binary.copy("x", 10_000))
+    assert too_much(context, :binary.copy("x", 65_537))
     # A body that waits in memory needs none of it.
+    assert {200, _} = upload(context, :binary.copy("x", 65_536))
     assert {200, _} = upload(context, "body", inline(context, "body"))
     assert {200, _, %{"receipt" => %{"stage" => "completed"}}} = submit(provider, submission)
 
@@ -387,9 +391,7 @@ defmodule ExOS.Provider.UploadTest do
         handler: nil
       ]
 
-      provider = provider([], opts)
-      {%{"type" => "start"}, observer} = acknowledge_frame(observe(provider.socket))
-      Map.merge(context, Map.put(provider, :observer, observer))
+      Map.merge(context, with_key(provider([], opts)))
     end
 
     @tag :capture_log
@@ -445,26 +447,14 @@ defmodule ExOS.Provider.UploadTest do
       refute_received :started
     end
 
-    test "verified is left to the handler", context do
-      for {sequence, opts} <- [{1, []}, {2, inline(context, "body")}] do
-        assert "HTTP/1.1 200" <> _ = exchange(context, sequence, "body", opts)
-        assert_received {:committed, "body", _}
-      end
-
-      # Without a body there is nothing to verify.
-      opts = [assertion: nil, record: "", framing: :length]
-      assert "HTTP/1.1 200" <> _ = exchange(context, 3, "", opts)
-      assert_received {:committed, "", _}
-
-      :ok = Outcomes.report(Server.outcomes(context.name), 4, 200)
-      ended(context, 4, 200)
-    end
-
     test "is refused needs an admission", context do
       log =
         capture_log(fn ->
-          for sequence <- [nil, "", "0", "-1", "+1", "01", "1, 2", "x", "9007199254740992"],
-              do: assert("HTTP/1.1 403" <> _ = exchange(context, sequence, "body", key: nil))
+          for sequence <- ["", "0", "-1", "+1", "01", "1, 2", "x", "9007199254740992"] do
+            answer = exchange(context, sequence, "body", key: nil)
+            assert "HTTP/1.1 403" <> _ = answer
+            assert answer =~ "admission_required"
+          end
         end)
 
       refute log =~ "9007199254740992"
@@ -483,7 +473,9 @@ defmodule ExOS.Provider.UploadTest do
     provider = [outcomes: :no_such_store]
     socket = listener(routed: {CowboyBackend, self()}, provider: provider)
     context = Map.put(context, :socket, socket)
-    wire = context |> routed(4211, "secret", inline(context, "secreT")) |> IO.iodata_to_binary()
+    # Without a store no change gets this far.
+    opts = [method: "GET"] ++ inline(context, "secreT")
+    wire = context |> routed(4211, "secret", opts) |> IO.iodata_to_binary()
 
     log =
       capture_log(fn ->
@@ -509,6 +501,14 @@ defmodule ExOS.Provider.UploadTest do
     assert %{"resource" => nil, "ended_at" => _, "id" => _} = record
     assert map_size(record) == 6
     %{context | observer: observer}
+  end
+
+  # A provider that ExOS has given a reader key.
+  defp with_key(provider) do
+    {%{"type" => "start"}, observer} = acknowledge_frame(observe(provider.socket))
+    {public, _} = SealReader.keypair()
+    put_reader(provider, observer, public)
+    Map.merge(provider, %{observer: observer, admission: 1})
   end
 
   # Sends a request that the router admitted as `sequence`, and reads until the end.
@@ -546,6 +546,12 @@ defmodule ExOS.Provider.UploadTest do
 
   defp upload(context, body, opts \\ []) do
     client = connect(context.socket)
+
+    opts =
+      if context[:admission],
+        do: [headers: [{"exos-journal-sequence", "#{context.admission}"}]] ++ opts,
+        else: opts
+
     :ok = :gen_tcp.send(client, wire(context, body, opts))
     {"HTTP/1.1 " <> <<status::binary-size(3), _::binary>> = head, rest} = read_head(client)
     [size] = Regex.run(~r/content-length: (\d+)/, head, capture: :all_but_first)

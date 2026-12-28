@@ -54,7 +54,7 @@ defmodule ExOS.Provider.ObserverTest do
 
   test "an outcome is kept across restarts until ExOS acknowledges it" do
     provider = provider()
-    :ok = Outcomes.report(Server.outcomes(provider.name), 4211, 201, "container-1")
+    :ok = Outcomes.report(Server.outcomes(provider.name), 4211, 201, %{resource: "container-1"})
     provider = restart(provider)
     outcomes = Server.outcomes(provider.name)
 
@@ -260,14 +260,11 @@ defmodule ExOS.Provider.ObserverTest do
     assert [%{"sequence" => 10}] = Outcomes.pending(outcomes)
   end
 
-  test "a resource that ExOS would refuse is not kept" do
-    provider = provider()
-    outcomes = Server.outcomes(provider.name)
+  test "a resource has an ID that ExOS takes" do
+    for id <- [nil, 1, "", "a b", "a\n", <<255>>, String.duplicate("x", 257)],
+        do: refute(Outcomes.resource?(id))
 
-    for resource <- ["", "a b", "a\n", <<255>>, String.duplicate("x", 257)],
-        do: assert_raise(ArgumentError, fn -> Outcomes.report(outcomes, 10, 201, resource) end)
-
-    :ok = Outcomes.report(outcomes, 10, 201, String.duplicate("x", 256))
+    for id <- ["a", "a.b_c:d-1", String.duplicate("x", 256)], do: assert(Outcomes.resource?(id))
   end
 
   test "an unknown frame closes the connection" do

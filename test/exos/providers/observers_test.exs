@@ -47,8 +47,15 @@ defmodule ExOS.Providers.ObserversTest do
     listener
   end
 
+  # Core says what the reader key is before it reads anything.
+  defp accept(listener) do
+    {socket, head} = shake_hands(listener)
+    assert %{"type" => "reader_key", "reader" => _} = message(socket)
+    {socket, head}
+  end
+
   # Accepts core's connection and answers its handshake as the SDK does.
-  defp accept(listener, change \\ & &1) do
+  defp shake_hands(listener, change \\ & &1) do
     {:ok, socket} = :gen_tcp.accept(listener, 2_000)
     head = read_head(socket, "")
     [_, key] = Regex.run(~r/sec-websocket-key: (\S+)\r\n/, head)
@@ -81,13 +88,27 @@ defmodule ExOS.Providers.ObserversTest do
 
   # The ID in core's next acknowledgement, or what else happened.
   defp acknowledged(socket, timeout \\ 2_000) do
-    with {:ok, <<0x81, 1::1, length::7>>} <- :gen_tcp.recv(socket, 2, timeout),
-         {:ok, <<mask::binary-size(4), masked::binary>>} <- :gen_tcp.recv(socket, 4 + length) do
-      pad = binary_part(:binary.copy(mask, 32), 0, length)
-      %{"type" => "acknowledge", "id" => id} = Jason.decode!(:crypto.exor(masked, pad))
+    with %{} = message <- message(socket, timeout) do
+      %{"type" => "acknowledge", "id" => id} = message
       id
     end
   end
+
+  # The next message of core, or what else happened.
+  defp message(socket, timeout \\ 2_000) do
+    with {:ok, <<0x81, 1::1, length::7>>} <- :gen_tcp.recv(socket, 2, timeout),
+         {:ok, length} <- message_length(socket, length),
+         {:ok, <<mask::binary-size(4), masked::binary>>} <- :gen_tcp.recv(socket, 4 + length) do
+      pad = binary_part(:binary.copy(mask, div(length, 4) + 1), 0, length)
+      Jason.decode!(:crypto.exor(masked, pad))
+    end
+  end
+
+  defp message_length(socket, 126) do
+    with {:ok, <<length::16>>} <- :gen_tcp.recv(socket, 2), do: {:ok, length}
+  end
+
+  defp message_length(_, length), do: {:ok, length}
 
   defp admit(%{private: private, seed: seed}) do
     claims = claims(%{"method" => "POST", "host" => "docker.macus.internal", "path" => "/build"})
@@ -244,6 +265,45 @@ defmodule ExOS.Providers.ObserversTest do
     assert [_] = entries("routed_outcome")
   end
 
+  test "the reader key goes first, and again after each change", context do
+    listener = context.root |> enable() |> listen()
+    observe(context.root)
+    {socket, _} = shake_hands(listener)
+    # A record that is there already waits for it.
+    report(socket, start(1, "first-start-of-it"))
+
+    %{host_id: host, reader: reader} = context.seed
+    key = Base.url_encode64(reader.public_key, padding: false)
+    sent = %{"host_id" => host, "key_id" => reader.key_id, "public_key" => key}
+    assert message(socket) == %{"type" => "reader_key", "reader" => sent}
+    assert acknowledged(socket) == 1
+
+    # The same key again is no change.
+    :ok = Keys.put(context.seed)
+    {other, _} = ExOS.SealReader.keypair()
+
+    :ok =
+      Keys.put(%{context.seed | reader: %{key_id: String.duplicate("a", 64), public_key: other}})
+
+    assert %{"reader" => %{"key_id" => "aaaa" <> _, "public_key" => key}} = message(socket)
+    assert Base.url_decode64!(key, padding: false) == other
+
+    :ok = Keys.put(%{context.seed | reader: nil})
+    assert message(socket) == %{"type" => "reader_key", "reader" => nil}
+
+    # Without a seed there is still none.
+    :ok = Keys.put({:error, :no_seed})
+    report(socket, start(2, "first-start-of-it"))
+    assert acknowledged(socket) == 2
+
+    # A new connection hears it too.
+    :gen_tcp.close(socket)
+    {socket, _} = shake_hands(listener)
+    assert message(socket) == %{"type" => "reader_key", "reader" => nil}
+    :ok = Keys.put(context.seed)
+    assert message(socket) == %{"type" => "reader_key", "reader" => sent}
+  end
+
   test "a restart of either side opens a new connection", context do
     entry = enable(context.root)
     server = observe(context.root)
@@ -310,7 +370,7 @@ defmodule ExOS.Providers.ObserversTest do
           {fn _ -> "HTTP/1.1 101 " end, :no_answer}
         ] do
       task = Task.async(fn -> Observation.run(parsed, opts) end)
-      accept(listener, change)
+      shake_hands(listener, change)
       assert Task.await(task) == reason
     end
 
