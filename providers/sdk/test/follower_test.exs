@@ -61,13 +61,20 @@ defmodule ExOS.Provider.FollowerTest do
     answer(lookup, @done)
     assert %{"stage" => "completed", "result" => %{"status" => "created"}} = ended(provider)
 
-    stages =
-      Enum.map_reduce(1..3, observer, fn _, observer ->
-        {%{"type" => "receipt", "receipt" => receipt}, observer} = read_frame(observer)
-        {receipt["stage"], observer}
-      end)
+    assert reported(observer, 3) == ["claimed", "accepted", "completed"]
+  end
 
-    assert {["claimed", "accepted", "completed"], _} = stages
+  # The stages that the observer is told. Other records may come in between.
+  defp reported(_, 0), do: []
+
+  defp reported(observer, count) do
+    case read_frame(observer) do
+      {%{"type" => "receipt", "receipt" => receipt}, observer} ->
+        [receipt["stage"] | reported(observer, count - 1)]
+
+      {_, observer} ->
+        reported(observer, count)
+    end
   end
 
   @tag capture_log: true
