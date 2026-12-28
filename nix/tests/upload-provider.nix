@@ -40,6 +40,7 @@ assert !admits { exos-one = provider; };
 assert !admits { exos-one = provider // { enable = false; uploadMiB = 8; }; exos-two = provider; };
 assert admits { exos-one = provider // { uploadMiB = 8; }; exos-two = provider; };
 assert refusals { exos-one = provider // { uploadMiB = 8; }; exos-two = without; } == [ ];
+assert refusals { exos-one = without // { enable = false; uploadMiB = 8; }; exos-two = provider; } == [ ];
 assert refusals { exos-one = without // { uploadMiB = 8; }; }
   == [ "services.exos.providers.exos-one.uploadMiB: the package hello does not take uploads." ];
 

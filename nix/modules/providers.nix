@@ -82,7 +82,8 @@ let
           none if no enabled provider has a limit.
 
           The provider has to read the limit. Its package says that it does with
-          `passthru.exosUploads = true`, and other packages are refused here.
+          `passthru.exosUploads = true`. With another package, an enabled provider that has
+          a limit is refused.
         '';
       };
 
