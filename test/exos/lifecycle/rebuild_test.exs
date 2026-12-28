@@ -24,14 +24,15 @@ defmodule ExOS.Lifecycle.RebuildTest do
       )
     end
 
-    assert {:ok, 57} = Journal.verify_chain()
-    assert {:ok, 57} = Replay.rebuild()
+    assert {:ok, 94} = Journal.verify_chain()
+    assert {:ok, 94} = Replay.rebuild()
     :ok
   end
 
   test "a rebuild gives each record its state, version and other values" do
     states = %{
-      "executions" => ~w(denied failed indeterminate not_submitted recorded running succeeded),
+      "executions" =>
+        ~w(awaiting_approval denied failed indeterminate not_submitted recorded running succeeded),
       "capability_approvals" => ~w(approved consumed denied expired pending)
     }
 
@@ -42,7 +43,7 @@ defmodule ExOS.Lifecycle.RebuildTest do
       assert rows |> Enum.map(& &1["current_state"]) |> Enum.uniq() |> Enum.sort() == all
     end
 
-    assert {:ok, 57} = Replay.verify()
+    assert {:ok, 94} = Replay.verify()
   end
 
   test "the feed names the state after each entry" do
@@ -80,7 +81,7 @@ defmodule ExOS.Lifecycle.RebuildTest do
       end)
 
     events = for page <- feed, {name, payload} <- page, do: [name, payload]
-    assert length(events) == 36
+    assert length(events) == 58
     assert events |> Jason.encode!() |> Jason.decode!() == @fixture["feed"]
   end
 end

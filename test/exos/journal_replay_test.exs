@@ -150,6 +150,7 @@ defmodule ExOS.JournalReplayTest do
         Repo.update_all(Execution,
           set: [
             current_state: "not_submitted",
+            reason: "expired",
             lock_version: 2,
             journal_sequence: transition.sequence
           ]

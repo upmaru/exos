@@ -6,6 +6,8 @@ defmodule ExOS.Executions.Submission do
 
   alias ExOS.Nonce
 
+  @type t :: %__MODULE__{}
+
   @doc """
   Parses a submission. The journal may hold its `nonce` only inside sealed content or
   under a digest.

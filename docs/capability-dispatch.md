@@ -2,13 +2,13 @@
 
 Trusted Elixir adapters can describe and invoke registered reads and approved destructive operations through `ExOS.Dispatcher`. The release starts with an empty registry and no grants. See [Linux host inspection](system-inspection.md) for an opt-in host read. The examples below use [read](../test/exos/dispatcher_test.exs) and [deletion](../test/exos/approvals_test.exs) fixtures.
 
-[HTTP execution intake](execution-intake.md) dispatches reads and [independently approved inline writes](execution-intake.md#approved-writes) after committing a unique receipt. It checks both intake and capability grants. Destructive operations still require the trusted local approval flow. The gateway cannot supply an approval in the submission.
+[HTTP execution intake](execution-intake.md) dispatches reads and [independently approved inline writes](execution-intake.md#approved-writes) after committing a unique receipt. For the operations of ExOS core it checks both intake and capability grants, and a destructive one requires the trusted local approval flow. A [governed write](execution-intake.md#governed-writes) needs neither an entry for its caller nor a listed input, and waits for the decision of another principal. No submission can supply an approval.
 
 This page is about the capabilities of ExOS core. A [read of a provider](execution-intake.md#reads-of-a-provider) is not registered here and needs no host grant. It uses the same slots, time limit and journal entries.
 
 ## Register a capability
 
-Implement `ExOS.Capability` and call `ExOS.Capability.Registry.register(MyRead)` from trusted host code. The registry binds the module privately to its validated `descriptor/0`. Return the public fields below. Only `usage` and `governed` are optional.
+Implement `ExOS.Capability` and call `ExOS.Capability.Registry.register(MyRead)` from trusted host code. The registry binds the module privately to its validated `descriptor/0`. Return the public fields below. Only `usage` and `governed` are optional, and `max_input_bytes` belongs to governed writes.
 
 | Field | Contract |
 | --- | --- |
@@ -17,6 +17,7 @@ Implement `ExOS.Capability` and call `ExOS.Capability.Registry.register(MyRead)`
 | `description` | Nonblank public UTF-8 text, at most 1024 bytes. |
 | `usage` | Optional public instructions for [gateway search](catalog.md), up to 2048 bytes of nonblank UTF-8. Leave out private resource names, grants and credentials. ExOS supplies basic calling instructions if omitted. |
 | `governed` | `true` if the [deployment policy](deployment-policy.md) decides on every call. Leave it out otherwise. See [governed operations](#governed-operations). |
+| `max_input_bytes` | The size limit of the input as canonical JSON, from 1 through 1,048,576. A governed destructive operation requires it. No other one can have it. |
 | `input_schema`, `result_schema` | Closed JSON objects as defined below. |
 | `permissions` | One or more distinct scope names. All are required. |
 | `resource_fields` | Distinct names of required string inputs that select resources. Use `[]` explicitly for a resource-independent read. |
@@ -42,9 +43,9 @@ The [Git adapter](package-planning.md#enable-the-git-adapter) requires a `profil
 
 ### Governed operations
 
-An operation that changes or reads through a governed provider declares `governed: true` and implements `plan/2`. Registration refuses one without the other. `plan/2` gets the context and the input, contacts the provider if it has to, and returns what the call would do as the fields of [`ExOS.Policy.Request`](../lib/exos/policy/request.ex) except those about the caller. It must change nothing. It runs in a dispatch slot and within the time limit below. If it fails, takes too long or leaves a field out, the call is refused. The handler does not receive the admitted plan yet, so nothing here proves that it submits exactly that. The [provider contract](../openspec/changes/add-governed-incus-providers/design.md) adds this before any real provider is registered.
+An operation that changes or reads through a governed provider declares `governed: true` and implements `plan/2`. Registration refuses one without the other. `plan/2` gets the context and the input, contacts the provider if it has to, and returns what the call would do as the fields of [`ExOS.Policy.Request`](../lib/exos/policy/request.ex) except those about the caller. It must change nothing. It runs in a dispatch slot and within the time limit below. If it fails, takes too long or leaves a field out, the call is refused. Return `{:error, code}` with a code other than `:unavailable` if the provider answered that it cannot do this. The submitter then learns `plan_refused` instead of `provider_unavailable`. The handler does not receive the admitted plan yet, so nothing here proves that it submits exactly that. The [provider contract](../openspec/changes/add-governed-incus-providers/design.md) adds this before any real provider is registered.
 
-The deployment policy applies on top of everything on this page. The host grants, scopes and resource bindings still decide who may call the operation. A destructive operation still needs an approval, even where the policy would not ask for one. The preview has the resolved plan under `plan`, and the approval counts only while the provider resolves the call to that same plan. The approver needs both a host grant and to be named by the policy, and can approve only what the policy grants at that moment.
+The deployment policy applies on top of the scopes. For a read, the host grants and resource bindings on this page still decide who may call it. A governed write has a [host entry that names no caller](execution-intake.md#governed-writes), only the projects in which the operation is open, and an entry in `ExOS.Dispatcher` has no effect on it. Such a write therefore declares `resource_fields: ["project"]`. The same rule applies to discovery, the intake, local calls and admission. A destructive operation still needs an approval, even where the policy would not ask for one. The preview has the resolved plan under `plan`, and the approval counts only while the provider resolves the call to that same plan. The approver needs both a host grant and to be named by the policy, and can approve only what the policy grants at that moment.
 
 An approver does not see governed requests in the [journal](execution-intake.md#read-the-journal) yet, because the entry does not say which project it is about. An operator does.
 

@@ -161,9 +161,8 @@ defmodule ExOS.Policy do
       {asking, free} = covering |> Enum.concat() |> Enum.split_with(&(&1.approval == :always))
       asked = named(asking)
 
-      covering
-      |> Enum.map(&named/1)
-      |> Enum.reduce(named(free), &MapSet.intersection/2)
+      common(covering)
+      |> MapSet.intersection(named(free))
       |> MapSet.difference(asked)
       |> Enum.sort()
     else
@@ -178,6 +177,8 @@ defmodule ExOS.Policy do
     )
   end
 
+  # The projects that every document names in one of these grants.
+  defp common(grants), do: grants |> Enum.map(&named/1) |> Enum.reduce(&MapSet.intersection/2)
   defp named(grants), do: MapSet.new(Enum.flat_map(grants, & &1.projects))
 
   @doc """
@@ -205,6 +206,19 @@ defmodule ExOS.Policy do
     Enum.all?(layers, fn layer ->
       Enum.any?(layer.grants, &Grant.names?(&1, caller, operation))
     end)
+  end
+
+  @doc """
+  The projects that every document grants this caller for an operation, in ascending byte
+  order. That is enough to submit it there. `evaluate/4` then decides on the plan, and a
+  grant can ask for an approval, unlike in `projects/3`.
+  """
+  @spec granted_projects(t(), map(), String.t()) :: [String.t()]
+  def granted_projects(%__MODULE__{layers: layers}, caller, operation) do
+    layers
+    |> Enum.map(fn layer -> Enum.filter(layer.grants, &Grant.names?(&1, caller, operation)) end)
+    |> common()
+    |> Enum.sort()
   end
 
   @doc "Whether every document lets `principal` read all callers' activity on `target`."

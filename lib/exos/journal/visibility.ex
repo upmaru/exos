@@ -5,7 +5,7 @@ defmodule ExOS.Journal.Visibility do
   | Reader | Entries | Content |
   | --- | --- | --- |
   | Submitter with the host's `read_own` | Their own executions | Their own requests and results |
-  | Any other submitter | Their own executions of provider operations | The same of these |
+  | Any other submitter | Their own governed reads and writes | The same of these |
   | Assigned approver | An approval request they can decide now | With `journal.content.read` |
   | Operator | Every entry on the target | With `journal.content.read` |
 
@@ -104,7 +104,7 @@ defmodule ExOS.Journal.Visibility do
   @doc "Narrows a query to what `ExOS.Executions.Execution.governed?/1` accepts."
   @spec governed(Ecto.Queryable.t()) :: Ecto.Query.t()
   def governed(executions),
-    do: where(executions, [x], fragment("instr(?, '.') = 0", x.operation_id))
+    do: where(executions, [x], not is_nil(x.governed))
 
   @doc "Whether the caller may read the entry's metadata."
   @spec entry?(t(), Entry.t()) :: boolean()

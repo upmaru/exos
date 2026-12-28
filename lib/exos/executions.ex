@@ -3,21 +3,24 @@ defmodule ExOS.Executions do
   Durable single-step intake. A newly recorded capability step also passes
   through the shared dispatcher. Retries can recover only receipt metadata.
 
-  The host configuration lists the exact inputs that a caller may submit. A read of a
-  provider needs no entry there: `ExOS.Providers.Reads` decides from the caller's signed
-  scopes and the deployment policy, and it checks the input before anything is recorded.
+  The host configuration lists the exact inputs that a caller may submit. A governed
+  operation needs no entry for its caller there. The caller's signed scopes and the
+  deployment policy decide, and the input is checked before anything is recorded.
+  `ExOS.Providers.Reads` checks a read and `ExOS.Executions.Write` a write. A write then
+  waits for a decision in `ExOS.Executions.Pending`.
   """
 
   import Ecto.Query
 
   alias ExOS.Admission.Admitted
   alias ExOS.{Capability, Dispatcher, Journal, Repo, UUIDv7}
-  alias ExOS.Executions.{Execution, Submission}
+  alias ExOS.Capability.Approval
+  alias ExOS.Executions.{Execution, Pending, Submission, Unsent, Write}
   alias ExOS.Journal.{Content, Projection, Retention, Visibility}
   alias ExOS.Providers.Reads
 
   @typedoc """
-  A governed read that was refused before anything was recorded. `evidence` is for the
+  A governed operation that was refused before anything was recorded. `evidence` is for the
   journal. `projects` and `more` are for the caller alone.
   """
   @type refusal :: %{
@@ -30,30 +33,110 @@ defmodule ExOS.Executions do
   @spec submit(Admitted.t(), map()) :: {:ok, Execution.t()} | {:error, atom() | refusal()}
   def submit(%Admitted{assertion: assertion} = admission, body) do
     with {:ok, step} <- Submission.parse(body),
-         :ok <- protocol(assertion),
-         read = prepare(assertion, step),
-         {:ok, {:dispatch, execution, work}} <- intake(admission, step, read) do
-      dispatch(admission, execution, step, work)
-    end
-  end
+         :ok <- protocol(assertion) do
+      case intake(admission, step, prepare(assertion, step)) do
+        {:ok, {:dispatch, execution, work}} ->
+          dispatch(admission, execution, step, work)
 
-  # Outside the writer, because checking an input can take a second. The result only counts
-  # for a new receipt: an existing one can be recovered whatever the policy says now.
-  defp prepare(a, step) do
-    if Execution.governed?(step) do
-      caller = caller(a)
+        {:ok, {:await, execution}} ->
+          :ok = Pending.start(assertion, step, execution)
+          current(execution.id)
 
-      case Reads.prepare(caller, step.operation_id, step.contract_version, step.input) do
-        {:ok, read} -> read
-        {:error, %{code: :unknown}} -> nil
-        # The same answer as for an operation that does not exist.
-        {:error, %{code: :unavailable} = refusal} -> %{refusal | code: :execution_forbidden}
-        {:error, refusal} -> refusal
+        # Another delivery of the same write is still being prepared.
+        {:ok, %Execution{governed: "write", current_state: "recorded", id: id}} ->
+          :ok = Pending.settled(id)
+          current(id)
+
+        result ->
+          result
       end
     end
   end
 
+  # Outside the writer, because checking an input can take a second. The result only counts
+  # for a new receipt: an existing one can be recovered whatever the policy says now. It is
+  # a read, `:write`, a refusal, or `nil` for an operation that the host has to list.
+  defp prepare(a, step) do
+    cond do
+      write = Write.contract(step) -> prepare_write(a, step, write)
+      Capability.operation_id?(step.operation_id) -> nil
+      true -> prepare_read(a, step)
+    end
+  end
+
+  defp prepare_write(a, step, contract) do
+    case Write.check(a, step, contract) do
+      :ok -> :write
+      {:error, refusal} -> refusal
+    end
+  end
+
+  defp prepare_read(a, step) do
+    case Reads.prepare(caller(a), step.operation_id, step.contract_version, step.input) do
+      {:ok, read} -> read
+      {:error, %{code: :unknown}} -> nil
+      # The same answer as for an operation that does not exist.
+      {:error, %{code: :unavailable} = refusal} -> %{refusal | code: :execution_forbidden}
+      {:error, refusal} -> refusal
+    end
+  end
+
   defp caller(a), do: Map.take(a, [:gateway, :principal, :target, :scopes])
+
+  @doc "Ends an execution that has not started. One that did start is left alone."
+  @spec close(String.t(), String.t()) :: :ok | {:error, atom()}
+  def close(id, reason) do
+    result =
+      Journal.Writer.run(fn ->
+        now = System.os_time(:millisecond)
+
+        # The time may have run out first. Then that is the reason.
+        with {:ok, execution} <- Unsent.expire(Projection.checked(Execution, id), now),
+             do: Unsent.finish(execution, reason, now)
+      end)
+
+    with {:ok, _} <- result, do: :ok
+  end
+
+  @doc """
+  Ends every governed write that has not started, also one that was approved. Call it at
+  start, before anything is served: the input and the plan were only in memory.
+  """
+  @spec end_lost() :: :ok | {:error, atom()}
+  def end_lost do
+    case Journal.Writer.run(fn -> end_lost_batch() end) do
+      {:ok, 64} -> end_lost()
+      {:ok, _} -> :ok
+      error -> error
+    end
+  end
+
+  defp end_lost_batch do
+    now = System.os_time(:millisecond)
+
+    lost =
+      from x in Execution,
+        where: x.governed == "write" and x.current_state in ["recorded", "awaiting_approval"],
+        limit: 64,
+        select: x.id
+
+    end_each(Repo.all(lost), &Unsent.finish(&1, "restarted", now))
+  end
+
+  defp end_each(ids, finish) do
+    Enum.reduce_while(ids, {:ok, length(ids)}, fn id, count ->
+      case finish.(Projection.checked(Execution, id)) do
+        {:ok, _} -> {:cont, count}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp current(id) do
+    Journal.Writer.run(fn ->
+      Unsent.expire(Projection.checked(Execution, id), System.os_time(:millisecond))
+    end)
+  end
 
   # Only a new receipt needs room and the sealed request. Without them an existing one
   # can still be recovered.
@@ -77,7 +160,7 @@ defmodule ExOS.Executions do
   defp dispatch(%Admitted{assertion: a} = admission, execution, step, %Reads{} = read) do
     case Dispatcher.dispatch_read(caller(a), read, step.nonce, execution.id, a.deadline) do
       {:error, %{code: :journal_unavailable}} -> {:error, :journal_unavailable}
-      {:error, _} -> fetch(admission, execution.id)
+      {:error, _} -> recorded(admission, execution.id)
       {:ok, %{result: result}} -> release_read(admission, execution, result)
     end
   end
@@ -91,14 +174,14 @@ defmodule ExOS.Executions do
         {:error, :journal_unavailable}
 
       {:error, _} ->
-        fetch(admission, execution.id)
+        recorded(admission, execution.id)
 
       {:ok, %{result: result}} ->
-        with {:ok, receipt} <- fetch(admission, execution.id),
+        with {:ok, receipt} <- recorded(admission, execution.id),
              true <- Dispatcher.readable?(caller, step, approval) and live?.() do
           {:ok, %{receipt | result: result}}
         else
-          false -> {:error, :execution_forbidden}
+          false -> {:error, :execution_not_readable}
           error -> error
         end
     end
@@ -106,17 +189,24 @@ defmodule ExOS.Executions do
 
   # An admitted read completes under the policy that admitted it, so only time can end it.
   defp release_read(%Admitted{assertion: a} = admission, execution, result) do
-    with {:ok, receipt} <- fetch(admission, execution.id) do
+    with {:ok, receipt} <- recorded(admission, execution.id) do
       if a.deadline > System.os_time(:millisecond),
         do: {:ok, %{receipt | result: result}},
-        else: {:error, :execution_forbidden}
+        else: {:error, :execution_not_readable}
     end
+  end
+
+  # `execution_forbidden` would say that nothing is recorded.
+  defp recorded(admission, id) do
+    with {:error, code} when code in [:execution_forbidden, :execution_not_found] <-
+           fetch(admission, id),
+         do: {:error, :execution_not_readable}
   end
 
   defp authorized?(a, step, approval) do
     grants = grants(a)
 
-    can_read(a, grants) == :ok and can_submit?(a, step, grants) and
+    can_read?(a, grants) and can_submit?(a, step, grants) and
       binding(a, step, grants) == approval
   end
 
@@ -138,7 +228,7 @@ defmodule ExOS.Executions do
          %Execution{} = execution <-
            Projection.checked(Execution, id),
          true <- Visibility.execution?(access, execution) do
-      current(execution, now)
+      Unsent.expire(execution, now)
     else
       {:error, _} = error -> error
       _ -> {:error, :execution_not_found}
@@ -147,11 +237,11 @@ defmodule ExOS.Executions do
 
   @doc "Whether the signed caller can currently read its own execution history."
   def readable?(assertion) do
-    protocol(assertion) == :ok and can_read(assertion, grants(assertion)) == :ok
+    protocol(assertion) == :ok and can_read?(assertion, grants(assertion))
   end
 
   @doc """
-  Whether the signed caller has executions of provider operations. It may always read
+  Whether the signed caller has governed executions. It may always read
   these, without the own-history grant that `readable?/1` asks for.
   """
   def governed_readable?(assertion) do
@@ -192,28 +282,16 @@ defmodule ExOS.Executions do
     end
   end
 
-  defp can_read(a, grants) do
-    if "executions.read" in a.scopes and Map.get(grants, :read_own) == true,
-      do: :ok,
-      else: {:error, :execution_forbidden}
-  end
+  defp can_read?(a, grants),
+    do: "executions.read" in a.scopes and Map.get(grants, :read_own) == true
 
-  # A provider's operation needs no own-history grant.
-  defp can_recover(a, step, grants) do
-    if Execution.governed?(step) and "executions.read" in a.scopes,
-      do: :ok,
-      else: can_read(a, grants)
-  end
-
-  defp record(%Admitted{assertion: a, journal_sequence: sequence}, step, read, request) do
-    grants = grants(a)
+  # What is recorded comes before every permission, so a refusal says that nothing is.
+  defp record(%Admitted{assertion: a} = admission, step, work, request) do
     now = System.os_time(:millisecond)
 
-    with :ok <- can_recover(a, step, grants),
-         :ok <- check_clock(now) do
+    with :ok <- check_clock(now) do
       case Projection.dispatch(a.gateway, step.dispatch_id) do
-        nil when is_nil(read) -> create(a, sequence, step, request, grants, now)
-        nil -> create_read(a, sequence, step, request, read, now)
+        nil -> create(admission, step, work, request, now)
         :expired -> {:error, :dispatch_conflict}
         execution -> recover(execution, a, now)
       end
@@ -231,60 +309,77 @@ defmodule ExOS.Executions do
   end
 
   defp recover(execution, a, now) do
-    if execution.principal == a.principal and execution.target == a.target and
-         execution.request_sha256 == a.body.sha256 do
-      current(execution, now)
-    else
-      {:error, :dispatch_conflict}
+    cond do
+      execution.principal != a.principal or execution.target != a.target or
+          execution.request_sha256 != a.body.sha256 ->
+        {:error, :dispatch_conflict}
+
+      # The host has no entry for the caller of a governed write.
+      execution.governed && "executions.read" in a.scopes ->
+        Unsent.expire(execution, now)
+
+      can_read?(a, grants(a)) ->
+        Unsent.expire(execution, now)
+
+      true ->
+        {:error, :execution_not_readable}
     end
   end
 
   @doc """
-  Closes receipts whose deadline passed before any work started. Without a caller who
-  asks for them they would stay open, and retention keeps what is open.
+  Closes receipts that can no longer start. Without a caller who asks for them they would
+  stay open, and retention keeps what is open.
   """
   def close_expired do
     now = System.os_time(:millisecond)
 
     case Journal.Writer.run(fn -> close_batch(now) end) do
-      {:ok, 64} -> close_expired()
+      {:ok, count} when count >= 64 -> close_expired()
       {:ok, _} -> :ok
       error -> error
     end
   end
 
   defp close_batch(now) do
-    expired =
+    recorded =
       from x in Execution,
         where: x.current_state == "recorded" and x.deadline <= ^now,
         order_by: x.deadline,
         limit: 64,
         select: x.id
 
-    with :ok <- check_clock(now) do
-      ids = Repo.all(expired)
-      close = &current(Projection.checked(Execution, &1), now)
-      Enum.find_value(ids, {:ok, length(ids)}, &with({:ok, _} <- close.(&1), do: nil))
+    waiting =
+      from x in Execution,
+        join: a in Approval,
+        on: a.id == x.id,
+        where: x.current_state == "awaiting_approval" and a.expires_at <= ^now,
+        limit: 64,
+        select: x.id
+
+    # Expiry is terminal. The entry keeps a clock correction from reopening a receipt that
+    # a caller saw close.
+    with :ok <- check_clock(now),
+         do: end_each(Repo.all(recorded) ++ Repo.all(waiting), &Unsent.expire(&1, now))
+  end
+
+  defp permitted(a, step, nil, grants) do
+    if can_read?(a, grants) and can_submit?(a, step, grants),
+      do: :ok,
+      else: {:error, :execution_forbidden}
+  end
+
+  defp permitted(a, _, work, _) do
+    cond do
+      ["executions.submit", "executions.read"] -- a.scopes != [] -> {:error, :execution_forbidden}
+      governed(work) -> :ok
+      true -> {:error, work}
     end
   end
 
-  # Expiry is terminal. Persist the observation with its event so a clock
-  # correction cannot resurrect a receipt that a caller saw close.
-  defp current(%Execution{current_state: "recorded", deadline: deadline} = e, now)
-       when deadline <= now do
-    kind = "execution_not_submitted"
-    metadata = %{"execution_id" => e.id, "step_id" => e.step_id, "deadline" => deadline}
-    attrs = Map.take(e, [:gateway, :principal, :target])
-    attrs = Map.merge(attrs, %{kind: kind, metadata: metadata})
-    append = fn -> Journal.append_in_transaction(attrs, now) end
-
-    case Projection.move(e, kind, metadata, append) do
-      {:ok, {closed, _}} -> {:ok, closed}
-      _ -> {:error, :journal_unavailable}
-    end
-  end
-
-  defp current(execution, _now), do: {:ok, execution}
+  # The kind of governed work, or `nil` for a refusal and for any other operation.
+  defp governed(:write), do: "write"
+  defp governed(%Reads{}), do: "read"
+  defp governed(_), do: nil
 
   defp can_submit?(a, step, grants) do
     allowed = {step.operation_id, step.contract_version, step.input}
@@ -305,35 +400,33 @@ defmodule ExOS.Executions do
     end
   end
 
-  defp create(a, sequence, step, request, grants, now) do
-    cond do
-      a.deadline <= now ->
-        {:error, :assertion_expired}
+  defp create(%{assertion: %{deadline: deadline}}, _, _, _, now) when deadline <= now,
+    do: {:error, :assertion_expired}
 
-      not can_submit?(a, step, grants) ->
-        {:error, :execution_forbidden}
+  defp create(%{assertion: a, journal_sequence: sequence}, step, work, request, now) do
+    grants = grants(a)
 
-      match?({:error, _}, request) ->
-        request
-
-      true ->
-        persist(a, sequence, step, request, now, binding(a, step, grants))
+    with :ok <- permitted(a, step, work, grants),
+         {:ok, sealed} <- request(request),
+         {:ok, execution} <- persist(a, sequence, step, {sealed, governed(work)}, now) do
+      {:ok, next(execution, a, step, work, grants)}
     end
   end
 
-  # `read` is prepared, or says why it is refused.
-  defp create_read(a, sequence, step, request, read, now) do
-    cond do
-      a.deadline <= now -> {:error, :assertion_expired}
-      "executions.submit" not in a.scopes -> {:error, :execution_forbidden}
-      not is_struct(read, Reads) -> {:error, read}
-      match?({:error, _}, request) -> request
-      true -> persist(a, sequence, step, request, now, read)
-    end
+  defp request({:error, _} = refusal), do: refusal
+  defp request(sealed), do: {:ok, sealed}
+
+  # What follows once the receipt has committed.
+  defp next(execution, _, _, :write, _), do: {:await, execution}
+  defp next(execution, _, _, %Reads{} = read, _), do: {:dispatch, execution, read}
+
+  defp next(execution, a, step, nil, grants) do
+    if Capability.operation_id?(step.operation_id),
+      do: {:dispatch, execution, binding(a, step, grants)},
+      else: execution
   end
 
-  # `work` is a read, or the approval of a core operation if it has one.
-  defp persist(a, sequence, step, request, now, work) do
+  defp persist(a, sequence, step, {request, governed}, now) do
     id = UUIDv7.generate()
 
     metadata = %{
@@ -346,17 +439,14 @@ defmodule ExOS.Executions do
     }
 
     receipt = Map.merge(metadata, %{"request_sha256" => a.body.sha256, "deadline" => a.deadline})
+    receipt = if governed, do: Map.put(receipt, "governed", governed), else: receipt
     attrs = Map.take(a, [:gateway, :principal, :target])
     submitted = Map.merge(attrs, %{kind: "request", metadata: metadata, content: request})
     recorded = Map.merge(attrs, %{kind: "execution_recorded", metadata: receipt})
 
     with {:ok, _} <- Journal.append_in_transaction(submitted, now),
          {:ok, _} <- Journal.append_in_transaction(recorded, now) do
-      receipt = Repo.insert!(Projection.load(Execution, id))
-
-      if is_struct(work, Reads) or Capability.operation_id?(step.operation_id),
-        do: {:ok, {:dispatch, receipt, work}},
-        else: {:ok, receipt}
+      {:ok, Repo.insert!(Projection.load(Execution, id))}
     else
       {:error, :reader_key_changed} = changed -> changed
       _ -> {:error, :journal_unavailable}
