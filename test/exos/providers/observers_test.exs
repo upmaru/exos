@@ -201,8 +201,12 @@ defmodule ExOS.Providers.ObserversTest do
         report(socket, Map.put(outcome(1, broken), "more", "a-secret"))
         report(socket, Map.put(outcome(2, broken), "more", "a-secret"))
         report(socket, %{"type" => "a-secret", "id" => 3})
-        report(socket, outcome(4, valid))
-        assert for(_ <- 1..4, do: acknowledged(socket)) == [1, 2, 3, 4]
+        report(socket, %{"type" => "a-secret", "id" => 4})
+        # The largest ID that core takes.
+        report(socket, outcome(9_007_199_254_740_991, valid))
+
+        assert for(_ <- 1..5, do: acknowledged(socket)) ==
+                 [1, 2, 3, 4, 9_007_199_254_740_991]
       end)
 
     gap = %{
@@ -293,6 +297,9 @@ defmodule ExOS.Providers.ObserversTest do
           {text.("[]"), :invalid_message},
           {text.(~s({"type":"start"})), :invalid_message},
           {text.(~s({"type":"start","id":"1"})), :invalid_message},
+          {text.(~s({"type":"start","id":-1})), :invalid_message},
+          {text.(~s({"type":"start","id":9007199254740992})), :invalid_message},
+          {text.(~s({"type":"start","id":1#{String.duplicate("0", 90)}})), :invalid_message},
           {<<0x81, 127, 262_145::64>>, :invalid_message},
           {<<0x88, 0>>, :closed},
           {"", :silent}

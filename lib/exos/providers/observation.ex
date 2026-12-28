@@ -17,6 +17,8 @@ defmodule ExOS.Providers.Observation do
 
   # Two bodies of 64 KiB, sealed and in base64url, and the rest of a record.
   @max_message 262_144
+  # The largest whole number that every JSON reader takes. An acknowledgement repeats the ID.
+  @max_id 9_007_199_254_740_991
 
   @type reason :: Client.failure() | :closed | :silent | :invalid_message | :journal_unavailable
 
@@ -58,7 +60,7 @@ defmodule ExOS.Providers.Observation do
       {:ok, %{"type" => "receipt"}} ->
         :ok
 
-      {:ok, %{"type" => _, "id" => id} = record} when is_integer(id) ->
+      {:ok, %{"type" => _, "id" => id} = record} when id in 0..@max_id ->
         with {:ok, _} <- journal(provider, record),
              do: send_frame(socket, :text, Jason.encode!(%{type: "acknowledge", id: id}))
 
