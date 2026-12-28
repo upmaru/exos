@@ -3,27 +3,17 @@ defmodule ExOS.Incus.Instances do
   What agents see of the instances in a project.
 
   An instance's configuration can hold passwords, and an agent passes what it reads to
-  its model. So only the values listed here leave the provider. Everything else is named
-  in the instance's `omitted`, also what a later Incus adds.
+  its model. So only the values that `ExOS.Incus.Values` lists leave the provider.
+  Everything else is named in the instance's `omitted`, also what a later Incus adds.
   """
-  alias ExOS.Incus.Backend
+  alias ExOS.Incus.{Backend, Values}
 
   # The largest result, as JSON. The provider protocol allows no more.
   @max_bytes 262_144
 
-  # Keys of `config` and `expanded_config` that begin like this.
-  @config ~w(boot. image. limits. security.)
-
-  # Keys of an entry in `devices` and `expanded_devices`.
-  @device ~w(type name path pool size readonly network nictype parent hwaddr ipv4.address
-             ipv6.address listen connect)
-
   # Fields of an instance that hold no configuration.
   @fields ~w(architecture created_at description disk_only ephemeral last_used_at location
              name profiles project restore stateful status status_code type)
-
-  @doc "The configuration keys, by their beginning, and device options with their values."
-  def returned, do: {@config, @device}
 
   @doc "The largest result of a read in bytes."
   def max_bytes, do: @max_bytes
@@ -89,22 +79,10 @@ defmodule ExOS.Incus.Instances do
 
   # The values of one part of an instance that are shown, and the names of the others.
   defp part(field, values) when field in ["config", "expanded_config"],
-    do: split(values || %{}, &String.starts_with?(&1, @config))
+    do: Values.config(values)
 
-  defp part(field, devices) when field in ["devices", "expanded_devices"] do
-    Enum.reduce(devices || %{}, {%{}, %{}}, fn {name, options}, {shown, omitted} ->
-      {kept, names} = split(options || %{}, &(&1 in @device))
-      omitted = if names == [], do: omitted, else: Map.put(omitted, name, names)
-      {Map.put(shown, name, kept), omitted}
-    end)
-  end
+  defp part(field, devices) when field in ["devices", "expanded_devices"],
+    do: Values.devices(devices)
 
   defp part(_, _), do: :unknown
-
-  defp split(values, known?) do
-    {kept, rest} =
-      Map.split_with(values, fn {key, value} -> known?.(key) and is_binary(value) end)
-
-    {kept, rest |> Map.keys() |> Enum.sort()}
-  end
 end

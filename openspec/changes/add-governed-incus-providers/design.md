@@ -414,7 +414,8 @@ An approver finds a waiting request in the feed or in the `GET /executions` snap
   "operation_id": "incus_instance_create", "contract_version": "1", "effects": "destructive",
   "approval_id": "ex_42", "expires_at": 1798335374543,
   "preview": {
-    "project": "agents", "name": "build-42", "type": "container", "start": true,
+    "project": "agents", "name": "build-42", "description": "Nightly build",
+    "type": "container", "start": true, "ephemeral": false,
     "image": { "remote": "images", "fingerprint": "…" },
     "profiles": ["default"], "networks": ["agents0"],
     "config": { "limits.cpu": "2", "limits.memory": "1GiB" },
@@ -426,6 +427,7 @@ An approver finds a waiting request in the feed or in the `GET /executions` snap
 ```
 
 - **Values that may be passwords are named, not shown.** `config` and `devices` are the expanded ones, and follow the rule for [reads](#9-read-instances-without-a-plan-or-receipt): known harmless keys have their value, and `omitted` names all others. The path of a host directory or device is shown as well, because the policy judges it.
+- **The description is shown as the agent wrote it**, as in a read. `ephemeral` says that Incus deletes the instance when it stops.
 - **The agent's input is not in the preview.** Today's preview of a governed write has the complete input, and with it every password that the agent sent. It also has the provider's digest of the plan. That is a plain SHA-256, so a reader could test a guess at a password with it. Both go.
 - **`plan_sha256` still covers everything**: the complete input and plan with the hidden values, the preview, the requester, the execution and the expiry. What starts is what was approved, also where the approver saw only a name. It is keyed, so it confirms no guess. It is the only plan digest that a gateway, the feed or the journal gets.
 - **The provider makes the preview.** `POST /provider/plans` returns it beside `plan`, `digest`, `effects` and `guard`, so ExOS core needs no list of Incus keys. A provider that returns none gets no approval request.

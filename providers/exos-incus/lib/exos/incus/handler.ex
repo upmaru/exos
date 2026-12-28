@@ -7,7 +7,7 @@ defmodule ExOS.Incus.Handler do
   """
   @behaviour ExOS.Provider.Handler
 
-  alias ExOS.Incus.{Backend, Host, Instances}
+  alias ExOS.Incus.{Backend, Host, Instances, Preview}
   alias ExOS.Provider.Context
   alias Opsmaru.Incus
   alias Opsmaru.Incus.Operations.{Composite, InstancePlan}
@@ -24,7 +24,9 @@ defmodule ExOS.Incus.Handler do
   def prepare("incus_instance_create", input, context) do
     with {:ok, client} <- authorized(context, Map.get(input, "project", "default")),
          {:ok, prepared} <- InstancePlan.prepare(input, options(client, context)) do
-      {:ok, %{plan: prepared["plan"], digest: prepared["digest"], effects: prepared["effects"]}}
+      %{"plan" => plan, "digest" => digest, "effects" => effects} = prepared
+      preview = Preview.create(plan, effects)
+      {:ok, %{plan: plan, digest: digest, effects: effects, preview: preview}}
     else
       {:error, reason} -> {:error, refusal(reason)}
     end

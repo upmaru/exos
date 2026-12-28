@@ -22,6 +22,29 @@ A plan holds the full fingerprint of the image and the contents of the profiles.
 
 Only images in the host's own store can be used. Image remotes are not supported yet.
 
+## What the approver sees
+
+With the plan of a create, the provider returns a `preview`. ExOS core will show it to the person who approves. It describes the instance as Incus would get it, with the settings of its profiles.
+
+```json
+{
+  "project": "agents", "name": "build-42", "description": "Nightly build",
+  "type": "container", "start": true, "ephemeral": false,
+  "image": {"remote": "local", "fingerprint": "…"},
+  "profiles": ["default"], "networks": ["agents0"],
+  "config": {"limits.cpu": "2", "limits.memory": "1GiB"},
+  "devices": {"root": {"type": "disk", "path": "/", "pool": "default"}},
+  "restricted": {"config": [], "devices": []},
+  "omitted": {"config": ["environment.DB_PASSWORD"], "devices": {}}
+}
+```
+
+- **Values that may be passwords are named, not shown.** `config` and `devices` have the values that a [read](#what-a-read-returns) returns. `omitted` names every other key.
+- **A path on the host is shown**, also when it is the `source` of a device. Any other `source`, such as a storage volume, is only named.
+- **The description is shown as the agent wrote it.** Do not put secrets there. `ephemeral` says that Incus deletes the instance when it stops.
+- **`restricted`** names each setting that `opsmaru_incus` calls restricted. Some of them, such as `raw.lxc`, are also in `omitted`. The approver could then not see what they approve, so ExOS must not ask for that approval.
+- **The digest of the plan covers all of it**, also the values that are not shown.
+
 ## What a read returns
 
 A read acts in the one project that its input names. It returns Incus's own record, with these differences:

@@ -6,7 +6,7 @@ defmodule ExOS.Incus.Contracts do
   names in `omitted` what it leaves out, and has no ETag. Only the operations listed here
   are taken from it. A change of a schema needs a new contract version.
   """
-  alias ExOS.Incus.Instances
+  alias ExOS.Incus.{Instances, Values}
   alias Opsmaru.Incus.Operations.Composite
 
   @versions %{
@@ -92,7 +92,7 @@ defmodule ExOS.Incus.Contracts do
   end
 
   defp omitted do
-    {config, device} = Instances.returned()
+    {config, device} = Values.shown()
 
     "Configuration values are returned only for keys that begin with " <>
       "#{Enum.join(config, ", ")}, and in devices only for #{Enum.join(device, ", ")}. " <>

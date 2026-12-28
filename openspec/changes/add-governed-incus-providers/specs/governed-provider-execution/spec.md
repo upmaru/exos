@@ -647,7 +647,7 @@ For governed executions the ExOS database SHALL be the authoritative record of t
 
 ### Requirement: Approval preview
 
-The provider SHALL return, with the plan of a governed write, a preview for the approver. For `incus_instance_create` it SHALL hold the project, name, type, start flag, image remote and full fingerprint, profiles, networks, and the expanded config and devices. It SHALL mark every restricted config key and device, and SHALL show the path of a host directory or device. Other config keys and device options SHALL follow “Configuration values in reads”: values only for the listed ones, and every other key by name in `omitted`.
+The provider SHALL return, with the plan of a governed write, a preview for the approver. For `incus_instance_create` it SHALL hold the project, name, description, type, start flag, ephemeral flag, image remote and full fingerprint, profiles, networks, and the expanded config and devices. It SHALL mark every restricted config key and device, and SHALL show the path of a host directory or device. Other config keys and device options SHALL follow “Configuration values in reads”: values only for the listed ones, and every other key by name in `omitted`.
 
 ExOS SHALL seal the preview with the requester, target, operation, contract version and expiry as the content of the approval request. It SHALL NOT include the submitted input or a value that `omitted` names. No scope or grant SHALL change this.
 
