@@ -55,6 +55,9 @@ defmodule ExOS.Incus.ScriptedIncus do
   def finish(incus, status \\ 200),
     do: change(incus, [:operations, @operation], {:ended, status, now()})
 
+  @doc "Ends the operation during the next wait, whose connection stays open without an answer."
+  def finish_silently(incus), do: change(incus, [:operations, @operation], :stalls)
+
   @doc "How often Incus was asked to wait for the operation."
   def waits(incus) do
     Enum.count(requests(incus), fn {_, path, query, _} ->
@@ -191,11 +194,21 @@ defmodule ExOS.Incus.ScriptedIncus do
   defp wait(_, _, state, _), do: state
 
   defp wait_until(id, state, agent, deadline) do
-    if state.operations[id] == :running and now() < deadline do
-      Process.sleep(10)
-      wait_until(id, Agent.get(agent, & &1), agent, deadline)
-    else
-      state
+    case state.operations[id] do
+      :stalls ->
+        finish(%{agent: agent})
+        Process.sleep(:infinity)
+
+      :running ->
+        if now() < deadline do
+          Process.sleep(10)
+          wait_until(id, Agent.get(agent, & &1), agent, deadline)
+        else
+          state
+        end
+
+      _ ->
+        state
     end
   end
 

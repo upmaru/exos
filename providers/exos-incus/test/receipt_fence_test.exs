@@ -81,7 +81,7 @@ defmodule ExOS.Incus.ReceiptFenceTest do
       assert %{"status" => unquote(result), "operation" => %{"err" => _}} = receipt["result"]
 
       # Incus was asked to wait, for less time than the request had.
-      assert Enum.any?(waited(incus), &(String.to_integer(&1["timeout"]) in 1..4))
+      assert Enum.any?(waited(incus), &(String.to_integer(&1["timeout"]) in 2..4))
       assert length(Incus.writes(incus)) == 1
     end
   end
@@ -286,6 +286,13 @@ defmodule ExOS.Incus.ReceiptFenceTest do
       assert stored(provider)["stage"] == "accepted"
       Incus.finish(incus)
       ends_as(provider, "completed")
+      assert length(Incus.writes(incus)) == 1
+    end
+
+    test "gives up a silent connection before Incus forgets the end", %{incus: incus} do
+      {provider, _} = followed(incus)
+      Incus.finish_silently(incus)
+      assert %{"result" => %{"status" => "completed"}} = ends_as(provider, "completed")
       assert length(Incus.writes(incus)) == 1
     end
 

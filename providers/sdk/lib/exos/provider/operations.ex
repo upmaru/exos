@@ -9,8 +9,10 @@ defmodule ExOS.Provider.Operations do
   @submission ~w(contract_version execution_id generation guard operation_id plan policy provider restricted step_id target)
   @max_restricted 256
   @max_result 524_288
-  # The longest that a lookup without a caller may take.
-  @follow_ms 60_000
+  # The longest that a lookup without a caller may take. Its connection can stall just when
+  # the work ends. Incus forgets the end after five seconds, so the next lookup, which
+  # follows after a pause of one second, has to start before that.
+  @follow_ms 3_000
 
   def plan(config, envelope, body) do
     with {:ok, _} <- requested(config, body, &planned/1), do: prepare(config, envelope, body)

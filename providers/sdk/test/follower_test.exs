@@ -56,7 +56,8 @@ defmodule ExOS.Provider.FollowerTest do
     assert stage(submit(provider, admitted(provider))) == "accepted"
     {lookup, context} = asked()
     assert %{execution_id: "exec-1", step_id: "step-1", target: "host-1"} = context
-    assert (context.deadline - System.system_time(:millisecond)) in 50_000..60_000
+    # With the pause, a silent lookup has to end before Incus forgets the work.
+    assert (context.deadline - System.system_time(:millisecond)) in 1..3_000
     assert stage(stored(provider)) == "accepted"
     answer(lookup, @done)
     assert %{"stage" => "completed", "result" => %{"status" => "created"}} = ended(provider)
