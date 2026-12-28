@@ -8,7 +8,7 @@ What ExOS and its providers keep when the root of a host is replaced, and how a 
 
 ### Requirement: Checkpoint key made on the host
 
-If the deployment asks for it, ExOS SHALL make its checkpoint signing key on the host before ExOS core starts, when no file has the configured name. The key SHALL be on disk, read back and tested with a signature before it gets that name. ExOS SHALL NOT replace, change or remove a file that has the name, and SHALL NOT make the directory. ExOS core SHALL NOT start without a valid key once the deployment asked for one.
+If the deployment asks for it, ExOS SHALL make its checkpoint signing key on the host before ExOS core starts, when no file has the configured name. The key SHALL be on disk, read back and tested with a signature before it gets that name. It SHALL make a missing key also when the journal has entries, and SHALL write one line to its log each time it makes one. ExOS SHALL NOT replace, change or remove a file that has the name, and SHALL NOT make the directory. ExOS core SHALL NOT start without a valid key once the deployment asked for one.
 
 #### Scenario: First start
 
@@ -19,6 +19,11 @@ If the deployment asks for it, ExOS SHALL make its checkpoint signing key on the
 
 - **WHEN** the host restarts, or a new root uses the same directory
 - **THEN** the file is unchanged and the public key is the same.
+
+#### Scenario: Key is missing and the journal has entries
+
+- **WHEN** the directory of the key is there without a key, and the journal has entries that were signed with an earlier one
+- **THEN** a new key is made, the log of the step says so, and a gateway that saved the earlier public key sees that checkpoints are signed with another one.
 
 #### Scenario: Stopped while the key is made
 
@@ -117,12 +122,12 @@ The NixOS module SHALL offer a list, for reading only, of the state directories 
 
 ### Requirement: State of a later version
 
-ExOS SHALL refuse to start on a database that has a migration which this version does not have, whether it is older or newer than its own. It SHALL do so before it applies a migration or changes a row.
+ExOS SHALL refuse to start on a database that has a migration which this version does not have, whether it is older or newer than its own. It SHALL do so before it applies a migration or changes a row. For a migration newer than its own, the message SHALL name the ways out, which are the newer version or an older copy of the state, and SHALL NOT advise to delete the database.
 
 #### Scenario: Older version after an upgrade
 
 - **WHEN** a later version has migrated the database and an older one starts on it
-- **THEN** the older one does not start, says that a later version has used the database, and changes no table and no row.
+- **THEN** the older one does not start, says that a later version has used the database and how to go on without losing it, and changes no table and no row.
 
 #### Scenario: Return to the later version
 

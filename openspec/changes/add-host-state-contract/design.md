@@ -18,7 +18,7 @@ The plan of Macus calls the tasks here X1 (key), X2 (versions), X4 (refusal) and
 ## Goals
 
 - A new root continues with the same key, the same files and the same owners.
-- A lost or damaged key is never silently replaced by another one.
+- A damaged key is never replaced. A missing one is made new, and that can be seen: in the log of the step and by a gateway that saved the earlier public half.
 - An older ExOS never writes to state that a later one has changed.
 
 ## Decisions
@@ -31,7 +31,7 @@ The unit runs a function of the ExOS release with `eval`. Neither the applicatio
 
 | The step finds | What it does |
 | --- | --- |
-| No file of that name | Makes a key, as below |
+| No file of that name | Makes a key, as below, and logs that it made one |
 | A regular file of 54 bytes, mode 0400, that belongs to the user of the step and loads | Leaves it |
 | Anything else, or an error other than "does not exist" | Leaves it and fails as damaged |
 | No directory, or one that others can read | Fails. It never makes the directory, because then a missing mount would go unnoticed |
@@ -41,7 +41,7 @@ The unit runs a function of the ExOS release with `eval`. Neither the applicatio
 
 systemd never runs one unit twice at a time. If the program does run twice, only one link can succeed. The other run fails, or finds a valid key.
 
-A missing key is made also when the journal has entries. A gateway that saved the earlier key can see that it is another one. That is decision 18 of `route-workloads-through-exos` in upmaru/macus.
+A missing key is made also when the journal has entries. The step then writes one line to its log that it made a key. It cannot say more, because it does not open the journal. A gateway that saved the earlier public half sees the change at the next checkpoint. That is decision 18 of `route-workloads-through-exos` in upmaru/macus.
 
 **The public half.** After the check, the step derives it from the private key and writes its 1,952 raw bytes to `services.exos.checkpointKey.publicKeyFile`, for everybody to read. That file is in a directory below `/run` that belongs to this unit alone. It is made new at each start and removed first, so an old one never outlives a failed check.
 
@@ -100,7 +100,7 @@ The module does not choose numbers itself, because only the deployment knows whi
 
 **Today** ExOS starts on a database that has a migration newer than its own. Task 1.3 of `adopt-eventful-state-machines` decided and tested that.
 
-***Owner choice:* refuse it (recommended).** ExOS then stops before it applies a migration or writes a row, and says that a later version has used the database.
+***Owner choice:* refuse it (recommended).** ExOS then stops before it applies a migration or writes a row. Its message says that a later version has used the database, and names the two ways out: start the newer version again, or put back an older copy of the state. Today's message for a database of an earlier implementation ends with "Delete it, and ExOS makes a new one". This one must not say that, because the state is real.
 
 | | Refuse | Start anyway, as today |
 | --- | --- | --- |

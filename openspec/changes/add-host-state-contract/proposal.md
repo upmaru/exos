@@ -10,7 +10,7 @@ A host such as the Macus appliance is upgraded by replacing its root disk. What 
 
 ## What Changes
 
-- **A step that makes the checkpoint key.** An option of the NixOS module runs it before ExOS starts. It makes a key if there is none, never replaces one, and writes the public half where other programs can read it.
+- **A step that makes the checkpoint key.** An option of the NixOS module runs it before ExOS starts. It makes a key if there is none and logs that it did. It never replaces a file, also not a damaged one. It writes the public half where other programs can read it.
 - **State versions.** ExOS, the key file and each provider package state a whole number that a Nix build can read. A test fails when the stored format changes and nobody looked at the number.
 - **Fixed user IDs for providers**, as an option of the module.
 - **One place to read all of it.** The module lists each state directory with its user ID and state version, so an appliance does not have to repeat them.
