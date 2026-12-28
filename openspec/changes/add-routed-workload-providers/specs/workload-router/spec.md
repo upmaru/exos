@@ -110,7 +110,7 @@ To answer, the router SHALL send core its own fixed `GET /admission` without for
 
 ### Requirement: Streamed bodies and integrity
 
-The router SHALL forward chunked request bodies without buffering and SHALL flush responses immediately. A provider SHALL stage an uploaded body, hash it as it arrives and commit it only after verifying the signed end record against the received bytes and original assertion under `gateway-assertions`. A mismatch, a truncated body or a missing end record SHALL discard the staged bytes with no effect.
+The router SHALL forward chunked request bodies without buffering and SHALL flush responses immediately. A provider SHALL stage an uploaded body, hash it as it arrives and commit it only after verifying the signed end record against the received bytes and original assertion under `gateway-assertions`, with the public key that core adds to the admission answer. The router SHALL pass that key on as `exos-gateway-key` and remove any copy that the sender supplied. A mismatch, a truncated body or a missing end record SHALL discard the staged bytes with no effect.
 
 #### Scenario: Large build context
 

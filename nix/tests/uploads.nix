@@ -6,6 +6,7 @@
 # a program that admits everything stands in for core.
 let
   inherit (pkgs) lib;
+  requests = ./uploads/macus-requests.json;
 
   core = pkgs.writeText "core.py" ''
     import os, socketserver
@@ -14,7 +15,10 @@ let
         def handle(self):
             while self.rfile.readline() not in (b"\r\n", b""):
                 pass
-            self.wfile.write(b"HTTP/1.1 204 No Content\r\nexos-journal-sequence: 1\r\nconnection: close\r\n\r\n")
+            self.wfile.write(
+                b"HTTP/1.1 204 No Content\r\nexos-journal-sequence: 1\r\nconnection: close\r\n"
+                b"exos-gateway-key: ${(lib.importJSON requests).public_key}\r\n\r\n"
+            )
 
     path = os.environ["EXOS_HTTP_SOCKET"]
     with socketserver.ThreadingUnixStreamServer(path, Admit) as server:
@@ -52,7 +56,7 @@ pkgs.testers.runNixOSTest {
     in ''
     uploads = (
         "${pkgs.python3}/bin/python3 -I ${./uploads/uploads.py} "
-        "${pkgs.openssl}/bin/openssl ${./uploads/macus-requests.json}"
+        "${pkgs.openssl}/bin/openssl ${requests}"
     )
 
     machine.wait_for_unit("exos.service")

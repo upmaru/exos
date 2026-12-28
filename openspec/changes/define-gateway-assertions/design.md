@@ -167,6 +167,20 @@ Canonical form:
 
 A receiver that forgets to remove the record would pass 3,365 extra bytes on. The body reader in the provider SDK is therefore the only way a provider gets a streamed body, and it returns nothing before the record verifies.
 
+**The key comes from core with each upload.** A provider needs the gateway's public key to verify the record. Core has just verified the assertion with that key, so it adds the key to the admission answer of a streamed body, and the router passes it on like the principal. The provider trusts it as it trusts the principal: only core and the router can open its socket. It also verifies the assertion with the key, so a key and an assertion that do not belong together are refused. The header has 2,603 characters and is sent only when it is needed.
+
+*Rejected: the seed as a credential of every provider.* Admission would not change. But a provider reads a credential only when it starts, so each provider would have to be restarted to withdraw a key, and until then it would accept a key that core refuses. Revocation now happens in one place. A key withdrawn while an upload is on its way still verifies that upload, which was admitted before.
+
+**The header limits hold it.** The key does not pass the router's 64 KiB limit for requests, because it arrives in core's answer, where Caddy allows 10 MiB. Cowboy limits each value, which is 20,481 bytes in the SDK, and the number of headers to 100. It has no limit for their sum.
+
+**Where the SDK checks.** Workload libraries read a body through Cowboy or Plug themselves, so the check sits in front of both. A Cowboy stream handler takes the body, and the request process, which runs the library, starts only when the record has verified. The body then has a declared length, and the library reads it from the staged file with its usual calls. The staged file is deleted as soon as it is open, so a crash leaves nothing behind.
+
+**Inline bodies are checked there too**, so that no provider can forget it and none has to be told. They wait in memory, at most 4 MiB for each connection, because a small body can hold a secret and must not be written to the disk in plain form. A routed request with a body and no assertion is refused. The requests of core under `/provider/` have no assertion and are not checked. Only a path without escapes and dots counts as one of them.
+
+**One limit for all staged uploads.** The replay receipts and the stored outcomes are in the same directory. If uploads filled its disk, no submission could be recorded. The provider therefore counts the staged bytes of all uploads and refuses the one that would exceed the limit, while its bytes arrive. The room is free again when an upload is refused, interrupted or served. The limit has no default. It is the value that turns uploads on, because only the operator knows the disk. It is not a reservation, so the disk must have that much room besides.
+
+*Rejected: a floor of free space, as core has for its journal.* The SDK would need a program or native code to measure it, and several uploads could pass the check together. *Rejected: a limit for each client.* One client with several uploads would still need the limit for all. The cost is that one client can take the whole limit and others are refused until it ends.
+
 **An uncertain upload is never sent again.** A lost reply does not say whether the receiver committed, and the gateway may not see that it was lost: when a provider commits and its connection then fails, Caddy answers a complete `502`. The gateway therefore reports a missing response, a `502` or a `504` after any body byte as an unknown outcome and does not resend. Neither the router nor the provider SDK retries.
 
 **Unavailable until verified.** Bodies above 4 MiB or of unknown length stay unavailable through ExOS until the packaged router and a verifying provider have passed upmaru/exos#71. Until then admission refuses `{"streamed": true}` for every host with `403 body_integrity`, after the scope check, so no router or provider can receive one. A gateway must not move a surface that needs such uploads to ExOS before then.
@@ -223,6 +237,7 @@ On success ExOS answers `204` with headers the router copies onto the forwarded 
 | `exos-assertion-id` | `id` |
 | `exos-journal-sequence` | sequence of the `routed_request` entry |
 | `exos-client-sha256` | `tls_client_sha256`, when present |
+| `exos-gateway-key` | for a streamed body only: the raw public key that verified the assertion, in unpadded base64url (decision 6) |
 
 Errors are `application/json`:
 
