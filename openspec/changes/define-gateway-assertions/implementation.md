@@ -21,7 +21,9 @@ The companion changes for task 1.2 reference the pinned [gateway-assertions cont
 | [ExOS #11](https://github.com/upmaru/exos/pull/11) | `bf1a89b` | Router and provider admission and staging |
 | [Macus #86](https://github.com/upmaru/macus/pull/86) | `35ce75e` | Caller authentication, scope mapping, canonical hosts and caller budgets |
 
-For task 1.3, Macus commit `ef8e7a5` implements the signer using Teals 0.3.0. Both suites use the same [synthetic OpenSSL vector](../../../test/fixtures/gateway-assertion-v1.json). They verify canonical bytes, the public key from the seed, covered headers, signatures and rejection of an altered assertion and a trailer bound to a different ID. Keep the public fixture key out of deployment seeds.
+For task 1.3, Macus commit `ef8e7a5` implements the signer using Teals 0.3.0. Both suites use the same [synthetic OpenSSL vector](../../../test/fixtures/gateway-assertion-v1.json). They verify canonical bytes, the public key from the seed, covered headers, signatures and rejection of an altered assertion and a body signature bound to a different ID. Keep the public fixture key out of deployment seeds.
+
+Task 1.4 replaces the trailers in that vector with four end records, again signed by OpenSSL: a valid one, one with a wrong length, one with a changed digest and one for another assertion. The records with a wrong value are validly signed, so a receiver that checks only the signature accepts them. [Core's test](../../../test/exos/gateway_vector_test.exs) runs them. The Macus sender and a new capture are still open.
 
 For task 4.4, the [Unix socket integration test](../../../integration/gateway_headers_test.exs) signs a request in Macus, authorizes it in Bandit through Caddy 2.7.5 and checks the forwarded bytes at a Cowboy 2.21.0 listener. Set `MACUS_SERVER` to the absolute path to the trusted companion checkout's `server` directory. The test loads its signer source and compiled Cowboy dependencies.
 

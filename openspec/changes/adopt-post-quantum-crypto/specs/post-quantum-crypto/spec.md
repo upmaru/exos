@@ -17,12 +17,12 @@ After the runtime upgrade every ExOS BEAM service SHALL use OTP 28.4+ with OpenS
 
 ### Requirement: Post-quantum formats
 
-Gateway assertions and streamed-body trailers SHALL retain the existing ML-DSA-65 signature format and the assertion header value SHALL be limited to 20,480 bytes. Provider keys and execution journal content SHALL be sealed with the X-Wing KEM in the `exos-seal/1` envelope. exOS SHALL refuse a classical-only signature or seal, with no fallback.
+Gateway assertions and the end records of streamed bodies SHALL retain the existing ML-DSA-65 signature format and the assertion header value SHALL be limited to 20,480 bytes. Provider keys and execution journal content SHALL be sealed with the X-Wing KEM in the `exos-seal/1` envelope. exOS SHALL refuse a classical-only signature or seal, with no fallback.
 
 #### Scenario: Upgrade with existing signing keys
 
 - **WHEN** a gateway signs inline and streamed requests with its existing Teals 0.3.0 key
-- **THEN** ExOS verifies both against the established wire format and rejects altered payloads or trailers.
+- **THEN** ExOS verifies both against the established wire format and rejects altered payloads or end records.
 
 #### Scenario: Ed25519 assertion
 

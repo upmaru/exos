@@ -10,7 +10,7 @@ The original OTP 27 deployment verified ML-DSA-65 with Teals 0.3.0. The upgrade 
 
 - **A post-quantum runtime.** exOS core, providers and the agent gateway run on OTP 28.4 or later built against OpenSSL 3.5 or later, in development, CI and the Nix image. Each service refuses to start if `:crypto` lacks ML-KEM-768 or ML-DSA-65.
 - **Post-quantum formats.**
-  - Gateway assertions are signed with ML-DSA-65. Preserve the existing upmaru/exos#12 wire format and signed trailers.
+  - Gateway assertions are signed with ML-DSA-65. Preserve the existing upmaru/exos#12 wire format and the signature of streamed bodies.
   - Provider keys are sealed with the X-Wing KEM (ML-KEM-768 + X25519) in the `exos-seal/1` envelope (`add-agent-gateway`).
   - Neither has a classical fallback.
 - **Hybrid key exchange on TLS.**
