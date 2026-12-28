@@ -75,7 +75,7 @@ The private key SHALL NOT appear in arguments, environment variables, output, lo
 
 ### Requirement: State versions
 
-ExOS core, the checkpoint key file and each provider package SHALL state a whole number for the format of their stored state, and a Nix build SHALL be able to read it without starting them. From the first release on, the number SHALL rise with every change after which the last release could not use the state, and SHALL never fall. An automated check SHALL fail when a table, index, trigger, migration or file version changes and the recorded state version was not updated with it.
+ExOS core, the checkpoint key file and each provider package of ExOS SHALL state a whole number for the format of their stored state, and a Nix build SHALL be able to read it without starting them. From the first release on, the number SHALL rise with every change after which the last release could not use the state, and SHALL never fall. An automated check SHALL fail when a table, index, trigger, migration or file version changes and the recorded state version was not updated with it. From the first release on, another check SHALL fail when the record of a version that the latest release has was changed or removed.
 
 #### Scenario: New migration
 
@@ -95,7 +95,12 @@ ExOS core, the checkpoint key file and each provider package SHALL state a whole
 #### Scenario: Package without a state version
 
 - **WHEN** a deployment enables a provider whose package has no state version
-- **THEN** the build fails.
+- **THEN** the deployment builds and runs as before, and the list of state directories says that the version is not known.
+
+#### Scenario: Released format is changed without a new number
+
+- **WHEN** a change after the first release replaces the digest of a released version instead of adding the next number
+- **THEN** the check fails and names the version.
 
 ### Requirement: Fixed user IDs
 
@@ -113,7 +118,7 @@ A deployment SHALL be able to set the number of each provider's user and group. 
 
 ### Requirement: List of state directories
 
-The NixOS module SHALL offer a list, for reading only, of the state directories of ExOS core, of each enabled provider and of the checkpoint key if ExOS makes it, each with its path, state version and the user ID that the deployment set.
+The NixOS module SHALL offer a list, for reading only, of the state directories of ExOS core, of each enabled provider and of the checkpoint key if ExOS makes it, each with its path, state version and the user ID that the deployment set. A version or user ID that nobody has set SHALL be null, never a guess.
 
 #### Scenario: Provider is enabled
 
