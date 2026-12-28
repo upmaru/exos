@@ -659,6 +659,8 @@ defmodule ExOS.Provider.RelayTest do
       # The client's side is full long before this has passed.
       :ok = :inet.setopts(connection.library, send_timeout: 500)
       flood = String.duplicate("x", 20 * @mib)
+      # The first one is only queued.
+      :ok = :gen_tcp.send(connection.library, flood)
       assert {:error, :timeout} = :gen_tcp.send(connection.library, flood)
       started = System.monotonic_time(:millisecond)
       :ok = stop_supervised(context.name)
