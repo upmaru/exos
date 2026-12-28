@@ -33,7 +33,9 @@ defmodule ExOS.Providers.EnabledSetTest do
     valid = ProviderFixture.enable(root, @id)
     assert {:ok, _} = entry(root)
     ProviderFixture.write(root, @id, %{valid | "manifest" => nil, "cassette" => nil})
-    assert {:ok, %{manifest: nil}} = entry(root)
+    assert {:ok, %{manifest: nil, label: nil}} = entry(root)
+    ProviderFixture.write(root, @id, %{valid | "label" => "docker"})
+    assert {:ok, %{label: "docker"}} = entry(root)
 
     for change <- [
           %{"provider" => "exos-other"},
@@ -42,6 +44,11 @@ defmodule ExOS.Providers.EnabledSetTest do
           %{"target" => "a b"},
           %{"generation" => 7},
           %{"generation" => "x"},
+          %{"label" => ""},
+          %{"label" => "Docker"},
+          %{"label" => "docker.x"},
+          %{"label" => "docker\n"},
+          %{"label" => 1},
           %{"socket" => "http.sock"},
           %{"socket" => "/" <> String.duplicate("a", 103)},
           %{"socket" => "/a\0b"},

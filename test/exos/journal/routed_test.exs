@@ -575,15 +575,18 @@ defmodule ExOS.Journal.RoutedTest do
     on_exit(fn -> :telemetry.detach("routed-queries") end)
     assert {:ok, :recorded} = Routed.record(@docker, outcome(sequence))
     assert {:ok, :gap} = Routed.record(@docker, gap())
+    start = %{"type" => "start", "id" => 1, "start" => "0123456789abcdef", "started_at" => 1}
+    assert {:ok, :recorded} = Routed.record(@docker, start)
     :telemetry.detach("routed-queries")
 
     for {text, index} <- [
           {"routed_stream", "journal_routed"},
-          {"routed_gap'", "journal_routed_gaps"}
+          {"routed_gap'", "journal_routed_gaps"},
+          {"routed_start'", "journal_routed_starts"}
         ] do
       assert {query, params} = queried(text)
       plan = inspect(Repo.query!("EXPLAIN QUERY PLAN " <> query, params).rows)
-      assert plan =~ "USING INDEX #{index} "
+      assert plan =~ ~r/USING (COVERING )?INDEX #{index} /
     end
   end
 

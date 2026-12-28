@@ -88,15 +88,24 @@ A provider that serves a native protocol reports each outcome with `ExOS.Provide
 
 An outcome can arrive twice after a reconnect. Core matches it by the sequence of its admission, not by its `id`, because a provider that lost its state directory numbers its records from 1 again. It accepts one outcome for each admission, and only from the provider that serves its host. It acknowledges a repeated one and stores nothing. An outcome that matches no admission is journalled as a gap.
 
-Core also accepts these records and fields. `Outcomes` does not send them yet, and core does not connect to `/provider/observe` yet.
+Core connects to `/provider/observe` of every enabled provider that has a `label`, also without operations or while its check fails. After a connection ends it opens the next one a second later. It gives up a connection on which nothing arrives for 60 seconds.
+
+Core journals one record at a time and acknowledges it after the commit. While the journal cannot append, core closes the connection without an acknowledgement, and the provider sends the record again on the next one.
+
+A record that breaks the protocol is acknowledged too, because it would otherwise hold back all later ones. The journal gets a gap with the reason `invalid_record` and the record's `sequence`, if it has one, and nothing else of it. Core can do this only for a message of at most 256 KiB that is a JSON object with a `type` and a whole number as `id`. Any other message ends the connection, so a provider must not store such a record.
+
+Core also accepts these records and fields. `Outcomes` does not send them yet.
 
 | Record | Fields |
 | --- | --- |
 | `outcome` | `request` and `response`: `{"length"}` with one of `content` (1 byte to 64 KiB, `{"id", "key_id", "sealed"}`), `sha256` (above 64 KiB) or `omitted` (`over_limit` or `reader_key_unavailable`). An empty body has only its length |
+| `start` | `start`, a random ID of 16 to 64 letters, digits, `_` and `-` for this start of the provider, and `started_at`. It comes after every record from before the start |
 | `stream`, `event: "opened"` | `sequence`, `at` |
 | `stream`, `event: "closed"` | `sequence`, `at`, `reason` (lowercase letters and `_`), `received` and `sent`: `{"length"}`, with `sha256` only above 64 KiB |
 
 A record with any other field or value is refused as a whole. For the answer to a `GET`, `HEAD` or `OPTIONS`, core keeps only the length, and the provider needs to send no more than that.
+
+Each start is journalled once as `routed_start`. A request or connection whose admission or opening comes before it and that has no outcome or closing ended in an unknown way, unless its record still arrives. Without a later `routed_start`, its end is only not reported yet. Nothing in the journal says that it is still running.
 
 Core can match a record only while its journal has the admission. [Entries leave](linux-bootstrap.md#journal-storage) past their age limit, a year by default. Core does not keep them for a connection that is still open, because a provider that lost the closing would then stop all removal. A closing that arrives later is journalled as a gap.
 
