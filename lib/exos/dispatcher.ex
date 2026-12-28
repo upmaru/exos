@@ -131,8 +131,10 @@ defmodule ExOS.Dispatcher do
         job = fn _ -> ask(read, deadline, limits.timeout_ms) end
         bounds = %{limits | timeout_ms: limits.timeout_ms + @read_grace_ms}
 
-        with {:ok, intent} <- Audit.read_intent(context, read),
-             do: Audit.finish_read(intent, run(lease, bounds, job, nil), nonce)
+        with {:ok, intent} <- Audit.read_intent(context, read) do
+          answer = lease |> run(bounds, job, nil) |> outcome(nil, false)
+          Audit.finish_read(intent, answer, nonce)
+        end
       end)
 
     # Without a reader key no intent commits, so the receipt has to end as refused.
