@@ -67,7 +67,7 @@ A read that Incus refuses gives `not_found` or `native` with the status. The mes
 
 ## Outcome of a create
 
-The provider sends the create once and answers as soon as Incus has accepted it. Reading the receipt then waits for the end, up to the request's deadline.
+The provider sends the create once and answers as soon as Incus has accepted it. It then follows the operation and stores the end in the receipt. Reading the receipt also waits for the end, up to the request's deadline.
 
 | What happened | Receipt |
 | --- | --- |
@@ -75,9 +75,9 @@ The provider sends the create once and answers as soon as Incus has accepted it.
 | Incus accepted the create | `accepted`, with the operation as native reference |
 | The operation ended, well or not | `completed`, and `result` says which |
 | The answer was lost, or Incus answered with a 5xx status | `indeterminate` |
-| Incus no longer knows the operation | `indeterminate` |
+| Incus no longer knows the operation, and the provider did not see its end | `indeterminate` |
 
-Incus forgets an operation five seconds after its end, and at a restart. Today the provider asks about an operation only while someone reads the receipt. If nobody reads it in those seconds, for example because core is down, a create that worked becomes `indeterminate`. The provider will follow accepted operations itself before core sends it any create ([task 2.12](../openspec/changes/add-governed-incus-providers/tasks.md)). The provider does not look for an instance of the same name, because that does not prove who created it.
+Incus forgets an operation five seconds after its end, and at a restart. The provider therefore waits at Incus for the end, whether or not somebody reads the receipt. After its own restart it goes on with the operations that are still open. An accepted create becomes `indeterminate` only if Incus forgot the operation before the provider saw its end, for example because the provider was down for longer than that or Incus restarted. The provider does not look for an instance of the same name, because that does not prove who created it.
 
 ## Settings
 

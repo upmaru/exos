@@ -72,7 +72,7 @@ defmodule ExOS.Incus.ReceiptFenceTest do
       receipt = receipt!(submit(provider, admitted(provider)))
       assert %{"stage" => "accepted", "native_ref" => @ref, "result" => nil} = receipt
       # The submission itself does not wait, so the reference is on disk at once.
-      assert {"GET", _, %{"timeout" => "0"}, _} = List.last(Incus.requests(incus))
+      assert [%{"timeout" => "0"} | _] = waited(incus)
       assert stage(receipt(provider)) == "accepted"
 
       Incus.change(incus, [:operations, Incus.operation()], {:after_wait, unquote(status)})
@@ -81,8 +81,7 @@ defmodule ExOS.Incus.ReceiptFenceTest do
       assert %{"status" => unquote(result), "operation" => %{"err" => _}} = receipt["result"]
 
       # Incus was asked to wait, for less time than the request had.
-      assert {"GET", _, %{"timeout" => seconds}, _} = List.last(Incus.requests(incus))
-      assert String.to_integer(seconds) in 1..4
+      assert Enum.any?(waited(incus), &(String.to_integer(&1["timeout"]) in 2..4))
       assert length(Incus.writes(incus)) == 1
     end
   end
@@ -192,6 +191,148 @@ defmodule ExOS.Incus.ReceiptFenceTest do
     end
 
     assert length(Incus.writes(incus)) == 1
+  end
+
+  # What Incus was asked about the operation, in order.
+  defp waited(incus) do
+    for {"GET", path, %{"timeout" => _} = query, _} <- Incus.requests(incus),
+        String.ends_with?(path, "/wait"),
+        do: query
+  end
+
+  describe "without anybody who reads the receipt, the provider" do
+    setup do
+      %{incus: Incus.start(%{operations: %{Incus.operation() => :running}})}
+    end
+
+    # An accepted create that Incus is asked about.
+    defp followed(incus, opts \\ []) do
+      provider = provider(incus, opts)
+      admitted = admitted(provider)
+      assert stage(submit(provider, admitted)) == "accepted"
+      eventually(fn -> Incus.waits(incus) > 0 end)
+      {provider, admitted}
+    end
+
+    # Only the stored receipt counts, because reading it over the socket asks Incus.
+    defp ends_as(provider, stage) do
+      eventually(fn -> stored(provider)["stage"] != "accepted" end)
+      assert %{"stage" => ^stage, "native_ref" => @ref} = receipt = stored(provider)
+      receipt
+    end
+
+    defp forgotten(incus), do: Incus.change(incus, [:operations, Incus.operation()], nil)
+
+    for {status, result} <- [{200, "completed"}, {400, "failed"}] do
+      test "stores a create that ends as #{result}", %{incus: incus} do
+        {provider, admitted} = followed(incus)
+        Incus.finish(incus, unquote(status))
+        receipt = ends_as(provider, "completed")
+        assert %{"error" => nil, "result" => %{"status" => unquote(result)}} = receipt
+
+        # Incus forgets it, and the receipt keeps it, also after a restart.
+        forgotten(incus)
+        assert receipt!(receipt(provider)) == receipt
+        provider = restart(provider, incus)
+        assert receipt!(receipt(provider)) == receipt
+        assert receipt!(submit(provider, admitted)) == receipt
+        assert length(Incus.writes(incus)) == 1
+      end
+    end
+
+    test "goes on after its own restart, before the end", %{incus: incus} do
+      {provider, admitted} = followed(incus)
+      provider = restart(provider, incus)
+      asked = Incus.waits(incus)
+      eventually(fn -> Incus.waits(incus) > asked end)
+      assert stored(provider)["stage"] == "accepted"
+
+      Incus.finish(incus)
+      receipt = ends_as(provider, "completed")
+      forgotten(incus)
+      assert receipt!(submit(provider, admitted)) == receipt
+      assert length(Incus.writes(incus)) == 1
+    end
+
+    test "finds an end while it was away, as long as Incus knows it", %{incus: incus} do
+      {provider, _} = followed(incus)
+      :ok = stop_supervised(provider.name)
+      Incus.finish(incus)
+      provider = provider(incus, directory: provider.directory)
+      ends_as(provider, "completed")
+      assert length(Incus.writes(incus)) == 1
+    end
+
+    test "gives up what Incus forgot while it was away", %{incus: incus} do
+      {provider, admitted} = followed(incus)
+      :ok = stop_supervised(provider.name)
+      forgotten(incus)
+      # An instance of the planned name is there, and proves nothing.
+      assert "web" in Enum.map(Incus.default([:instances]), & &1["name"])
+      provider = provider(incus, directory: provider.directory)
+      receipt = ends_as(provider, "indeterminate")
+      assert %{"result" => nil, "error" => %{"kind" => "unknown_outcome"}} = receipt
+      assert receipt!(submit(provider, admitted)) == receipt
+      refute Enum.any?(Incus.requests(incus), fn {_, path, _, _} -> path =~ "instances/" end)
+      assert length(Incus.writes(incus)) == 1
+    end
+
+    test "tries a lost connection again before Incus forgets the end", %{incus: incus} do
+      {provider, _} = followed(incus)
+      asked = Incus.waits(incus)
+      Incus.change(incus, [:operations, Incus.operation()], :hang_up)
+      # The wait that was open ends with the connection, and at least one more is refused.
+      eventually(fn -> Incus.waits(incus) > asked end)
+      assert stored(provider)["stage"] == "accepted"
+      Incus.finish(incus)
+      ends_as(provider, "completed")
+      assert length(Incus.writes(incus)) == 1
+    end
+
+    test "gives up a silent connection before Incus forgets the end", %{incus: incus} do
+      {provider, _} = followed(incus)
+      Incus.finish_silently(incus)
+      assert %{"result" => %{"status" => "completed"}} = ends_as(provider, "completed")
+      assert length(Incus.writes(incus)) == 1
+    end
+
+    test "follows a create again after its state was rolled back to it", %{incus: incus} do
+      {provider, admitted} = followed(incus)
+      backup = snapshot(provider)
+      Incus.finish(incus)
+      ends_as(provider, "completed")
+      provider = restart(provider, incus, backup)
+      ends_as(provider, "completed")
+      assert stage(submit(provider, admitted)) == "completed"
+      assert length(Incus.writes(incus)) == 1
+    end
+
+    test "leaves a create of a replaced binding as it was", %{incus: incus} do
+      {provider, admitted} = followed(incus)
+      :ok = stop_supervised(provider.name)
+      asked = Incus.requests(incus)
+      env = %{"EXOS_PROVIDER_GENERATION" => "8"}
+      provider = provider(incus, directory: provider.directory, env: env)
+      # Until the provider has looked at its stored receipts and follows none of them.
+      {_, follower, _, _} =
+        List.keyfind(Supervisor.which_children(provider.name), ExOS.Provider.Follower, 0)
+
+      eventually(fn -> :sys.get_state(follower).followed == %{} end)
+      Incus.finish(incus)
+      assert %{"stage" => "accepted", "generation" => "7"} = receipt!(receipt(provider))
+      assert error(submit(provider, admitted)) == {409, "binding_mismatch"}
+      assert Incus.requests(incus) == asked
+      assert length(Incus.writes(incus)) == 1
+    end
+
+    test "follows a create whose answer it can read only in part", %{incus: incus} do
+      {202, answer} = Incus.accepted()
+      Incus.change(incus, [:create], fn _ -> {202, %{answer | "metadata" => nil}} end)
+      {provider, _} = followed(incus)
+      Incus.finish(incus)
+      ends_as(provider, "completed")
+      assert length(Incus.writes(incus)) == 1
+    end
   end
 
   # A backup of the provider's state, in a directory of its own.

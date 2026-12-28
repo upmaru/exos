@@ -3,7 +3,7 @@ defmodule ExOS.Incus.Handler do
   Creates instances exactly as ExOS admitted them, and reads them for agents.
 
   A submission sends one create and returns as soon as Incus has accepted it. The
-  reference is then on disk, and `lookup/3` waits for the end.
+  reference is then on disk, and the SDK follows the operation with `lookup/3`.
   """
   @behaviour ExOS.Provider.Handler
 
@@ -54,7 +54,9 @@ defmodule ExOS.Incus.Handler do
     case result["status"] do
       status when status in ["completed", "failed"] -> {:completed, ref, result}
       "running" -> {:accepted, ref}
-      "uncertain" -> {:indeterminate, ref}
+      # Incus named the operation, and only the rest of its answer could not be read.
+      "uncertain" when ref != nil -> {:accepted, ref}
+      "uncertain" -> {:indeterminate, nil}
     end
   end
 
