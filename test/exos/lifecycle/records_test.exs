@@ -332,6 +332,103 @@ defmodule ExOS.Lifecycle.RecordsTest do
       assert {:ok, _} = Replay.verify()
     end
 
+    # Each record with an entry that says that nothing was submitted, and a native ID.
+    defp contradictions do
+      native = %{"native_operation_id" => "operation"}
+      started = running()
+      {:ok, {accepted, _}} = Writer.run(fn -> accept(started, "operation") end)
+      ids = &%{"execution_id" => &1.id, "intent_sequence" => &1.intent_sequence}
+      lost = accepted |> ids.() |> Map.merge(native) |> Map.put("code", "indeterminate")
+      lost = Map.merge(@identity, lost)
+      {:ok, {lost, _}} = Writer.run(fn -> move(accepted, "capability_outcome", lost) end)
+      open = running()
+      unknown = unknown()
+      void = &Enum.reduce([ids.(&1), @void, &2], @identity, fn m, acc -> Map.merge(acc, m) end)
+      named = &%{"outcome_sequence" => &1.journal_sequence}
+
+      [
+        {lost, "capability_reconciled", void.(lost, Map.merge(native, named.(lost)))},
+        {lost, "capability_reconciled", void.(lost, named.(lost))},
+        {unknown, "capability_reconciled", void.(unknown, Map.merge(native, named.(unknown)))},
+        {open, "capability_outcome", void.(open, native)}
+      ]
+    end
+
+    test "that the backend took is never called not submitted" do
+      for {record, kind, metadata} <- contradictions() do
+        before = tip()
+
+        assert {:error, :journal_unavailable} =
+                 Writer.run(fn -> move(record, kind, metadata) end)
+
+        assert state(record) == record
+        assert tip() == before
+      end
+
+      assert {:ok, _} = Replay.verify()
+    end
+
+    for n <- 0..3 do
+      test "is not rebuilt from a journal that calls it not submitted all the same (#{n})" do
+        {record, kind, metadata} = Enum.at(contradictions(), unquote(n))
+        assert {:ok, _} = Replay.verify()
+        append(kind, Map.put(metadata, "step_id", record.step_id), 100)
+        assert {:error, :journal_unavailable} = Replay.verify()
+        assert {:error, :journal_unavailable} = Replay.rebuild()
+        assert state(record) == record
+      end
+    end
+
+    test "is not corrected to an end that nobody knows, and the writer goes on" do
+      record = unknown()
+      before = tip()
+      writer = Process.whereis(Writer)
+
+      for fields <- [
+            %{"code" => "indeterminate"},
+            %{"code" => "revoked"},
+            %{"code" => "surprise"},
+            %{"code" => 7},
+            %{"code" => nil},
+            %{},
+            %{"submitted" => false},
+            %{@void | "reason" => "surprise"},
+            %{@void | "submitted" => nil}
+          ] do
+        assert {:error, :journal_unavailable} = Writer.run(fn -> correct(record, fields) end)
+        assert state(record) == record
+        assert tip() == before
+      end
+
+      assert Process.whereis(Writer) == writer
+
+      assert {:ok, {%{current_state: "not_submitted"} = ended, _}} =
+               Writer.run(fn -> correct(record, @void) end)
+
+      assert Execution.stage(ended.current_state, ended.reason, ended.native_operation_id) ==
+               %{stage: "not_submitted", reason: "provider_refused"}
+
+      assert {:ok, _} = Replay.verify()
+    end
+
+    for code <- ["indeterminate", "surprise"] do
+      test "is not rebuilt from a correction that says #{code}" do
+        record = unknown()
+
+        correction = %{
+          "execution_id" => record.id,
+          "step_id" => record.step_id,
+          "intent_sequence" => record.intent_sequence,
+          "outcome_sequence" => record.journal_sequence,
+          "code" => unquote(code)
+        }
+
+        append("capability_reconciled", correction, 100)
+        assert {:error, :journal_unavailable} = Replay.verify()
+        assert state(record) == record
+      end
+    end
+
     test "that was corrected shows each stage, and its result to its submitter" do
       previous = for key <- [Audit, Executions], do: {key, Application.fetch_env(:exos, key)}
       target = @actor.target

@@ -249,17 +249,24 @@ defmodule ExOS.Journal.Projection do
     ensure!(r.governed == "write" and r.current_state == "indeterminate")
     ensure!(r.intent_sequence == m["intent_sequence"])
     ensure!(r.journal_sequence == m["outcome_sequence"])
-    if m["submitted"] != false, do: m["code"]
+    if m["submitted"] == false, do: not_taken!(m), else: m["code"]
   end
 
   defp outcome(r, "capability_outcome", %{"submitted" => false} = m) do
     ensure!(r.governed == "write" and r.journal_sequence == m["intent_sequence"])
-    nil
+    not_taken!(m)
   end
 
   defp outcome(r, "capability_outcome", %{"intent_sequence" => intent, "code" => code}) do
     ensure!(r.current_state == "running" and r.intent_sequence == intent)
     if code == "revoked", do: "unavailable", else: code
+  end
+
+  # Work that has an ID at the backend was submitted, whatever a later entry says. `native/2`
+  # refuses an entry that leaves a known ID out. So here it is enough that this one has none.
+  defp not_taken!(m) do
+    ensure!(is_nil(m["native_operation_id"]) and is_binary(m["reason"]))
+    nil
   end
 
   defp same_operation?(r, m),
