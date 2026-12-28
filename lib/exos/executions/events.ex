@@ -19,7 +19,7 @@ defmodule ExOS.Executions.Events do
   alias ExOS.Journal.{Cut, Entry, Projection, Visibility}
 
   @window 64
-  @kinds ~w(execution_recorded approval_requested execution_not_submitted capability_intent capability_denied capability_outcome)
+  @kinds ~w(execution_recorded approval_requested execution_not_submitted capability_intent capability_accepted capability_denied capability_outcome capability_reconciled)
   @approvals ~w(approval_requested approval_decided approval_expired)
 
   @type event :: {name :: String.t(), payload :: map()}
@@ -211,6 +211,6 @@ defmodule ExOS.Executions.Events do
   defp stage(%Entry{kind: kind} = entry) do
     m = Journal.metadata(entry)
     state = Lifecycle.state_after(Execution, Execution.event(kind, m))
-    Execution.stage(state, Execution.reason(kind, m))
+    Execution.stage(state, Execution.reason(kind, m), m["native_operation_id"])
   end
 end

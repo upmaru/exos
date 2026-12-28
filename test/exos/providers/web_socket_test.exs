@@ -54,13 +54,17 @@ defmodule ExOS.Providers.WebSocketTest do
   end
 
   test "a frame of the client is masked" do
-    for {kind, head} <- [text: 0x81, pong: 0x8A], size <- [0, 5, 125] do
+    for {kind, head} <- [text: 0x81, pong: 0x8A], size <- [0, 5, 125, 126, 1_800, 65_535] do
       payload = :crypto.strong_rand_bytes(size)
+      long = if size < 126, do: "", else: <<size::16>>
+      short = if size < 126, do: size, else: 126
 
-      assert <<^head, 1::1, ^size::7, mask::binary-size(4), masked::binary>> =
-               WebSocket.encode(kind, payload)
+      assert <<^head, 1::1, ^short::7, rest::binary>> = WebSocket.encode(kind, payload)
 
-      pad = binary_part(:binary.copy(mask, 32), 0, size)
+      assert <<^long::binary-size(byte_size(long)), mask::binary-size(4), masked::binary>> =
+               rest
+
+      pad = binary_part(:binary.copy(mask, div(size, 4) + 1), 0, size)
       assert :crypto.exor(masked, pad) == payload
     end
   end

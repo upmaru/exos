@@ -45,12 +45,16 @@ defmodule ExOS.Providers.WebSocket do
   defp message(0x8A, _), do: :pong
   defp message(0x88, _), do: :close
 
-  @doc "A frame that a client sends. Its payload has at most 125 bytes."
+  @doc "A frame that a client sends. Its payload has at most 65,535 bytes."
   @spec encode(:text | :pong, binary()) :: binary()
-  def encode(kind, payload) when byte_size(payload) < 126 do
+  def encode(kind, payload) when byte_size(payload) < 65_536 do
     head = if kind == :text, do: 0x81, else: 0x8A
     mask = :crypto.strong_rand_bytes(4)
-    pad = binary_part(:binary.copy(mask, 32), 0, byte_size(payload))
-    <<head, 1::1, byte_size(payload)::7, mask::binary, :crypto.exor(payload, pad)::binary>>
+    size = byte_size(payload)
+    pad = binary_part(:binary.copy(mask, div(size, 4) + 1), 0, size)
+    <<head, 1::1, size_field(size)::bitstring, mask::binary, :crypto.exor(payload, pad)::binary>>
   end
+
+  defp size_field(size) when size < 126, do: <<size::7>>
+  defp size_field(size), do: <<126::7, size::16>>
 end

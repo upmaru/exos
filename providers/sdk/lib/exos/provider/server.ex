@@ -21,17 +21,17 @@ defmodule ExOS.Provider.Server do
       default. More are refused, not queued.
     * `:read_concurrency` - the same for reads, which have a limit of their own so that
       they cannot keep out submissions. 32 by default.
-    * `:outcome_limit` - see `ExOS.Provider.Outcomes`.
+    * `:outcome_limit` and `:content_limit` - see `ExOS.Provider.Outcomes`.
     * `:name` - the prefix of the registered names, this module by default.
   """
   use Supervisor
-  alias ExOS.Provider.{Follower, Listener, Outcomes, Receipts}
+  alias ExOS.Provider.{Drain, Follower, Listener, Outcomes, Receipts}
 
   def start_link(opts) do
     Supervisor.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
   end
 
-  @doc "The name of a provider's `ExOS.Provider.Outcomes`, for its routed handler."
+  @doc "The name of a provider's `ExOS.Provider.Outcomes`."
   def outcomes(name \\ __MODULE__), do: Module.concat(name, Outcomes)
 
   @impl true
@@ -40,8 +40,8 @@ defmodule ExOS.Provider.Server do
     bundle = Keyword.fetch!(opts, :bundle)
     directory = Keyword.fetch!(opts, :state_directory)
 
-    [observers, work, reads, receipts] =
-      Enum.map([Observers, Work, Reads, Receipts], &Module.concat(name, &1))
+    [observers, work, reads, receipts, open] =
+      Enum.map([Observers, Work, Reads, Receipts, Open], &Module.concat(name, &1))
 
     config = %{
       bundle: bundle,
@@ -56,7 +56,8 @@ defmodule ExOS.Provider.Server do
       work: work,
       reads: reads,
       receipts: receipts,
-      outcomes: outcomes(name)
+      outcomes: outcomes(name),
+      open: open
     }
 
     listener =
@@ -69,7 +70,9 @@ defmodule ExOS.Provider.Server do
 
     outcomes =
       [name: config.outcomes, directory: directory, observers: observers] ++
-        if(limit = opts[:outcome_limit], do: [limit: limit], else: [])
+        for {option, name} <- [outcome_limit: :limit, content_limit: :content_limit],
+            limit = opts[option],
+            do: {name, limit}
 
     Supervisor.init(
       [
@@ -78,7 +81,10 @@ defmodule ExOS.Provider.Server do
         {Outcomes, outcomes},
         {Task.Supervisor, name: work, max_children: Keyword.get(opts, :concurrency, 32)},
         {Task.Supervisor, name: reads, max_children: Keyword.get(opts, :read_concurrency, 32)},
-        {Listener, listener}
+        {Registry, keys: :duplicate, name: open},
+        {Listener, listener},
+        # Stops before the listener and the store, which it needs.
+        {Drain, open: open}
         # Last, so that nothing else restarts with it.
       ] ++ if(config.handler, do: [{Follower, config}], else: []),
       # A new replay guard must not serve work that the old one claimed.

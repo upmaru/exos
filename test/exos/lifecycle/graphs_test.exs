@@ -11,11 +11,15 @@ defmodule ExOS.Lifecycle.GraphsTest do
       {"awaiting_approval", "dispatch", "running"},
       {"awaiting_approval", "expire", "not_submitted"},
       {"awaiting_approval", "withhold", "not_submitted"},
+      {"indeterminate", "fail", "failed"},
+      {"indeterminate", "succeed", "succeeded"},
+      {"indeterminate", "void", "not_submitted"},
       {"recorded", "await", "awaiting_approval"},
       {"recorded", "dispatch", "running"},
       {"recorded", "expire", "not_submitted"},
       {"recorded", "refuse", "denied"},
       {"recorded", "withhold", "not_submitted"},
+      {"running", "accept", "running"},
       {"running", "fail", "failed"},
       {"running", "lose", "indeterminate"},
       {"running", "revoke", "denied"},
@@ -38,6 +42,7 @@ defmodule ExOS.Lifecycle.GraphsTest do
       [
         {"approval_requested", %{}, "awaiting_approval"},
         {"capability_intent", %{}, "running"},
+        {"capability_accepted", %{}, "running"},
         {"capability_denied", %{"code" => "unavailable"}, "denied"},
         {"execution_not_submitted", %{}, "not_submitted"},
         {"execution_not_submitted", %{"reason" => "restarted"}, "not_submitted"},
@@ -45,7 +50,12 @@ defmodule ExOS.Lifecycle.GraphsTest do
          %{"code" => "revoked", "submitted" => false, "reason" => "expired"}, "not_submitted"},
         {"capability_outcome", %{"code" => "ok"}, "succeeded"},
         {"capability_outcome", %{"code" => "revoked"}, "denied"},
-        {"capability_outcome", %{"code" => "indeterminate"}, "indeterminate"}
+        {"capability_outcome", %{"code" => "indeterminate"}, "indeterminate"},
+        {"capability_reconciled", %{"code" => "ok"}, "succeeded"},
+        {"capability_reconciled", %{"code" => "failed"}, "failed"},
+        {"capability_reconciled",
+         %{"code" => "revoked", "submitted" => false, "reason" => "provider_refused"},
+         "not_submitted"}
       ] ++
         for code <-
               ~w(not_found unavailable limit_exceeded failed incomplete transfer_limit approval_required) do
@@ -112,9 +122,38 @@ defmodule ExOS.Lifecycle.GraphsTest do
     end
   end
 
+  test "a correction can only say how it ended" do
+    for code <- ["indeterminate", "revoked", "unavailable", nil] do
+      assert_raise FunctionClauseError, fn ->
+        Execution.event("capability_reconciled", %{"code" => code})
+      end
+    end
+  end
+
+  test "an ID of a provider's backend has a known form" do
+    for id <- ["01234567-89ab-cdef-0123-456789abcdef", "op_1:2.3", String.duplicate("a", 128)],
+        do: assert(Execution.native_operation_id?(id))
+
+    for id <- [
+          "",
+          String.duplicate("a", 129),
+          "a b",
+          "a\n",
+          "a/b",
+          "<b>",
+          "\e[2J",
+          "é",
+          <<255>>,
+          1,
+          nil,
+          %{}
+        ],
+        do: refute(Execution.native_operation_id?(id))
+  end
+
   test "nothing leaves a final state" do
     final = [
-      {Execution, ~w(succeeded denied indeterminate failed not_submitted)},
+      {Execution, ~w(succeeded denied failed not_submitted)},
       {Approval, ~w(denied expired consumed)},
       {Installation, ~w(ended)}
     ]

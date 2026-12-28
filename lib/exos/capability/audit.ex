@@ -18,7 +18,7 @@ defmodule ExOS.Capability.Audit do
   alias ExOS.Providers.Reads
   alias ExOS.{Repo, UUIDv7}
 
-  @kinds ~w(capability_denied capability_intent capability_outcome approval_requested approval_decided approval_expired)
+  @kinds ~w(capability_denied capability_intent capability_accepted capability_outcome capability_reconciled approval_requested approval_decided approval_expired)
 
   @doc false
   def reject(caller, operation_id, id, code, execution_id \\ nil, request \\ nil, evidence \\ %{})
@@ -312,8 +312,9 @@ defmodule ExOS.Capability.Audit do
           e.target == ^target and e.kind in @kinds and
             fragment("json_extract(?, '$.correlation_id')", e.metadata) == ^id,
         order_by: e.sequence,
-        # A governed write has its request, decision, intent and outcome under one ID.
-        limit: 4
+        # A governed write has under one ID its request, decision, intent and outcome, what
+        # the provider's backend accepted, and the correction of its outcome.
+        limit: 6
 
     case Repo.all(query) do
       [] -> {:error, :unavailable}
@@ -330,7 +331,7 @@ defmodule ExOS.Capability.Audit do
       entry
       |> Journal.metadata()
       |> Map.take(
-        ~w(correlation_id operation_id contract_version decision intent_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery withheld execution_id policy policy_reason policy_layer project result submitted reason)
+        ~w(correlation_id operation_id contract_version decision intent_sequence outcome_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery withheld execution_id policy policy_reason policy_layer project result submitted reason native_operation_id)
       )
 
     entry

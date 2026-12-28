@@ -219,8 +219,9 @@ defmodule ExOS.GovernedWriteCase do
     Application.delete_env(:exos, Executions)
 
     last = List.last(for %{"payload" => %{"execution_id" => ^id} = e} <- events, do: e)
-    stage = Map.take(shown, ["stage", "reason"])
-    assert Map.take(last, ["stage", "reason"]) == stage
+    fields = ["stage", "reason", "native_operation_id"]
+    stage = Map.take(shown, fields)
+    assert Map.take(last, fields) == stage
     assert [step] = shown["steps"]
     assert Map.delete(step, "step_id") == stage
     shown

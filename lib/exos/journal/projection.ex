@@ -10,7 +10,7 @@ defmodule ExOS.Journal.Projection do
   alias ExOS.{Journal, Lifecycle, Repo}
   alias ExOS.Journal.{Cut, Entry}
 
-  @execution ~w(execution_recorded approval_requested capability_intent capability_denied capability_outcome execution_not_submitted)
+  @execution ~w(execution_recorded approval_requested capability_intent capability_accepted capability_denied capability_outcome capability_reconciled execution_not_submitted)
   @approval ~w(approval_requested approval_decided approval_expired capability_intent)
 
   @doc "The record as its events up to `through` give it, by default all of them."
@@ -21,7 +21,7 @@ defmodule ExOS.Journal.Projection do
       where: fragment("json_extract(?, '$.execution_id')", e.metadata) == ^id,
       where: e.kind in @execution and e.sequence <= ^through,
       order_by: e.sequence,
-      limit: 5
+      limit: 7
     )
     |> Repo.all()
     |> project(Execution)
@@ -119,7 +119,9 @@ defmodule ExOS.Journal.Projection do
   defp project([], _), do: nil
 
   defp project([initial | rest] = entries, schema) do
-    ensure!(length(entries) < 5)
+    # A write of a provider can have two more: when its backend accepted the work, and when
+    # an outcome that was not known got corrected.
+    ensure!(length(entries) < if(schema == Execution, do: 7, else: 5))
     Enum.each(entries, &verify_hash!/1)
     record = initial(schema, initial, Journal.metadata(initial))
 
@@ -191,6 +193,8 @@ defmodule ExOS.Journal.Projection do
       record
       | outcome_code: outcome(record, entry.kind, m),
         reason: Execution.reason(entry.kind, m),
+        intent_sequence: intent(record, entry),
+        native_operation_id: native(record, m),
         journal_sequence: entry.sequence
     }
   end
@@ -198,6 +202,17 @@ defmodule ExOS.Journal.Projection do
   defp apply_entry(%Approval{} = record, initial, entry, m) do
     ensure!(entry.target == initial.target)
     approval(record, initial, entry, m)
+  end
+
+  defp intent(_, %{kind: "capability_intent", sequence: sequence}), do: sequence
+  defp intent(record, _), do: record.intent_sequence
+
+  # Once it is known, every later entry has to name the same one.
+  defp native(%{native_operation_id: known}, m) do
+    id = m["native_operation_id"]
+    ensure!(is_nil(known) or known == id)
+    ensure!(is_nil(id) or Execution.native_operation_id?(id))
+    id
   end
 
   defp outcome(r, "execution_not_submitted", m) do
@@ -223,14 +238,35 @@ defmodule ExOS.Journal.Projection do
     nil
   end
 
-  defp outcome(r, "capability_outcome", %{"submitted" => false} = m) do
+  defp outcome(r, "capability_accepted", m) do
     ensure!(r.governed == "write" and r.journal_sequence == m["intent_sequence"])
+    ensure!(is_binary(m["native_operation_id"]))
     nil
   end
 
+  # A correction, which says what it corrects. Only a write has one.
+  defp outcome(r, "capability_reconciled", m) do
+    ensure!(r.governed == "write" and r.current_state == "indeterminate")
+    ensure!(r.intent_sequence == m["intent_sequence"])
+    ensure!(r.journal_sequence == m["outcome_sequence"])
+    if m["submitted"] == false, do: not_taken!(m), else: m["code"]
+  end
+
+  defp outcome(r, "capability_outcome", %{"submitted" => false} = m) do
+    ensure!(r.governed == "write" and r.journal_sequence == m["intent_sequence"])
+    not_taken!(m)
+  end
+
   defp outcome(r, "capability_outcome", %{"intent_sequence" => intent, "code" => code}) do
-    ensure!(r.journal_sequence == intent)
+    ensure!(r.current_state == "running" and r.intent_sequence == intent)
     if code == "revoked", do: "unavailable", else: code
+  end
+
+  # Work that has an ID at the backend was submitted, whatever a later entry says. `native/2`
+  # refuses an entry that leaves a known ID out. So here it is enough that this one has none.
+  defp not_taken!(m) do
+    ensure!(is_nil(m["native_operation_id"]) and is_binary(m["reason"]))
+    nil
   end
 
   defp same_operation?(r, m),
