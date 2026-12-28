@@ -192,21 +192,56 @@ defmodule ExOS.Provider.ObserverTest do
     # What is left from before is not lost with the write that failed.
     assert [%{"type" => "start", "start" => old}] = Outcomes.pending(outcomes)
     mend(provider)
-    # Nothing has to end before ExOS learns of it.
-    assert [%{"type" => "start", "start" => new}, %{"type" => "gap", "count" => 1}] =
+    :ok = Outcomes.report(outcomes, 11, 200)
+
+    assert [%{"type" => "start", "start" => new}, %{"type" => "gap", "count" => 1}, _] =
              Outcomes.pending(outcomes)
 
     assert new != old
   end
 
   @tag :capture_log
-  test "a record that cannot be removed is not sent again to the same provider process" do
-    provider = provider()
+  test "what could not be written is written later, although nothing else happens" do
+    # The test is the connection that waits.
+    start_supervised!({Registry, keys: :duplicate, name: __MODULE__.Observers})
+    {:ok, _} = Registry.register(__MODULE__.Observers, :observers, nil)
+    store = %{directory: directory()}
+    name = __MODULE__.Store
+    opts = [name: name, directory: store.directory, observers: __MODULE__.Observers, retry_ms: 10]
+    start_supervised!({Outcomes, opts})
+    :ok = stop_supervised(Outcomes)
+    break(store, "INSERT")
+    start_supervised!({Outcomes, opts})
+    assert {:error, :not_stored} = Outcomes.report(name, 10, 503)
+    # It has tried again in vain, and will once more.
+    retry = :sys.get_state(name).retry
+    eventually(fn -> :sys.get_state(name).retry != retry end)
+    refute_received :outcomes
+    mend(store)
+
+    assert_receive :outcomes, 5_000
+    assert [%{"type" => "start"}, %{"type" => "gap", "count" => 1}] = Outcomes.pending(name)
+  end
+
+  test "a store of another version is refused" do
+    directory = directory()
+    {:ok, db} = Sqlite3.open(Path.join(directory, "outcomes.sqlite3"))
+    :ok = Sqlite3.execute(db, "CREATE TABLE outcomes (id INTEGER); PRAGMA user_version = 1")
+    :ok = Sqlite3.close(db)
+    opts = [name: __MODULE__.Old, directory: directory, observers: __MODULE__.None]
+    assert {:error, {{error, _}, _}} = start_supervised({Outcomes, opts})
+    assert Exception.message(error) == "unknown state version 1"
+  end
+
+  @tag :capture_log
+  test "a record that cannot be removed is not sent again, and takes no place" do
+    provider = provider([], outcome_limit: 1)
     outcomes = Server.outcomes(provider.name)
     :ok = Outcomes.report(outcomes, 10, 200)
     break(provider, "DELETE")
     {_, observer} = read_frame(observe(provider.socket))
     {%{"sequence" => 10}, observer} = acknowledge_frame(observer)
+    eventually(fn -> Outcomes.pending(outcomes) == [] end)
     :ok = Outcomes.report(outcomes, 11, 200)
     assert {%{"sequence" => 11}, _} = read_frame(observer)
     mend(provider)

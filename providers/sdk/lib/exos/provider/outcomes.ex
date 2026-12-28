@@ -9,7 +9,7 @@ defmodule ExOS.Provider.Outcomes do
   At most `:limit` outcomes are kept. The ones after that are counted in a gap
   record, which ExOS journals in their place. An outcome that cannot be written, for
   example because the disk is full, is counted in memory. That gap is written with the
-  next record that can be.
+  next record that can be, and the store tries again every few seconds.
 
   Each start of the provider is a record too, with a random ID. It comes after everything
   that is left from before, so ExOS can tell which requests a crash has interrupted. Only
@@ -37,6 +37,7 @@ defmodule ExOS.Provider.Outcomes do
   @fields [:sequence, :last_sequence, :count, :status, :resource, :start]
   # A record has less than 1 KiB, so a batch is far below what ExOS takes at once.
   @batch 100
+  @retry_ms 5_000
   @max_sequence 9_007_199_254_740_991
   # As ExOS checks it. It would journal a gap for a record with any other resource.
   @resource ~r/\A[A-Za-z0-9._:-]{1,256}\z/
@@ -72,7 +73,7 @@ defmodule ExOS.Provider.Outcomes do
 
   @impl true
   def init(opts) do
-    db = Database.open!(Path.join(opts[:directory], "outcomes.sqlite3"), @schema)
+    db = Database.open!(Path.join(opts[:directory], "outcomes.sqlite3"), @schema, 2)
     # Any of these may have been sent before the restart.
     [[sent]] = Database.query!(db, "SELECT coalesce(max(id), 0) FROM outcomes")
 
@@ -84,7 +85,9 @@ defmodule ExOS.Provider.Outcomes do
       acknowledged: 0,
       # What is not on disk yet: this start, and the range and number of lost outcomes.
       start: %{start: Base.url_encode64(:crypto.strong_rand_bytes(18)), at: now()},
-      lost: nil
+      lost: nil,
+      retry_ms: Keyword.get(opts, :retry_ms, @retry_ms),
+      retry: nil
     }
 
     # A full disk must not keep the provider from starting.
@@ -105,8 +108,6 @@ defmodule ExOS.Provider.Outcomes do
   end
 
   def handle_call(:pending, _, state) do
-    {_, state} = if state.start || state.lost, do: store(state, fn -> :ok end), else: {:ok, state}
-
     rows =
       Database.query!(
         state.db,
@@ -135,6 +136,21 @@ defmodule ExOS.Provider.Outcomes do
     {:reply, :ok, %{state | acknowledged: max(id, state.acknowledged)}}
   end
 
+  # ExOS may be connected and wait, with nothing that would write the rest.
+  @impl true
+  def handle_info(:retry, state) do
+    state = %{state | retry: nil}
+
+    with true <- state.start != nil or state.lost != nil,
+         {:ok, state} <- store(state, fn -> :ok end) do
+      Observer.publish(state.observers, :outcomes)
+      {:noreply, state}
+    else
+      false -> {:noreply, state}
+      {_, state} -> {:noreply, state}
+    end
+  end
+
   # Writes what is not on disk yet and then what `fun` adds, or nothing of it.
   defp store(state, fun) do
     Database.transaction!(state.db, fn ->
@@ -151,7 +167,8 @@ defmodule ExOS.Provider.Outcomes do
   rescue
     error in Database.Error ->
       Logger.error("Outcomes cannot be stored: #{error.message}")
-      {{:error, :not_stored}, state}
+      retry = state.retry || Process.send_after(self(), :retry, state.retry_ms)
+      {{:error, :not_stored}, %{state | retry: retry}}
   end
 
   defp lost(nil, sequence), do: %{sequence: sequence, last_sequence: sequence, count: 1}
@@ -160,7 +177,13 @@ defmodule ExOS.Provider.Outcomes do
     do: %{sequence: min(first, sequence), last_sequence: max(last, sequence), count: count + 1}
 
   defp outcome(state, sequence, status, resource) do
-    [[kept]] = Database.query!(state.db, "SELECT count(*) FROM outcomes WHERE type = 'outcome'")
+    # One that is acknowledged may still be there, if it could not be removed.
+    [[kept]] =
+      Database.query!(
+        state.db,
+        "SELECT count(*) FROM outcomes WHERE type = 'outcome' AND id > ?1",
+        [state.acknowledged]
+      )
 
     if kept < state.limit,
       do: insert(state.db, "outcome", %{sequence: sequence, status: status, resource: resource}),

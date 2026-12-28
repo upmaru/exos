@@ -88,7 +88,7 @@ Each change of a receipt is also sent on `/provider/observe`, to whoever is conn
 
 A provider that serves a native protocol reports each outcome with `ExOS.Provider.Outcomes.report/4`: the admission's journal sequence, the HTTP status and the created resource. They stay on disk until core sends `{"type": "acknowledge", "id": ...}` on `/provider/observe`. At most 10,000 are kept. Later ones are counted in a `gap` record with the range of sequences and the count.
 
-If an outcome cannot be written, for example because the disk is full, `report/4` returns `{:error, :not_stored}` and the provider goes on. The outcome is counted in memory, and its gap is written before the next record. If the provider stops before that, the count is lost.
+If an outcome cannot be written, for example because the disk is full, `report/4` returns `{:error, :not_stored}` and the provider goes on. The outcome is counted in memory, and its gap is written before the next record, or within seconds once writing works again. If the provider stops before that, the count is lost.
 
 The SDK itself reports a request whose [body it refuses](#bodies-of-routed-requests), with the status that it sent, and one whose body never ends, with the status `null`. Both have no resource. The provider must not report these. Its handler did not start, so it does not know of them. It reports every request that reached its handler.
 
