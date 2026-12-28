@@ -312,4 +312,14 @@ defmodule ExOS.Providers.ReadsTest do
     {:ok, read} = prepare(server, "thing_list", %{})
     assert {:ok, %{"policy" => _}} = Journal.Writer.run(fn -> Reads.admit(read, now()) end)
   end
+
+  test "the digest does not depend on the order of keys, but on the nonce" do
+    wide = Map.new(1..40, &{"key#{&1}", %{"b" => &1, "a" => [%{"d" => 1, "c" => nil}]}})
+    copy = wide |> Jason.encode!() |> Jason.decode!()
+    assert Reads.fingerprint("one", wide) == Reads.fingerprint("one", copy)
+    %{"length" => length, "sha256" => digest} = Reads.fingerprint("one", wide)
+    assert length == byte_size(Jason.encode!(wide))
+    assert %{"length" => ^length, "sha256" => other} = Reads.fingerprint("two", wide)
+    assert digest != other
+  end
 end

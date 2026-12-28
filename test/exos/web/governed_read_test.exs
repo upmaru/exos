@@ -3,8 +3,9 @@ defmodule ExOS.Web.GovernedReadTest do
   Reads of a provider through the signed gateway routes, from the search to the finished
   execution. The provider is a script on a real Unix socket.
 
-  After every test the metadata of the journal, the feed, the events of each execution and
-  the logs are searched for the instance's name and for a value of the result.
+  After every test the whole database, the feed, the events of each execution and the logs
+  are searched for the instance's name, a value of the result, the nonces of the
+  submissions and a digest of the result without a nonce.
   """
   use ExOS.ConnCase
 
@@ -21,10 +22,10 @@ defmodule ExOS.Web.GovernedReadTest do
   alias ExOS.Policy.Store
   alias ExOS.PolicyFixtures
   alias ExOS.ProviderFixture
-  alias ExOS.Providers.Reads
 
   @name "marked-instance"
   @value "marked-value"
+  @nonce "marked-nonce"
   @agent "agent:claude"
   @scopes ["executions.read", "executions.submit", "incus.read"]
   @reads ["incus_instance_get", "incus_instance_list", "incus_instance_state_get"]
@@ -80,10 +81,32 @@ defmodule ExOS.Web.GovernedReadTest do
 
     events = for topic <- ["activity:" <> host_id() | topics], do: events(operator, topic, 0)
 
-    entries = Repo.all(from e in Entry, select: {e.kind, e.metadata})
+    %{rows: tables} = Repo.query!("SELECT name FROM sqlite_master WHERE type = 'table'")
+    rows = for [table] <- tables, do: Repo.query!(~s(SELECT * FROM "#{table}")).rows
+    cells = for cell <- List.flatten(rows), is_binary(cell), do: [cell, 0]
+    stored = IO.iodata_to_binary(cells)
+    assert stored =~ host_id()
     lines = Agent.get(logs, & &1)
-    seen = inspect({events, entries, lines}, limit: :infinity, printable_limit: :infinity)
-    for mark <- [@name, @value], do: refute(seen =~ mark)
+    seen = inspect({events, lines}, limit: :infinity, printable_limit: :infinity)
+
+    for mark <- [@name, @value, @nonce | plain_digests()],
+        text <- [stored, seen],
+        do: refute(:binary.match(text, mark) != :nomatch, "found #{inspect(mark)}")
+  end
+
+  # Of the result as it was sent and with its keys in order, in the usual notations.
+  defp plain_digests do
+    %{"item" => %{"name" => name, "note" => note}, "usage" => usage} = @result
+
+    ordered =
+      ~s({"item":{"name":"#{name}","note":"#{note}"},"usage":#{Jason.encode!(usage)}})
+
+    for json <- Enum.uniq([ordered, Jason.encode!(@result)]),
+        digest = :crypto.hash(:sha256, json),
+        text <-
+          [digest, Base.encode16(digest), Base.encode16(digest, case: :lower)] ++
+            [Base.encode64(digest, padding: false), Base.url_encode64(digest, padding: false)],
+        do: text
   end
 
   defp events(reader, topic, cursor) do
@@ -228,7 +251,7 @@ defmodule ExOS.Web.GovernedReadTest do
       "input" => input
     }
 
-    %{"dispatch_id" => assertion_id(), "nonce" => nonce(), "steps" => [step]}
+    %{"dispatch_id" => assertion_id(), "nonce" => @nonce <> nonce(), "steps" => [step]}
     |> Map.merge(overrides)
   end
 
@@ -244,7 +267,7 @@ defmodule ExOS.Web.GovernedReadTest do
   end
 
   defp search(key, query, changes \\ %{}) do
-    bytes = Jason.encode!(%{"nonce" => nonce(), "query" => query, "limit" => 10})
+    bytes = Jason.encode!(%{"nonce" => @nonce <> nonce(), "query" => query, "limit" => 10})
     json_response(request(key, "POST", "/catalog/search", bytes, changes), 200)["results"]
   end
 
@@ -322,16 +345,6 @@ defmodule ExOS.Web.GovernedReadTest do
            }
 
     assert {:ok, _} = Replay.rebuild()
-  end
-
-  test "the digest does not depend on the order of keys, but on the nonce" do
-    wide = Map.new(1..40, &{"key#{&1}", %{"b" => &1, "a" => [%{"d" => 1, "c" => nil}]}})
-    copy = wide |> Jason.encode!() |> Jason.decode!()
-    assert Reads.fingerprint("one", wide) == Reads.fingerprint("one", copy)
-    %{"length" => length, "sha256" => digest} = Reads.fingerprint("one", wide)
-    assert length == byte_size(Jason.encode!(wide))
-    assert %{"length" => ^length, "sha256" => other} = Reads.fingerprint("two", wide)
-    assert digest != other
   end
 
   describe "discovery" do
@@ -530,6 +543,15 @@ defmodule ExOS.Web.GovernedReadTest do
         refute is_map_key(metadata, "policy_reason")
       end
 
+      assert executions() == 0
+    end
+
+    test "a large input that does not fit is not stored at all", %{key: key} do
+      policy([grant()])
+      input = Map.put(@get, "other", String.duplicate("x", 3_000_000))
+      {error, _} = refused(submit(key, body("incus_instance_get", input)), 400)
+      assert error["code"] == "invalid_input"
+      assert Repo.aggregate(Content, :count) == 0
       assert executions() == 0
     end
   end

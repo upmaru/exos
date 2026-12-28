@@ -38,7 +38,7 @@ defmodule ExOS.Journal.Visibility do
     access = %__MODULE__{
       caller: a,
       operator: configured or Governance.operator_reader?(a),
-      own: Executions.own(a),
+      own: own(a),
       approver: approver?(a),
       content: content_granted?(a),
       host: configured and match?({:ok, %{host_id: host}} when host == a.target, Keys.current())
@@ -73,7 +73,16 @@ defmodule ExOS.Journal.Visibility do
 
   def execution?(_, nil), do: false
 
-  # Whether the right to read one's own executions covers this one.
+  # Which of its own executions the caller may read.
+  defp own(a) do
+    cond do
+      Executions.readable?(a) -> :all
+      Executions.governed_readable?(a) -> :governed
+      true -> false
+    end
+  end
+
+  # Whether that covers this one.
   defp covered?(:all, _), do: true
   defp covered?(:governed, record), do: Execution.governed?(record)
   defp covered?(false, _), do: false
