@@ -80,6 +80,9 @@ let
           must have that much room besides the provider's receipts and outcomes, because
           nothing reserves it. With null the provider refuses such uploads, and ExOS admits
           none if no enabled provider has a limit.
+
+          The provider has to read the limit. Its package says that it does with
+          `passthru.exosUploads = true`, and other packages are refused here.
         '';
       };
 
@@ -199,6 +202,10 @@ in
       # user names of at most 31 characters.
       assertion = builtins.match "exos(-[a-z0-9]+)+" name != null && lib.stringLength name <= 31;
       message = "services.exos.providers.${name}: an ID is `exos-` and lower-case words, at most 31 characters.";
+    }) enabled ++ lib.mapAttrsToList (name: provider: {
+      # Otherwise ExOS would admit uploads that the provider then refuses.
+      assertion = provider.uploadMiB == null || provider.package.exosUploads or false;
+      message = "services.exos.providers.${name}.uploadMiB: the package ${lib.getName provider.package} does not take uploads.";
     }) enabled;
 
     # A group for each provider: in a shared one, a provider could reach the sockets of

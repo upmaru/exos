@@ -139,7 +139,9 @@ services.exos.providers.exos-example.uploadMiB = 20480;
 
 This is the most that all uploads together may have in the state directory, so it is also the largest upload. The receipts and outcomes are in the same directory. Choose a value that leaves the disk room for them, because nothing reserves it.
 
-The provider passes the limit to the SDK in bytes, with the option `:streamed_bodies`. Core admits streamed bodies as soon as one enabled provider has a limit, and a provider without one refuses them itself. Turn them on only for a provider that has passed a check like [the one for the SDK](#checks), with uploads that the gateway wrote.
+The provider reads the limit from `EXOS_PROVIDER_UPLOAD_MIB` and passes it to the SDK in bytes, with the option `:streamed_bodies`. Its package says so with `passthru.exosUploads = true`. NixOS refuses `uploadMiB` for any other package, because core would then admit uploads that the provider refuses. The Incus provider does not take uploads yet.
+
+Core admits streamed bodies as soon as one enabled provider has a limit, and a provider without one refuses them itself. Turn them on only for a provider that has passed a check like [the one for the SDK](#checks), with uploads that the gateway wrote.
 
 Core's own requests under `/provider/` have no assertion. Their body needs a `content-length` and is not checked.
 

@@ -17,20 +17,31 @@ let
     target = "exos-test";
   };
 
-  # Whether ExOS admits streamed bodies with these providers.
-  admits = providers: (import (pkgs.path + "/nixos/lib/eval-config.nix") {
+  # A provider whose package does not say that it takes uploads.
+  without = provider // { package = pkgs.hello; };
+
+  host = providers: (import (pkgs.path + "/nixos/lib/eval-config.nix") {
     system = null;
     modules = [
       ../modules/exos.nix
       ../modules/providers.nix
       { nixpkgs.pkgs = pkgs; services.exos = { enable = true; inherit providers; }; }
     ];
-  }).config.systemd.services.exos.environment ? EXOS_STREAMED_BODIES;
+  }).config;
+  # Whether ExOS admits streamed bodies with these providers.
+  admits = providers: (host providers).systemd.services.exos.environment ? EXOS_STREAMED_BODIES;
+  # Why NixOS refuses these providers.
+  refusals = providers: map (a: a.message) (lib.filter
+    (a: !a.assertion && lib.hasPrefix "services.exos." a.message)
+    (host providers).assertions);
 in
 assert !admits { };
 assert !admits { exos-one = provider; };
 assert !admits { exos-one = provider // { enable = false; uploadMiB = 8; }; exos-two = provider; };
 assert admits { exos-one = provider // { uploadMiB = 8; }; exos-two = provider; };
+assert refusals { exos-one = provider // { uploadMiB = 8; }; exos-two = without; } == [ ];
+assert refusals { exos-one = without // { uploadMiB = 8; }; }
+  == [ "services.exos.providers.exos-one.uploadMiB: the package hello does not take uploads." ];
 
 pkgs.testers.runNixOSTest {
   name = "exos-upload-provider";

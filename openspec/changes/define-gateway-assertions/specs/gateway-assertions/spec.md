@@ -327,12 +327,17 @@ When a gateway has sent any part of a streamed body and receives no complete res
 
 A gateway SHALL NOT send a body above 4,194,304 bytes or of unknown length to ExOS, and ExOS admission and every receiver SHALL refuse `{"streamed": true}` with `403 body_integrity`, until the packaged router and that receiver have passed a check that sends the gateway's own uploads through both and verifies them before commit. The gateway SHALL refuse such an upload before sending any of it.
 
-Admission and every receiver SHALL refuse streamed bodies by default, also after that check. The operator SHALL turn them on by giving a provider its limit for staged uploads. Admission MAY then accept them for every provider host, and a provider without a limit SHALL refuse them itself.
+Admission and every receiver SHALL refuse streamed bodies by default, also after that check. The operator SHALL turn them on by giving a provider its limit for staged uploads. Admission MAY then accept them for every provider host, and a provider without a limit SHALL refuse them itself. The host configuration SHALL refuse a limit for a provider whose package does not declare that it takes uploads.
 
 #### Scenario: Only one provider takes uploads
 
 - **WHEN** one of two enabled providers has a limit, and a streamed upload arrives for the other one
 - **THEN** that provider refuses it with `403 body_integrity`, and none of its code that handles the request starts
+
+#### Scenario: Limit for a provider that takes no uploads
+
+- **WHEN** the operator sets the limit for a provider whose package does not declare that it takes uploads
+- **THEN** the host configuration is refused with a message that names the provider, and the running host does not change
 
 #### Scenario: Large upload before qualification
 

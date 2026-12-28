@@ -41,6 +41,8 @@ For task 5.4, a [VM test](../../../nix/tests/upload-provider.nix) sends the uplo
 - **Valid.** An empty body, 4 MiB, 4 MiB + 1 byte and unknown lengths (300,000 bytes and empty). The handler must get each body once, with the right length and SHA-256.
 - **Refused.** An upload with a changed byte by the SDK, with its outcome in the journal, and a repeated assertion by core. Neither may reach the handler.
 
+[CI ran it](https://github.com/upmaru/exos/actions/runs/52330199971/job/161846998898) on x86_64 at commit `aba6045` with **Caddy 2.11.7** from nixpkgs `9aa1957a97793db1ac0df0b9f6a9d1da286a24f9`. All five valid uploads returned 200 and reached the handler once. The changed one got `403 body_integrity`, and the repeated one `401 assertion_replayed`.
+
 **No live Macus takes part.** Its bytes are replayed exactly, and the test stops if a digest differs. The recorded assertions were valid for 15 seconds, so the VM's clock is set to the time of the recording. TLS, vsock and Macus's own relay are not covered. Each recorded assertion works once with a real core, so the other invalid, interrupted and unanswered uploads stay in the [check with a test receiver](../add-routed-workload-providers/evidence/task-1.1-signed-uploads.md) and in the [SDK tests](../../../providers/sdk/test/upload_test.exs).
 
 ## Delivery order and exit checks
