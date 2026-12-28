@@ -80,11 +80,15 @@ defmodule ExOS.Admission do
 
   Each delivery is accepted once, so one assertion adds at most one refusal here.
   Like the refusals of admission itself, the caller refuses even if this fails.
+
+  `evidence` says which policy refused and why, as in the entry of any other decision.
   """
-  @spec refused(Admitted.t(), atom()) :: :ok
-  def refused(%Admitted{assertion: a, journal_sequence: sequence, body: body} = admitted, code) do
+  @spec refused(Admitted.t(), atom(), map()) :: :ok
+  def refused(%Admitted{} = admitted, code, evidence \\ %{}) do
+    %{assertion: a, journal_sequence: sequence, body: body} = admitted
     attrs = Map.take(a, [:gateway, :principal, :target])
-    metadata = a |> request_metadata(admitted.route) |> Map.put("admission_sequence", sequence)
+    metadata = Map.merge(evidence, request_metadata(a, admitted.route))
+    metadata = Map.put(metadata, "admission_sequence", sequence)
     code = Atom.to_string(code)
     refusal = Map.merge(attrs, %{kind: "refusal", metadata: Map.put(metadata, "code", code)})
 

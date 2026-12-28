@@ -1,7 +1,8 @@
 defmodule ExOS.Catalog do
   @moduledoc """
-  Gateway discovery over the live registry. Cache only verified documents.
-  Compute visibility before ranking every request, including exact lookups.
+  Gateway discovery over the live registry and the active reads of providers. Cache only
+  verified documents. Compute visibility before ranking every request, including exact
+  lookups.
   """
   use GenServer
 
@@ -9,6 +10,7 @@ defmodule ExOS.Catalog do
   alias ExOS.Capability.{Budget, Governance, Policy, Registry}
   alias ExOS.Catalog.Document
   alias ExOS.Dispatcher
+  alias ExOS.Providers.{Contract, Reads}
 
   @max_results 10
   @max_bytes 65_536
@@ -47,13 +49,14 @@ defmodule ExOS.Catalog do
   def init(:ok) do
     # The linked index and the corresponding snapshot share one lifetime.
     with {:ok, index} <- TamaDEX.Index.start_link(path: :memory) do
-      {:ok, %{index: index, revision: nil, descriptors: []}}
+      {:ok, %{index: index, revision: nil, descriptors: [], reads: %{}}}
     end
   end
 
   @impl true
   def handle_call({caller, action}, _from, state) do
     with {:ok, current} <- refresh(state, Registry.snapshot(state.revision)),
+         {:ok, current} <- refresh_reads(current, caller.target),
          result = discover(current.index, current.descriptors, caller, action),
          :unchanged <- Registry.snapshot(current.revision) do
       {:reply, result, current}
@@ -78,12 +81,38 @@ defmodule ExOS.Catalog do
     end
   end
 
+  # Each target has its own document, because its providers can have other contracts. It
+  # has the reads of all callers. Who may find one is decided below.
+  defp refresh_reads(state, target) do
+    document = Document.reads(target, Reads.active(target))
+    cassette = Document.cassette(target)
+
+    cond do
+      state.reads[target] == document ->
+        {:ok, state}
+
+      document == nil ->
+        :ok = TamaDEX.unload(state.index, cassette)
+        {:ok, %{state | reads: Map.delete(state.reads, target)}}
+
+      true ->
+        case TamaDEX.load(state.index, document, cassette: cassette, timeout: 3_000) do
+          {:ok, _} -> {:ok, put_in(state.reads[target], document)}
+          {:error, _} -> :error
+        end
+    end
+  end
+
+  # What the caller may find, by the private scope of each operation.
   defp discover(index, descriptors, caller, action) do
-    visible =
+    core =
       descriptors
       |> Enum.filter(&(Policy.bindings(caller, &1) != []))
       |> Governance.discoverable(caller)
       |> Map.new(&{&1.operation_id, &1})
+
+    reads = Map.new(Reads.list(caller), &{Document.scope(caller.target, &1), &1})
+    visible = Map.merge(core, reads)
 
     case Budget.limits() do
       {:ok, limits} ->
@@ -107,14 +136,20 @@ defmodule ExOS.Catalog do
   defp respond({:search, query, limit}, index, visible, caller, bytes) do
     with {:ok, hits, truncated} <- matches(index, query, Map.keys(visible), limit) do
       results =
-        for %{scopes: [id]} <- hits,
-            descriptor = Map.fetch!(visible, id),
-            Dispatcher.describe(caller, id) == {:ok, descriptor},
-            do: Document.public(descriptor)
+        for %{scopes: [scope]} <- hits,
+            found = Map.fetch!(visible, scope),
+            current?(caller, found),
+            do: Document.public(found)
 
       fit(results, truncated, bytes)
     end
   end
+
+  # A read was listed for this same request.
+  defp current?(_, %Contract{}), do: true
+
+  defp current?(caller, descriptor),
+    do: Dispatcher.describe(caller, descriptor.operation_id) == {:ok, descriptor}
 
   defp matches(_, _, [], _), do: {:ok, [], false}
 

@@ -12,17 +12,21 @@ defmodule ExOS.Providers.Reads do
     * A read has no approval. One that the policy allows only with an approval is refused.
     * An operation that needs a plan is never found here.
 
-  This module neither records anything nor contacts a provider. The caller of `admit/2`
-  journals the decision with its evidence, which names neither input nor projects.
-  Nothing calls it yet: the catalog and the intake follow.
+  This module neither records anything nor contacts a provider. `ExOS.Catalog` lists the
+  reads, `ExOS.Executions` prepares one and `ExOS.Dispatcher` runs it. The caller of
+  `admit/2` journals the decision with its evidence, which names neither input nor
+  projects.
   """
   alias ExOS.{Policy, Providers}
   alias ExOS.Policy.{Request, Store}
   alias ExOS.Providers.{Binding, Contract}
 
   @max_projects 32
+  @digest_domain "exos-read-result/1"
 
   @enforce_keys [:binding, :contract, :input, :request, :chosen?]
+  # The input can name an instance, so it stays out of error reports.
+  @derive {Inspect, only: [:chosen?]}
   defstruct @enforce_keys
 
   @typedoc """
@@ -45,12 +49,13 @@ defmodule ExOS.Providers.Reads do
         }
 
   @typedoc """
-  Why a read is refused. `evidence` is for the journal. Only `project_required` has
+  Why a read is refused. `:unknown` says that the target has no active read with this ID
+  and version. `evidence` is for the journal. Only `project_required` has
   `projects`, at most #{@max_projects}, and `more` if there are others. They are for the
   caller and never for the journal.
   """
   @type refusal ::
-          %{code: :unavailable | :invalid_input, evidence: map()}
+          %{code: :unknown | :unavailable | :invalid_input, evidence: map()}
           | %{
               code: :project_required,
               evidence: map(),
@@ -58,16 +63,23 @@ defmodule ExOS.Providers.Reads do
               more: boolean()
             }
 
+  @doc "The active reads of a target, whoever may run them."
+  @spec active(GenServer.server(), String.t()) :: [Contract.t()]
+  def active(server \\ Providers, target) do
+    for binding <- bindings(server, target),
+        {_, %{effects: :read_only} = contract} <- binding.contracts,
+        do: contract
+  end
+
   @doc "The reads that this caller can run on its target now, by operation ID."
   @spec list(GenServer.server(), caller()) :: [Contract.t()]
   def list(server \\ Providers, caller) do
-    with [_ | _] = bindings <- bindings(server, caller.target),
+    with [_ | _] = active <- active(server, caller.target),
          {:ok, policy} <- Store.current() do
       now = System.os_time(:millisecond)
 
       reads =
-        for binding <- bindings,
-            {_, %{effects: :read_only} = contract} <- binding.contracts,
+        for contract <- active,
             match?({:ok, _}, granted(policy, request(caller, contract), contract, now)),
             do: contract
 
@@ -122,6 +134,41 @@ defmodule ExOS.Providers.Reads do
          do: allowed(policy, request, now)
   end
 
+  @doc "Whether the read's provider is still active with the binding it was prepared for."
+  @spec current?(GenServer.server(), t()) :: boolean()
+  def current?(server \\ Providers, %__MODULE__{binding: binding, contract: contract}) do
+    Providers.resolve(server, binding.target, contract.operation_id) == {:ok, binding, contract}
+  catch
+    :exit, _ -> false
+  end
+
+  @doc "Whether a contract acts in a project, which its input then names."
+  @spec project?(Contract.t()) :: boolean()
+  def project?(contract), do: is_map(contract.input_schema["properties"]["project"])
+
+  @doc """
+  What the journal keeps of a result: its size, and a digest that confirms a copy only for
+  someone who knows the submission's nonce. Both cover the result as JSON with its keys in
+  byte order and without whitespace. This is not `ExOS.CanonicalJSON`, because a provider's
+  numbers can be fractions or larger than that allows.
+  """
+  @spec fingerprint(String.t(), term()) :: %{String.t() => String.t() | non_neg_integer()}
+  def fingerprint(nonce, result) do
+    bytes = result |> sorted() |> Jason.encode!()
+    digest = :crypto.hash(:sha256, [@digest_domain, 0, nonce, 0, bytes])
+    %{"length" => byte_size(bytes), "sha256" => Base.encode16(digest, case: :lower)}
+  end
+
+  defp sorted(%{} = map) do
+    map
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(fn {key, value} -> {key, sorted(value)} end)
+    |> Jason.OrderedObject.new()
+  end
+
+  defp sorted(list) when is_list(list), do: Enum.map(list, &sorted/1)
+  defp sorted(value), do: value
+
   # The policy can have changed since ExOS chose the project.
   defp same(policy, project, granted) do
     case only(policy, granted) do
@@ -145,10 +192,10 @@ defmodule ExOS.Providers.Reads do
         {:ok, binding, contract}
 
       _ ->
-        unavailable()
+        unknown()
     end
   catch
-    :exit, _ -> unavailable()
+    :exit, _ -> unknown()
   end
 
   # The policy
@@ -184,7 +231,7 @@ defmodule ExOS.Providers.Reads do
   defp granted(policy, request, contract, now) do
     request = %{request | project: nil}
 
-    if is_map(contract.input_schema["properties"]["project"]) do
+    if project?(contract) do
       with [] <- Policy.projects(policy, request, now),
            {:ok, _} <- allowed(policy, request, now) do
         # Something covers the read, but in no project that all documents name.
@@ -232,7 +279,7 @@ defmodule ExOS.Providers.Reads do
          do: refuse(:invalid_input, %{})
   end
 
-  defp unavailable, do: refuse(:unavailable, %{})
+  defp unknown, do: refuse(:unknown, %{})
 
   defp refuse(code, policy, reason),
     do: refuse(code, Map.put(Policy.evidence(policy), "policy_reason", reason))

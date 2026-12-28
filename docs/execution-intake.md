@@ -1,6 +1,6 @@
 # Execution intake
 
-The private gateway can submit one step and recover its receipt after losing a response. For a dotted ExOS operation ID, the request that creates the receipt calls the [shared dispatcher](capability-dispatch.md) after the commit. The gateway can request registered reads and [approved writes](#approved-writes). Only the host can bind a decision to a dispatch. Legacy provider IDs such as `incus_instance_create` still receive receipts only and never invoke a provider.
+The private gateway can submit one step and recover its receipt after losing a response. For a dotted ExOS operation ID, the request that creates the receipt calls the [shared dispatcher](capability-dispatch.md) after the commit. The gateway can request registered reads and [approved writes](#approved-writes). Only the host can bind a decision to a dispatch. An operation of a provider has an ID without a dot. Its [reads](#reads-of-a-provider) run in the same way, without an entry in the host configuration. Its writes, such as `incus_instance_create`, still receive receipts only and never invoke the provider.
 
 ## Send a request
 
@@ -33,7 +33,7 @@ HTTP 202 acknowledges a durable receipt. Inspect `stage` to determine the outcom
 
 Read the returned `Location` using `GET /executions/{id}` with an empty signed body. Both responses include the execution ID, original deadline, latest receipt journal sequence, stage and step ID. A fresh assertion for the same body bytes, gateway, caller and target recovers the same receipt. Changed bytes or ownership for that dispatch ID produce a conflict without an execution ID. Status lookup returns 404 for an execution that the caller may not read. An [operator](#read-the-journal) may read every execution on the target.
 
-**Only the original successful response carries the result.** Status and redelivery return metadata only, even if the first response was lost. They never start work. A caller who lost it can [read the sealed result](#read-the-journal) from the journal. To intentionally obtain another reading, submit a new dispatch ID. The journal keeps the signed request and the response [sealed to the reader key](capability-dispatch.md#sealed-content). The receipt holds neither.
+**Only the original successful response carries the result.** Status and redelivery return metadata only, even if the first response was lost. They never start work. A caller who lost it can [read the sealed result](#read-the-journal) from the journal, except for a [read of a provider](#reads-of-a-provider). To intentionally obtain another reading, submit a new dispatch ID. The journal keeps the signed request and the response [sealed to the reader key](capability-dispatch.md#sealed-content). The receipt holds neither.
 
 | Stage | Meaning |
 | --- | --- |
@@ -56,6 +56,37 @@ Two answers mean that the host cannot record new work. Both are HTTP 503 with `"
 | `journal_unavailable` | The journal database cannot be written |
 | `storage_low` | Free space is below the [floor](linux-bootstrap.md#journal-storage), and removing old content did not help. A receipt that already exists can still be read and recovered |
 
+## Reads of a provider
+
+An operation such as `incus_instance_get` that an active [provider](provider-protocol.md#activation-in-core) offers as a read needs no host grant and no entry in `submit`. The [deployment policy](deployment-policy.md) names who may run it and in which projects. The caller signs `executions.submit`, `executions.read` and the scopes of the operation's contract. [Search](catalog.md) finds a read exactly if the caller may run it in at least one project.
+
+ExOS decides before it creates a receipt. These refusals have no execution ID, and the provider is not asked.
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 403 | `execution_forbidden` | A scope is missing, the policy does not allow the read in this project or only with an approval, or no active provider offers the operation in this version. The answer does not say which |
+| 400 | `invalid_input` | The input does not fit the contract. Only a caller who may run the read gets this |
+| 400 | `project_required` | The input names no `project` and the caller may use several. `projects` has up to 32 of their names, and `more` says whether there are others |
+
+```json
+{"error":{"code":"project_required","message":"name one of the projects","retryable":false,"projects":["agents","staging"],"more":false}}
+```
+
+If the caller may use only one project, ExOS adds it to the input. The `capability_intent` entry records the project of every read.
+
+ExOS checks the policy again when it records the intent. If the policy was withdrawn in between, the execution ends as `denied` with the code `unavailable`. After the intent ExOS asks the provider once and never again, even if the answer is lost.
+
+| Code | Status | When |
+| --- | --- | --- |
+| `not_found` | 404 | The provider says that the object does not exist |
+| `unavailable` | 404 | The provider cannot be reached, or it changed or went away before it was asked |
+| `limit_exceeded` | 429 | The provider is busy, the result is larger than the contract allows, or the caller has no free [slot](capability-dispatch.md#configure-admission-limits) |
+| `failed` | 500 | Everything else, such as a lost answer or a result that does not fit the contract |
+
+**The result is not stored.** It is only in the response to the first submission, and a lost one has to be read again with a new dispatch ID. The outcome has its [size and digest](capability-dispatch.md#results-of-provider-reads).
+
+The caller can read the receipt, events and journal entries of these executions with `executions.read` alone, also after the policy stops naming them. A caller who has none yet and no `read_own` gets `403`.
+
 ## Read the journal
 
 These private routes take a signed request with API version `"1"` and an empty body.
@@ -71,6 +102,7 @@ What a caller sees depends on current host grants as well as the signed scopes.
 | Caller | Needs | Entries | Content |
 | --- | --- | --- | --- |
 | Submitter | `executions.read` and `read_own` | Their own executions. Entries that name an approval are left out | Their own requests, output and results, including those of approved operations |
+| Submitter without `read_own` | `executions.read` | Their own executions of [provider operations](#reads-of-a-provider) | Their own requests for these |
 | Approver | `approvals.decide` and an approval grant for the same resources | A request by someone else, while they could still decide it | With the content grant |
 | Operator | `journal.read`, and the [audit grant](capability-dispatch.md#operator-lookup) or a [policy that names them](deployment-policy.md#who-the-owner-can-name) | Every entry on the target | With the content grant |
 
@@ -99,7 +131,7 @@ After the [signed WebSocket upgrade](linux-bootstrap.md#forwarding-to-core), joi
 
 | Caller | Needs | Receives |
 | --- | --- | --- |
-| Submitter | `executions.read` and `read_own` | `execution` events of their own executions |
+| Submitter | `executions.read`, and `read_own` for executions of core | `execution` events of their own executions |
 | Operator | `journal.read` and an operator grant, as for [the journal](#read-the-journal) | `execution` and `approval` events of every caller on the target |
 | Approver | `approvals.decide` and an approval grant for the same resources | On `activity:{target}`, the `pending` event of a request by someone else, while they can still decide it |
 
@@ -224,6 +256,8 @@ You can also rejoin after `pruned_through` instead. Removal never splits an exec
 Submit nothing again. An `executions:{id}` stream is always complete from any cursor. If the execution was removed, the answer is `unknown_route`.
 
 ## Host authorization
+
+This section is about operations of ExOS core. [Reads of a provider](#reads-of-a-provider) need none of it.
 
 No grants or handlers ship enabled. The example assumes the test read is registered on an isolated host. Configure the exact intake allowlist and the independent resource grant using the gateway, principal and target from the seed and signed claims.
 

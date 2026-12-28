@@ -14,6 +14,8 @@ defmodule ExOS.Web.ExecutionController do
   @errors %{
     invalid_submission: {400, "expected one execution step"},
     unsupported_execution_api: {400, "unsupported version or enrollment mode"},
+    invalid_input: {400, "the input does not fit the operation's contract"},
+    project_required: {400, "name one of the projects"},
     execution_forbidden: {403, "execution access denied"},
     execution_not_found: {404, "execution not found"},
     dispatch_conflict: {409, "dispatch ID is unavailable"},
@@ -122,19 +124,21 @@ defmodule ExOS.Web.ExecutionController do
     receipt = Map.put(receipt, :correlation_id, e.id)
 
     cond do
-      is_map(e.result) -> Map.put(receipt, :result, e.result)
+      not is_nil(e.result) -> Map.put(receipt, :result, e.result)
       e.outcome_code in [nil, "ok"] -> receipt
       true -> Map.put(receipt, :error, %{code: e.outcome_code, retryable: false})
     end
   end
 
-  defp refuse(conn, code) when is_map_key(@errors, code) do
-    {status, message} = Map.fetch!(@errors, code)
-    Admission.refused(conn.assigns.admitted, code)
+  # The journal gets the evidence and never the names of the projects.
+  defp refuse(conn, %{code: code, evidence: evidence} = refusal) do
+    Admission.refused(conn.assigns.admitted, code, evidence)
+    answer(conn, code, Map.take(refusal, [:projects, :more]))
+  end
 
-    conn
-    |> put_status(status)
-    |> json(%{error: %{code: code, message: message, retryable: false}})
+  defp refuse(conn, code) when is_map_key(@errors, code) do
+    Admission.refused(conn.assigns.admitted, code)
+    answer(conn, code, %{})
   end
 
   defp refuse(conn, code) do
@@ -142,5 +146,11 @@ defmodule ExOS.Web.ExecutionController do
       do: Admission.refused(conn.assigns.admitted, code)
 
     AdmissionController.refused(conn, Error.new(code))
+  end
+
+  defp answer(conn, code, details) do
+    {status, message} = Map.fetch!(@errors, code)
+    error = Map.merge(%{code: code, message: message, retryable: false}, details)
+    conn |> put_status(status) |> json(%{error: error})
   end
 end

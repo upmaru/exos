@@ -2,6 +2,10 @@ defmodule ExOS.Executions do
   @moduledoc """
   Durable single-step intake. A newly recorded capability step also passes
   through the shared dispatcher. Retries can recover only receipt metadata.
+
+  The host configuration lists the exact inputs that a caller may submit. A read of a
+  provider needs no entry there: `ExOS.Providers.Reads` decides from the caller's signed
+  scopes and the deployment policy, and it checks the input before anything is recorded.
   """
 
   import Ecto.Query
@@ -10,19 +14,53 @@ defmodule ExOS.Executions do
   alias ExOS.{Capability, Dispatcher, Journal, Repo, UUIDv7}
   alias ExOS.Executions.{Execution, Submission}
   alias ExOS.Journal.{Content, Projection, Retention, Visibility}
+  alias ExOS.Providers.Reads
 
+  @typedoc """
+  A governed read that was refused before anything was recorded. `evidence` is for the
+  journal. `projects` and `more` are for the caller alone.
+  """
+  @type refusal :: %{
+          required(:code) => :execution_forbidden | :invalid_input | :project_required,
+          required(:evidence) => map(),
+          optional(:projects) => [String.t(), ...],
+          optional(:more) => boolean()
+        }
+
+  @spec submit(Admitted.t(), map()) :: {:ok, Execution.t()} | {:error, atom() | refusal()}
   def submit(%Admitted{assertion: assertion} = admission, body) do
     with {:ok, step} <- Submission.parse(body),
          :ok <- protocol(assertion),
-         {:ok, {:dispatch, execution, approval}} <- intake(admission, step) do
-      dispatch(admission, execution, step, approval)
+         read = prepare(assertion, step),
+         {:ok, {:dispatch, execution, work}} <- intake(admission, step, read) do
+      dispatch(admission, execution, step, work)
     end
   end
 
+  # Outside the writer, because checking an input can take a second. The result only counts
+  # for a new receipt: an existing one can be recovered whatever the policy says now.
+  defp prepare(a, step) do
+    if Execution.governed?(step) do
+      caller = caller(a)
+
+      case Reads.prepare(caller, step.operation_id, step.contract_version, step.input) do
+        {:ok, read} -> read
+        {:error, %{code: :unknown}} -> nil
+        # The same answer as for an operation that does not exist.
+        {:error, %{code: :unavailable} = refusal} -> %{refusal | code: :execution_forbidden}
+        {:error, refusal} -> refusal
+      end
+    end
+  end
+
+  defp caller(a), do: Map.take(a, [:gateway, :principal, :target, :scopes])
+
   # Only a new receipt needs room and the sealed request. Without them an existing one
   # can still be recovered.
-  defp intake(admission, step) do
-    record = fn request -> Journal.Writer.run(fn -> record(admission, step, request) end) end
+  defp intake(admission, step, read) do
+    record = fn request ->
+      Journal.Writer.run(fn -> record(admission, step, read, request) end)
+    end
 
     with :ok <- Retention.ready(),
          {:error, :reader_key_unavailable} = refusal <-
@@ -36,32 +74,43 @@ defmodule ExOS.Executions do
 
   # The writer has committed the unique dispatch ID and released its
   # transaction. Only this request has the input and may start a worker.
+  defp dispatch(%Admitted{assertion: a} = admission, execution, step, %Reads{} = read) do
+    # An admitted read completes under the policy that admitted it.
+    outcome = Dispatcher.dispatch_read(caller(a), read, step.nonce, execution.id, a.deadline)
+    release(admission, execution, outcome, fn -> live?(a) end)
+  end
+
   defp dispatch(%Admitted{assertion: a} = admission, execution, step, approval) do
-    caller = Map.take(a, [:gateway, :principal, :target, :scopes])
-    live? = fn -> authorized?(a, step, approval) and a.deadline > System.os_time(:millisecond) end
+    caller = caller(a)
+    live? = fn -> authorized?(a, step, approval) and live?(a) end
+    outcome = Dispatcher.dispatch_recorded(caller, step, execution.id, live?, approval)
 
-    case Dispatcher.dispatch_recorded(caller, step, execution.id, live?, approval) do
-      {:error, %{code: :journal_unavailable}} ->
-        {:error, :journal_unavailable}
+    release(admission, execution, outcome, fn ->
+      Dispatcher.readable?(caller, step, approval) and live?.()
+    end)
+  end
 
-      {:error, _} ->
-        fetch(admission, execution.id)
+  defp live?(a), do: a.deadline > System.os_time(:millisecond)
 
-      {:ok, %{result: result}} ->
-        with {:ok, receipt} <- fetch(admission, execution.id),
-             true <- Dispatcher.readable?(caller, step, approval) and live?.() do
-          {:ok, %{receipt | result: result}}
-        else
-          false -> {:error, :execution_forbidden}
-          error -> error
-        end
+  defp release(_, _, {:error, %{code: :journal_unavailable}}, _),
+    do: {:error, :journal_unavailable}
+
+  defp release(admission, execution, {:error, _}, _), do: fetch(admission, execution.id)
+
+  defp release(admission, execution, {:ok, %{result: result}}, allowed?) do
+    with {:ok, receipt} <- fetch(admission, execution.id),
+         true <- allowed?.() do
+      {:ok, %{receipt | result: result}}
+    else
+      false -> {:error, :execution_forbidden}
+      error -> error
     end
   end
 
   defp authorized?(a, step, approval) do
     grants = grants(a)
 
-    can_read(a, grants) == :ok and can_submit?(a, step, grants) and
+    can_read(a, step, grants) == :ok and can_submit?(a, step, grants) and
       binding(a, step, grants) == approval
   end
 
@@ -90,9 +139,26 @@ defmodule ExOS.Executions do
     end
   end
 
-  @doc "Whether the signed caller can currently read its own execution history."
-  def readable?(assertion) do
-    protocol(assertion) == :ok and can_read(assertion, grants(assertion)) == :ok
+  @doc """
+  Which of its own executions the signed caller may read now. The host's `read_own` covers
+  all of them. Without it, a caller that has executions of provider operations may read
+  these, and nothing else.
+  """
+  @spec own(map()) :: :all | :governed | false
+  def own(assertion) do
+    cond do
+      protocol(assertion) != :ok or "executions.read" not in assertion.scopes -> false
+      read_own?(grants(assertion)) -> :all
+      governed_history?(assertion) -> :governed
+      true -> false
+    end
+  end
+
+  defp governed_history?(a) do
+    Execution
+    |> where(gateway: ^a.gateway, principal: ^a.principal, target: ^a.target)
+    |> Visibility.governed()
+    |> Repo.exists?()
   end
 
   @doc "What the signed caller may read at this moment: executions, approvals or both."
@@ -124,24 +190,30 @@ defmodule ExOS.Executions do
     end
   end
 
-  defp can_read(a, grants) do
-    if "executions.read" in a.scopes and Map.get(grants, :read_own) == true,
+  defp read_own?(grants), do: Map.get(grants, :read_own) == true
+
+  defp can_read(a, step, grants) do
+    if "executions.read" in a.scopes and (Execution.governed?(step) or read_own?(grants)),
       do: :ok,
       else: {:error, :execution_forbidden}
   end
 
-  defp record(%Admitted{assertion: a, journal_sequence: sequence}, step, request) do
-    grants = grants(a)
+  defp record(%Admitted{assertion: a} = admission, step, read, request) do
     now = System.os_time(:millisecond)
 
-    with :ok <- can_read(a, grants),
+    with :ok <- can_read(a, step, grants(a)),
          :ok <- check_clock(now) do
       case Projection.dispatch(a.gateway, step.dispatch_id) do
-        nil -> create(a, sequence, step, request, grants, now)
+        nil -> create(admission, step, read, request, now)
         :expired -> {:error, :dispatch_conflict}
         execution -> recover(execution, a, now)
       end
     end
+  end
+
+  defp create(%Admitted{assertion: a, journal_sequence: sequence}, step, read, request, now) do
+    with {:ok, work} <- permitted(a, step, read, grants(a), now),
+         do: persist(a, sequence, step, request, now, work)
   end
 
   defp check_clock(now) do
@@ -229,23 +301,21 @@ defmodule ExOS.Executions do
     end
   end
 
-  defp create(a, sequence, step, request, grants, now) do
+  # What a new receipt is recorded for: a prepared read, or an approval or none.
+  defp permitted(a, step, read, grants, now) do
     cond do
-      a.deadline <= now ->
-        {:error, :assertion_expired}
-
-      not can_submit?(a, step, grants) ->
-        {:error, :execution_forbidden}
-
-      match?({:error, _}, request) ->
-        request
-
-      true ->
-        persist(a, sequence, step, request, now, binding(a, step, grants))
+      a.deadline <= now -> {:error, :assertion_expired}
+      "executions.submit" not in a.scopes -> {:error, :execution_forbidden}
+      is_struct(read, Reads) -> {:ok, read}
+      is_map(read) -> {:error, read}
+      can_submit?(a, step, grants) -> {:ok, binding(a, step, grants)}
+      true -> {:error, :execution_forbidden}
     end
   end
 
-  defp persist(a, sequence, step, request, now, approval) do
+  defp persist(_, _, _, {:error, _} = refusal, _, _), do: refusal
+
+  defp persist(a, sequence, step, request, now, work) do
     id = UUIDv7.generate()
 
     metadata = %{
@@ -266,8 +336,8 @@ defmodule ExOS.Executions do
          {:ok, _} <- Journal.append_in_transaction(recorded, now) do
       receipt = Repo.insert!(Projection.load(Execution, id))
 
-      if Capability.operation_id?(step.operation_id),
-        do: {:ok, {:dispatch, receipt, approval}},
+      if is_struct(work, Reads) or Capability.operation_id?(step.operation_id),
+        do: {:ok, {:dispatch, receipt, work}},
         else: {:ok, receipt}
     else
       {:error, :reader_key_changed} = changed -> changed
