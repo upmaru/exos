@@ -1079,7 +1079,8 @@ defmodule ExOS.Web.ExecutionControllerTest do
   end
 
   test "expiry is journaled once and redelivery never reopens the receipt", %{key: key} do
-    deadline = now() + 250
+    # A slow machine must still deliver the submission before this.
+    deadline = now() + 2_000
     first = submit(key, @submission, %{"deadline" => deadline})
     [path] = get_resp_header(first, "location")
     id = json_response(first, 202)["execution_id"]

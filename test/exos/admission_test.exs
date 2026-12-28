@@ -7,11 +7,16 @@ defmodule ExOS.AdmissionTest do
   alias ExOS.Assertion.Headers
   alias ExOS.Gateway.Keys
   alias ExOS.Journal
-  alias ExOS.Journal.{AssertionUse, Entry}
+  alias ExOS.Journal.{AssertionUse, Content, Entry}
+  alias ExOS.SealReader
 
   setup do
     {public, private} = keypair()
-    {:ok, private: private, seed: seed(public)}
+    seed = seed(public)
+    # Content is sealed to the key of the provisioned seed.
+    :ok = Keys.put(seed)
+    on_exit(fn -> Keys.put({:error, :no_seed}) end)
+    {:ok, private: private, seed: seed}
   end
 
   defp admit(request, seed, opts \\ []),
@@ -23,6 +28,17 @@ defmodule ExOS.AdmissionTest do
   end
 
   defp sha256(value), do: Base.encode16(:crypto.hash(:sha256, value), case: :lower)
+
+  defp stored do
+    tables =
+      Repo.query!("SELECT name FROM sqlite_master WHERE type = 'table'").rows |> List.flatten()
+
+    Enum.map_join(tables, fn table ->
+      Repo.query!("SELECT * FROM \"#{table}\"").rows
+      |> inspect(limit: :infinity, printable_limit: :infinity)
+    end)
+  end
+
   defp entries(kind), do: Repo.all(from(e in Entry, where: e.kind == ^kind, order_by: e.sequence))
 
   describe "admitted requests" do
@@ -79,14 +95,7 @@ defmodule ExOS.AdmissionTest do
       assert [_] = entries("routed_request")
       assert [_] = entries("refusal")
 
-      tables =
-        Repo.query!("SELECT name FROM sqlite_master WHERE type = 'table'").rows |> List.flatten()
-
-      stored =
-        Enum.map_join(tables, fn table ->
-          Repo.query!("SELECT * FROM \"#{table}\"").rows
-          |> inspect(limit: :infinity, printable_limit: :infinity)
-        end)
+      stored = stored()
 
       for {claims, header} <- requests do
         ["v1", payload, signature] = String.split(header, ".")
@@ -176,6 +185,138 @@ defmodule ExOS.AdmissionTest do
 
       assert {:ok, _} = admit(signed_request(late, private), seed, now: now)
       assert {:ok, _} = admit(signed_request(early, private), seed, now: now)
+    end
+  end
+
+  describe "a provider request that changes something" do
+    @create "/v1.51/containers/create?name=hidden-query-marker"
+
+    defp create(changes \\ %{}),
+      do: claims(Map.merge(%{"method" => "POST", "path" => @create}, changes))
+
+    defp other_reader(seed) do
+      {public, private} = SealReader.keypair()
+      reader = %{seed.reader | public_key: public, key_id: sha256(public)}
+      {%{seed | reader: reader}, private}
+    end
+
+    test "has its query only in sealed content", %{private: private, seed: seed} do
+      {:ok, admitted} = admit(signed_request(create(), private), seed)
+      entry = Repo.get!(Entry, admitted.journal_sequence)
+
+      assert %{"path" => "/v1.51/containers/create", "query_omitted" => true} =
+               Journal.metadata(entry)
+
+      assert open_content(entry) == @create
+      refute stored() =~ "hidden-query-marker"
+      assert Repo.one!(AssertionUse).journal_sequence == entry.sequence
+      assert {:ok, _} = Journal.verify_chain()
+    end
+
+    test "is told apart by its method alone", %{private: private, seed: seed} do
+      sealed = fn method, path ->
+        {:ok, admitted} =
+          admit(signed_request(create(%{"method" => method, "path" => path}), private), seed)
+
+        Repo.exists?(from c in Content, where: c.journal_sequence == ^admitted.journal_sequence)
+      end
+
+      for method <- ~w(POST PUT PATCH DELETE PURGE), do: assert(sealed.(method, @create))
+      for method <- ~w(GET HEAD OPTIONS), do: refute(sealed.(method, @create))
+      refute sealed.("POST", "/containers/web/start")
+    end
+
+    test "is refused without a reader key and keeps its assertion", %{
+      private: private,
+      seed: seed
+    } do
+      without = %{seed | reader: nil}
+      requests = for path <- [@create, "/containers/web/start"], do: create(%{"path" => path})
+      requests = Enum.map(requests, &signed_request(&1, private))
+
+      for provisioned <- [without, {:error, :no_seed}], request <- requests do
+        :ok = Keys.put(provisioned)
+        error = refused(admit(request, without))
+        assert error.code == :reader_key_unavailable
+        assert Error.status(error) == 503
+        assert Error.retryable?(error)
+      end
+
+      assert Repo.aggregate(AssertionUse, :count) == 0
+      assert entries("routed_request") == []
+      assert [one, _] = entries("refusal")
+
+      assert %{"code" => "reader_key_unavailable", "query_omitted" => true} =
+               Journal.metadata(one)
+
+      refute stored() =~ "hidden-query-marker"
+
+      # What changes nothing is served, and so is an ExOS context.
+      assert {:ok, _} = admit(signed_request(claims(), private), without)
+      context = %{"host" => "macus.internal", "path" => "/executions"}
+      assert {:ok, _} = admit(signed_request(create(context), private), without)
+
+      :ok = Keys.put(seed)
+      for request <- requests, do: assert({:ok, _} = admit(request, seed))
+
+      # The reader key is checked before the replay.
+      :ok = Keys.put(without)
+
+      for request <- requests,
+          do: assert(refused(admit(request, without)).code == :reader_key_unavailable)
+    end
+
+    test "is sealed to the new key if it is replaced during admission", %{
+      private: private,
+      seed: seed
+    } do
+      {rotated, new} = other_reader(seed)
+      request = signed_request(create(), private)
+      task = queue_dispatch(fn -> admit(request, seed) end, fn -> Keys.put(rotated) end)
+      assert {:ok, admitted} = Task.await(task)
+
+      assert [content] = Repo.all(Content)
+      assert content.journal_sequence == admitted.journal_sequence
+      context = Content.context(host_id(), content.id)
+      assert SealReader.open(new, context, content.sealed) == @create
+      assert [policy] = entries("policy")
+      assert Journal.metadata(policy)["key_id"] == rotated.reader.key_id
+      assert policy.sequence < admitted.journal_sequence
+    end
+
+    test "is refused if the key is withdrawn during admission", %{private: private, seed: seed} do
+      for path <- [@create, "/containers/web/start"] do
+        :ok = Keys.put(seed)
+        request = signed_request(create(%{"path" => path}), private)
+        withdraw = fn -> Keys.put(%{seed | reader: nil}) end
+        task = queue_dispatch(fn -> admit(request, seed) end, withdraw)
+        assert refused(Task.await(task)).code == :reader_key_unavailable
+      end
+
+      assert entries("routed_request") == []
+      assert Repo.aggregate(AssertionUse, :count) == 0
+    end
+  end
+
+  test "the digest of a provider's body is journaled only above 64 KiB", %{
+    private: private,
+    seed: seed
+  } do
+    recorded = fn claims ->
+      {:ok, admitted} = admit(signed_request(claims, private), seed)
+      Journal.metadata(Repo.get!(Entry, admitted.journal_sequence))["body"]
+    end
+
+    for method <- ["GET", "POST"], length <- [0, 1, 65_536, 65_537] do
+      digest = sha256(String.duplicate("x", length))
+      body = %{"length" => length, "sha256" => digest}
+      claims = claims(%{"method" => method, "body" => body})
+      expected = if length > 65_536, do: body, else: %{"length" => length}
+      assert recorded.(claims) == expected
+
+      # The receipt of an execution is bound to the digest of its body.
+      context = %{"host" => "macus.internal", "path" => "/executions"}
+      assert recorded.(claims(Map.merge(context, %{"method" => method, "body" => body}))) == body
     end
   end
 
