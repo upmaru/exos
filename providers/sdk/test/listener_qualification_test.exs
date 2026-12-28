@@ -145,6 +145,101 @@ defmodule ExOS.Provider.ListenerQualificationTest do
     end
   end
 
+  test "an Incus terminal over a WebSocket relays frames both ways and the close", context do
+    client = connect(context.socket)
+    key = Base.encode64(:crypto.strong_rand_bytes(16))
+
+    headers = [
+      {"connection", "Upgrade"},
+      {"upgrade", "websocket"},
+      {"sec-websocket-version", "13"},
+      {"sec-websocket-key", key},
+      {"sec-websocket-extensions", "permessage-deflate"}
+    ]
+
+    path = "/1.0/operations/0197a3c0-0000-7000-8000-000000000001/websocket?secret=abc"
+    :ok = :gen_tcp.send(client, head("GET", path, headers))
+    backend = accept(context.incus)
+    {head, ""} = read_head(backend)
+    assert head =~ "GET " <> path
+    [backend_key] = Regex.run(~r/sec-websocket-key: (.*)/i, head, capture: :all_but_first)
+    accept = accept_key(String.trim(backend_key))
+
+    :ok =
+      :gen_tcp.send(backend, [
+        "HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nupgrade: websocket\r\n",
+        "sec-websocket-accept: #{accept}\r\n\r\n",
+        <<0x82, 7, "prompt$">>
+      ])
+
+    {head, rest} = read_head(client)
+    assert head =~ "HTTP/1.1 101"
+    assert head =~ accept_key(key)
+    refute String.downcase(head) =~ "permessage-deflate"
+    assert read(client, rest, 9) == <<0x82, 7, "prompt$">>
+
+    for size <- [2, 60_000, 300_000] do
+      input = :crypto.strong_rand_bytes(size)
+      :ok = :gen_tcp.send(client, masked(0x82, input))
+      assert {0x82, ^input} = frame(backend)
+      output = :crypto.strong_rand_bytes(size)
+      :ok = :gen_tcp.send(backend, unmasked(0x82, output))
+      assert {0x82, ^output} = frame(client)
+    end
+
+    # The window's size goes as text on such a connection.
+    resize = ~s({"command":"window-resize","args":{"width":"80","height":"24"}})
+    :ok = :gen_tcp.send(client, masked(0x81, resize))
+    assert {0x81, ^resize} = frame(backend)
+
+    :ok = :gen_tcp.send(backend, unmasked(0x88, <<1000::16, "bye">>))
+    assert {0x88, <<1000::16, "bye">>} = frame(client)
+    # Cowboy closes the connection after its own close frame.
+    assert read_to_end(client) == ""
+  end
+
+  defp accept_key(key),
+    do: Base.encode64(:crypto.hash(:sha, key <> "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+
+  defp masked(first, payload) do
+    mask = :crypto.strong_rand_bytes(4)
+    pad = binary_part(:binary.copy(mask, div(byte_size(payload), 4) + 1), 0, byte_size(payload))
+    [first, <<1::1, size(payload)::bitstring>>, mask, :crypto.exor(payload, pad)]
+  end
+
+  defp unmasked(first, payload), do: [first, <<0::1, size(payload)::bitstring>>, payload]
+
+  defp size(payload) do
+    case byte_size(payload) do
+      size when size < 126 -> <<size::7>>
+      size when size < 65_536 -> <<126::7, size::16>>
+      size -> <<127::7, size::64>>
+    end
+  end
+
+  # One whole message, which a side may have split into frames.
+  defp frame(socket) do
+    <<fin::1, _::3, code::4, masked::1, size::7>> = exactly(socket, 2)
+
+    size =
+      case size do
+        126 -> socket |> exactly(2) |> :binary.decode_unsigned()
+        127 -> socket |> exactly(8) |> :binary.decode_unsigned()
+        size -> size
+      end
+
+    mask = if masked == 1, do: exactly(socket, 4), else: <<0::32>>
+    payload = if size > 0, do: exactly(socket, size), else: ""
+    pad = binary_part(:binary.copy(mask, div(size, 4) + 1), 0, size)
+    payload = :crypto.exor(payload, pad)
+    if fin == 1, do: {0x80 + code, payload}, else: flunk("a split message")
+  end
+
+  defp exactly(socket, size) do
+    {:ok, bytes} = :gen_tcp.recv(socket, size, 5_000)
+    bytes
+  end
+
   test "an Incus image import relays the verified body without its record", context do
     client = connect(context.socket)
     image = :crypto.strong_rand_bytes(4_194_305)
