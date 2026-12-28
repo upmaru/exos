@@ -99,9 +99,9 @@ A read SHALL change nothing on the backend, so core MAY send it again within its
 
 Providers SHALL report the outcome of every routed request and stream to ExOS core over `/provider/observe`, naming the admission's journal sequence. Core SHALL append each outcome to the journal before it acknowledges it. An outcome without a matching admission SHALL be recorded as a gap.
 
-Core SHALL match an outcome by the sequence of its admission and SHALL accept it only from the provider that serves the admitted host. It SHALL store one outcome for each admission, or one opening and one closing of an upgraded connection. It SHALL acknowledge a repeated one without storing it. The provider's own record IDs SHALL NOT decide this. Core SHALL send the reader's public key, its key ID and the host ID on `/provider/observe` when it connects and after each change. If there is no reader key, core SHALL say so, and the provider SHALL forget any key it had.
+Core SHALL match an outcome by the sequence of its admission and SHALL accept it only from the provider that serves the admitted host. It SHALL store one outcome for each admission, or one opening, one closing and one part with each number of an upgraded connection. It SHALL acknowledge a repeated one without storing it. The provider's own record IDs SHALL NOT decide this. Core SHALL send the reader's public key, its key ID and the host ID on `/provider/observe` when it connects and after each change. If there is no reader key, core SHALL say so, and the provider SHALL forget any key it had.
 
-The provider SDK SHALL report exactly one outcome for each routed request that ends without an upgrade, whether or not the provider's handler ran. If the SDK refused the request or its body never ended, the outcome SHALL hold the status that was sent, or none, and no resource, `request` or `response`. If the handler ran and there was an answer, the outcome SHALL have a `response` with at least its length. A provider SHALL refuse a routed request without an admission sequence with `403 admission_required`. While it cannot store outcomes, it SHALL refuse requests that change something with `503 storage_low` and serve the others.
+The provider SDK SHALL report exactly one outcome for each routed request that ends without an upgrade, whether or not the provider's handler ran. An outcome that it cannot store SHALL be counted in a gap instead. If the SDK refused the request or its body never ended, the outcome SHALL hold the status that was sent, or none, and no resource, `request` or `response`. If the handler ran and there was an answer, the outcome SHALL have a `response` with at least its length. A provider SHALL refuse a routed request without an admission sequence with `403 admission_required`. While it cannot store outcomes, it SHALL refuse with `503 storage_low` the requests that change something and, whatever the method, the upgrades that it refuses without a reader key. It SHALL serve the others and leave open connections open.
 
 Core SHALL connect to every enabled provider that has a host label, whether or not its operations are active, and connect again when the connection ends. It SHALL send the reader key, or that there is none, before it reads a record. A record that breaks the protocol SHALL become a `routed_gap` with the reason `invalid_record`, without its contents, and SHALL be acknowledged, so that it does not hold back later ones. The provider SHALL keep at most 64 MiB of sealed content for core and leave out what exceeds it with `over_limit`.
 
@@ -166,7 +166,8 @@ Before an ordinary stop, the provider SHALL take no new requests and SHALL store
 #### Scenario: Outcomes cannot be stored
 
 - **WHEN** the provider's disk is full and an admitted `POST` arrives
-- **THEN** the provider answers `503 storage_low`, does not call the backend, and still serves a `GET`
+- **THEN** the provider answers `503 storage_low`, does not call the backend, and still serves a `GET` that does not upgrade
+- **AND** it refuses a new SFTP connection, which opens with `GET`, in the same way
 - **AND** once a write succeeds, it first stores the gap for the outcomes that it lost.
 
 #### Scenario: Core unreachable when reporting
