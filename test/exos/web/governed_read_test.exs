@@ -615,7 +615,9 @@ defmodule ExOS.Web.GovernedReadTest do
     test "is readable for its caller alone, without a host entry", %{key: key} do
       policy([grant()])
       paths = ["/executions", "/activity?after=0", "/journal"]
-      for path <- paths, do: assert(look(key, path).status == 403)
+      # The policy names the caller, who has nothing yet.
+      for {path, list} <- Enum.zip(paths, ["executions", "events", "entries"]),
+          do: assert(json_response(look(key, path), 200)[list] == [])
 
       body = body("incus_instance_get", @get)
       %{"execution_id" => id} = json_response(submit(key, body), 202)
@@ -658,8 +660,16 @@ defmodule ExOS.Web.GovernedReadTest do
       assert core["stage"] == "succeeded"
       Application.delete_env(:exos, Executions)
 
+      # An execution of core opens nothing for a caller whom the policy does not name.
+      policy([], 2)
+
       for path <- ["/executions", "/executions/" <> core["execution_id"], "/journal"],
           do: assert(look(key, path, owner).status == 403)
+
+      policy([grant(%{"principals" => ["owner"]})], 3)
+      assert look(key, "/executions/" <> core["execution_id"], owner).status == 404
+      assert json_response(look(key, "/executions", owner), 200)["executions"] == []
+      assert json_response(look(key, "/journal", owner), 200)["entries"] == []
 
       governed = json_response(submit(key, body("incus_instance_get", @get), owner), 202)
       page = json_response(look(key, "/executions", owner), 200)
