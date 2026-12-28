@@ -90,15 +90,20 @@ An outcome can arrive twice after a reconnect. Core must ignore an `id` that it 
 
 ## Bodies of routed requests
 
-A gateway streams a body that is larger than 4 MiB or whose length it does not know, and ends it with a [signed record](../openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). `ExOS.Provider.Upload` in the SDK checks this before the routed handler starts:
+The assertion of a routed request [binds its body](../openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). `ExOS.Provider.Upload` in the SDK checks the body before the routed handler starts, so a handler has nothing to verify.
 
-- It writes the body to the provider's state directory and compares its length and SHA-256 with the record. It verifies the record and the assertion with the gateway's public key, which core sends with each such request in `exos-gateway-key`.
+**A body of at most 4 MiB** must have the length and the SHA-256 in the assertion. It waits in memory and is never written to disk.
+
+**A larger body, or one of unknown length**, is streamed and ends with a signed record:
+
+- The SDK writes the body to the provider's state directory and compares its length and SHA-256 with the record. It verifies the record and the assertion with the gateway's public key, which core sends with each such request in `exos-gateway-key`.
 - The handler then gets a request with a `content-length` and without the record, and reads it with `:cowboy_req.read_body` or `Plug.Conn.read_body`.
-- Anything else is refused with `403 body_integrity`, and with `503 storage_low` if the body cannot be stored. Both have the form of core's own errors. The handler does not run.
 
-**Streamed bodies are refused by default**, by core and by the SDK, until upmaru/exos#71 has passed. The SDK then takes them with the option `:streamed_bodies`. The state directory needs room for every upload that arrives at the same time, because the SDK sets no limit.
+Anything else is refused with `403 body_integrity`, also a body without an assertion. An upload that cannot be stored is refused with `503 storage_low`. Both have the form of core's own errors. The handler does not run.
 
-A body without a `content-length` is refused on every path unless it is such an upload. A body with a length passes through unchanged, and the SDK does not compare it with the assertion.
+**Streamed bodies are refused by default**, by core and by the SDK, until upmaru/exos#71 has passed. The SDK then takes them with the option `:streamed_bodies`, for example `streamed_bodies: 20_000_000_000`. This is the most bytes that all uploads together may have in the state directory, so it is also the largest upload. The receipts and outcomes are in the same directory. Choose a value that leaves the disk room for them.
+
+Core's own requests under `/provider/` have no assertion. Their body needs a `content-length` and is not checked.
 
 ## Who can connect
 

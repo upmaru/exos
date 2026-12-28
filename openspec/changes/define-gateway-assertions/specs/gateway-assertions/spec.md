@@ -259,6 +259,10 @@ For `{"streamed": true}` the gateway SHALL append one end record of exactly 3,36
 
 A provider SHALL verify the record with the key in `exos-gateway-key`: the raw ML-DSA-65 public key that verified the assertion at admission, in unpadded base64url. Core SHALL send it only when it admits an assertion with a streamed body, and never with a refusal. The router SHALL remove any copy that the sender supplied and pass on core's. The provider SHALL verify the assertion's own signature with that key as well. If the key is missing or malformed, or does not verify the assertion, it SHALL refuse the request with `body_integrity` without staging the body. No code of the provider that handles the request SHALL start before the record verifies. A provider SHALL also refuse a body without a declared length unless the assertion says `{"streamed": true}`.
 
+A provider SHALL check an inline body before any of its code that handles the request starts, whether or not it takes streamed bodies. It SHALL refuse a routed request that has a body and no assertion. It SHALL NOT write an unverified inline body to disk.
+
+A provider SHALL limit the bytes that all streamed uploads together have staged, and check the limit before it writes more. It SHALL refuse the upload that would exceed it with `503 storage_low`, discard its bytes and stay able to record receipts and outcomes. Without a configured limit it SHALL refuse every streamed body.
+
 #### Scenario: Key from core
 
 - **WHEN** core admits a streamed upload whose assertion was signed with the second of two valid keys
@@ -278,6 +282,17 @@ A provider SHALL verify the record with the key in `exos-gateway-key`: the raw M
 
 - **WHEN** a `POST /executions` body differs from the one whose digest the assertion binds
 - **THEN** the receiver refuses it with `body_integrity` and creates no execution
+
+#### Scenario: Inline body changed on the way to a provider
+
+- **WHEN** a routed request reaches a provider with an inline body that has another digest or length than its assertion, or with a body and no assertion
+- **THEN** the provider refuses it with `body_integrity`, and the code that handles the request never starts
+
+#### Scenario: Uploads at the limit
+
+- **WHEN** staged uploads have used the limit of a provider and another upload arrives
+- **THEN** the provider refuses that upload with `storage_low`, and a submission at the same time is still recorded with its receipt
+- **AND** an upload of the same size is accepted once the others have ended
 
 #### Scenario: Streamed upload
 

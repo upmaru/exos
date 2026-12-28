@@ -6,7 +6,7 @@ defmodule ExOS.Provider.ListenerQualificationTest do
   """
   use ExUnit.Case, async: true
   import ExOS.Provider.Fixture
-  import ExOS.Provider.UploadFixture, only: [key: 0, wire: 3]
+  import ExOS.Provider.UploadFixture, only: [inline: 2, key: 0, wire: 3]
 
   alias ExOS.Provider.Fixture
   alias Opsmaru.Containers.Docker.Capabilities
@@ -86,7 +86,7 @@ defmodule ExOS.Provider.ListenerQualificationTest do
     socket =
       listener(
         routed: {Gateway.CowboyHandler, %{gateway: gateway, fallback: docker}},
-        uploads: directory()
+        uploads: {directory(), 10_000_000}
       )
 
     %{socket: socket, incus: listen(incus_path), docker: listen(docker_path)}
@@ -166,8 +166,15 @@ defmodule ExOS.Provider.ListenerQualificationTest do
     assert {:error, _} = :gen_tcp.recv(backend, 0, 100)
   end
 
-  test "a Docker exec reads a verified body and then relays raw bytes", context do
+  for kind <- [:streamed, :inline] do
+    test "a Docker exec reads a verified #{kind} body and then relays raw bytes", context do
+      docker_exec(context, unquote(kind))
+    end
+  end
+
+  defp docker_exec(context, kind) do
     client = connect(context.socket)
+    key = key()
 
     upgrade = [
       {"connection", "Upgrade"},
@@ -176,7 +183,8 @@ defmodule ExOS.Provider.ListenerQualificationTest do
     ]
 
     body = ~s({"Detach":false,"Tty":true})
-    upload = wire(key(), body, path: "/v1.51/exec/web/start", headers: upgrade)
+    signed = if kind == :inline, do: inline(key, body), else: []
+    upload = wire(key, body, [path: "/v1.51/exec/web/start", headers: upgrade] ++ signed)
     :ok = :gen_tcp.send(client, [upload, "early client bytes"])
 
     backend = accept(context.docker)

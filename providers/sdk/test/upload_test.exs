@@ -1,8 +1,9 @@
 defmodule ExOS.Provider.UploadTest do
   @moduledoc """
-  Task 5.2 of `define-gateway-assertions`: a streamed body reaches a handler only after its
-  end record has verified. Each case runs with a handler that reads through Cowboy and
-  with one that reads through Plug. The sender and the backend are the test's own.
+  Tasks 5.2, 5.5 and 5.6 of `define-gateway-assertions`: a body reaches a routed handler only
+  after it has verified, and uploads leave room for the receipts. Each case runs with a
+  handler that reads through Cowboy and with one that reads through Plug. The sender and
+  the backend are the test's own.
   """
   use ExUnit.Case, async: true
   import ExOS.Provider.Fixture
@@ -15,6 +16,8 @@ defmodule ExOS.Provider.UploadTest do
 
   @limit 4_194_304
   @record_bytes 3_365
+  # Room for the largest upload here.
+  @room 5_000_000
 
   defmodule Commit do
     @moduledoc "Reports its start, reads the body in several parts and commits it."
@@ -76,7 +79,7 @@ defmodule ExOS.Provider.UploadTest do
             {handler, _} -> {handler, self()}
           end
 
-        socket = listener(routed: routed, uploads: uploads)
+        socket = listener(routed: routed, uploads: {uploads, @room})
         %{socket: socket, uploads: uploads, routed: routed}
       end
 
@@ -217,14 +220,56 @@ defmodule ExOS.Provider.UploadTest do
         end
       end
 
-      test "still gets a body with a length as it is", context do
-        inline = assertion(context, "upload-0000000001", %{"length" => 4, "sha256" => "00"})
-
-        for assertion <- [nil, inline] do
-          opts = [assertion: assertion, record: "", framing: :length]
-          assert {200, _} = upload(context, "body", opts)
-          assert_received {:committed, "body", _}
+      test "gets an inline body that is the signed one", context do
+        # A provider without uploads takes them too.
+        for socket <- [context.socket, listener(routed: context.routed)],
+            size <- [0, 1, 100_000, @limit] do
+          body = :crypto.strong_rand_bytes(size)
+          assert {200, _} = upload(%{context | socket: socket}, body, inline(context, body))
+          assert_received :started
+          assert_received {:committed, ^body, headers}
+          assert headers["content-length"] == Integer.to_string(size)
         end
+      end
+
+      test "never starts for an inline body that is not the signed one", context do
+        for {body, signed} <- [
+              {"bodY", "body"},
+              {"body!", "body"},
+              {"bod", "body"},
+              {"", "body"},
+              {"body", ""}
+            ] do
+          assert refused(context, body, inline(context, signed))
+        end
+
+        assert refused(context, "body", [framing: :chunked] ++ inline(context, "body"))
+        # Core admits no inline body of this size.
+        large = :crypto.strong_rand_bytes(@limit + 1)
+        assert refused(context, large, inline(context, large))
+
+        for claim <- [nil, %{}, %{"length" => 0, "sha256" => "00"}, %{"length" => 0}] do
+          opts = [assertion: assertion(context, "inline-1", claim), record: "", framing: :length]
+          assert refused(context, "", opts)
+          assert refused(context, "body", opts)
+        end
+      end
+
+      test "gets no body without an assertion, whatever the path looks like", context do
+        for assertion <- [nil, "v1.none", "none"],
+            path <- ~w(/images/load /provider/../images/load /provider/%2e%2e/images/load) do
+          opts = [assertion: assertion, record: "", framing: :length, path: path]
+          assert refused(context, "body", opts)
+        end
+      end
+
+      test "never starts for an inline body that ends early", context do
+        client = connect(context.socket)
+        wire = IO.iodata_to_binary(wire(context, "body", inline(context, "body")))
+        :ok = :gen_tcp.send(client, binary_part(wire, 0, byte_size(wire) - 1))
+        :ok = :gen_tcp.shutdown(client, :write)
+        assert read_to_end(client) == ""
+        refute_received :started
       end
 
       test "gets a verified body that came with a length", context do
@@ -244,13 +289,17 @@ defmodule ExOS.Provider.UploadTest do
 
       test "lets a sender go on that waits for permission", context do
         client = connect(context.socket)
-        [head | body] = wire(context, "body", headers: [{"expect", "100-continue"}])
-        :ok = :gen_tcp.send(client, head)
-        assert {"HTTP/1.1 100" <> _, ""} = read_head(client)
-        :ok = :gen_tcp.send(client, body)
-        assert {"HTTP/1.1 200" <> _, _} = read_head(client)
-        assert_received {:committed, "body", headers}
-        refute is_map_key(headers, "expect")
+
+        for signed <- [[], inline(context, "body")] do
+          opts = [headers: [{"expect", "100-continue"}]] ++ signed
+          [head | body] = wire(context, "body", opts)
+          :ok = :gen_tcp.send(client, head)
+          assert {"HTTP/1.1 100" <> _, ""} = read_head(client)
+          :ok = :gen_tcp.send(client, body)
+          assert {"HTTP/1.1 200" <> _, _} = read_head(client)
+          assert_received {:committed, "body", headers}
+          refute is_map_key(headers, "expect")
+        end
       end
 
       @tag :capture_log
@@ -269,16 +318,43 @@ defmodule ExOS.Provider.UploadTest do
     provider = provider([], opts)
     assert refused(Map.merge(context, provider), "body", [])
 
-    provider = provider([], [streamed_bodies: true] ++ opts)
+    provider = provider([], [streamed_bodies: @room] ++ opts)
     before = File.ls!(provider.directory)
     assert {200, _} = upload(Map.merge(context, provider), "body")
     assert_received {:committed, "body", _}
     assert File.ls!(provider.directory) == before
   end
 
+  @tag :capture_log
+  test "all uploads together stay within the limit, and a receipt can still be written",
+       context do
+    opts = [routed: {CowboyBackend, self()}, streamed_bodies: 300_000]
+    provider = provider([], opts)
+    context = Map.merge(context, provider)
+    submission = admitted(provider)
+    full = :crypto.strong_rand_bytes(300_000)
+
+    assert {200, _} = upload(context, full)
+    assert too_much(context, full <> "x")
+    assert {200, _} = upload(context, full)
+
+    # An upload that has taken nearly all of the room and does not end.
+    wire = IO.iodata_to_binary(wire(context, full, []))
+    client = connect(provider.socket)
+    :ok = :gen_tcp.send(client, binary_part(wire, 0, byte_size(wire) - 100))
+    eventually(fn -> too_much(context, :binary.copy("x", 10_000)) end)
+    # A body that waits in memory needs none of it.
+    assert {200, _} = upload(context, "body", inline(context, "body"))
+    assert {200, _, %{"receipt" => %{"stage" => "completed"}}} = submit(provider, submission)
+
+    # Its room comes back when its connection ends.
+    :gen_tcp.close(client)
+    eventually(fn -> match?({200, _}, upload(context, full)) end)
+  end
+
   test "a file has no name while its body is still arriving", context do
     uploads = directory()
-    socket = listener(routed: {CowboyBackend, self()}, uploads: uploads)
+    socket = listener(routed: {CowboyBackend, self()}, uploads: {uploads, @room})
     body = :crypto.strong_rand_bytes(200_000)
     headers = [{"expect", "100-continue"}]
     [head | body] = wire(Map.put(context, :socket, socket), body, headers: headers)
@@ -290,6 +366,21 @@ defmodule ExOS.Provider.UploadTest do
     :ok = :gen_tcp.send(client, binary_part(IO.iodata_to_binary(body), 0, 150_000))
     refute_receive :started, 50
     assert File.ls!(uploads) == []
+  end
+
+  defp too_much(context, body) do
+    case upload(context, body) do
+      {503, %{"code" => "storage_low", "retryable" => true}} -> true
+      {200, _} -> false
+    end
+  end
+
+  defp eventually(fun, tries \\ 100) do
+    cond do
+      fun.() -> :ok
+      tries > 0 -> Process.sleep(20) && eventually(fun, tries - 1)
+      true -> flunk("it did not happen")
+    end
   end
 
   # Refused with core's form of the error, before any handler started.

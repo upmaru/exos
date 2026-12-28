@@ -74,7 +74,9 @@ defmodule ExOS.Provider.ListenerTest do
       vector = @vector |> File.read!() |> Jason.decode!()
       ["v1", _, signature] = String.split(vector["assertion"], ".")
       # The vector is for a streamed body, which this request does not have.
-      claims = String.replace(vector["canonical_payload"], ~s("streamed":true), ~s("length":0))
+      empty = Base.encode16(:crypto.hash(:sha256, ""), case: :lower)
+      inline = ~s("length":0,"sha256":"#{empty}")
+      claims = String.replace(vector["canonical_payload"], ~s("streamed":true), inline)
       signed = "v1.#{Base.url_encode64(claims, padding: false)}.#{signature}"
       # The ML-DSA signature alone is longer than Cowboy's default.
       assert byte_size(signed) > 4_096

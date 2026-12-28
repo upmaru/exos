@@ -52,6 +52,13 @@ defmodule ExOS.Provider.UploadFixture do
     "v1.#{encode(payload)}.#{encode(signature)}"
   end
 
+  @doc "What `wire/3` needs for an inline body: a length, no record and an assertion of `signed`."
+  def inline(context, signed) do
+    digest = Base.encode16(:crypto.hash(:sha256, signed), case: :lower)
+    claim = %{"length" => byte_size(signed), "sha256" => digest}
+    [assertion: assertion(context, "inline-0000000001", claim), record: "", framing: :length]
+  end
+
   @doc "The signed record that ends a streamed body."
   def record(context, id, body) do
     digest = :crypto.hash(:sha256, body)
