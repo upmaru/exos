@@ -255,7 +255,7 @@ defmodule ExOS.ApprovalsTest do
   end
 
   test "expiry blocks both late decisions and use of previously approved plans" do
-    Application.put_env(:exos, :approval_ttl_ms, 500)
+    Application.put_env(:exos, :approval_ttl_ms, 1_500)
     id = approved()
     pending = preview()
     Process.sleep(max(0, pending.expires_at - System.os_time(:millisecond)) + 10)

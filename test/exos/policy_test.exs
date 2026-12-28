@@ -78,6 +78,53 @@ defmodule ExOS.PolicyTest do
     end
   end
 
+  test "who can approve, and for which projects, follows from every single decision" do
+    :rand.seed(:exsss, {4, 5, 6})
+    names = ["agents", "builds"]
+    people = ["agent:claude", "deputy", "owner"]
+    operations = ["incus_instance_create", "incus_instance_delete"]
+    some = fn list -> Enum.filter(list, fn _ -> :rand.uniform(3) > 1 end) end
+
+    found =
+      for _ <- 1..500 do
+        document = fn ->
+          approvers =
+            for _ <- 1..Enum.random(1..2) do
+              %{
+                "principals" => ["other" | some.(people)],
+                "targets" => [target()],
+                "operations" => ["incus_instance_list" | some.(operations)],
+                "projects" => ["staging" | some.(names)]
+              }
+            end
+
+          %{"approvers" => approvers |> Enum.uniq()}
+        end
+
+        policy = policy(:baseline, %{baseline: document.(), owner_grants: document.()})
+
+        for person <- people do
+          projects = Policy.approver_projects(policy, person, target())
+          assert Policy.approver_projects(policy, person, "exos-vz-2") == %{}
+
+          for operation <- operations, project <- names do
+            # Asked by somebody who is not among them.
+            request = plan(%{operation: operation, project: project, principal: "agent:pi"})
+            named = project in Map.get(projects, operation, [])
+            assert named == Policy.approver?(policy, person, request)
+          end
+        end
+
+        request = plan(%{principal: "agent:claude"})
+        others = ["deputy", "other", "owner"]
+        possible = Policy.approvable?(policy, request)
+        assert possible == Enum.any?(others, &Policy.approver?(policy, &1, request))
+        possible
+      end
+
+    assert true in found and false in found
+  end
+
   describe "projects" do
     test "are those that a decision would allow, whatever the grants" do
       :rand.seed(:exsss, {1, 2, 3})
@@ -185,6 +232,28 @@ defmodule ExOS.PolicyTest do
         limits: %{}
       })
     end
+  end
+
+  test "a caller is named if every document grants it one same operation" do
+    caller = %{gateway: "macus", principal: "agent:claude", target: target()}
+    [list, get] = ["incus_instance_list", "incus_instance_get"]
+    some = &%{"grants" => Enum.map(&1, fn more -> grant(more) end)}
+
+    for {baseline, owner, named} <- [
+          {[%{"operations" => [list, get]}], [%{"operations" => [get]}], true},
+          {[%{"operations" => [list]}], [%{"operations" => [get]}], false},
+          {[%{"operations" => [get]}], [], false},
+          {[%{"operations" => [get], "principals" => ["agent:pi"]}], [%{"operations" => [get]}],
+           false}
+        ] do
+      documents = %{baseline: some.(baseline), owner_grants: some.(owner)}
+      assert Policy.named?(policy(:baseline, documents), caller) == named
+    end
+
+    policy = policy(:standalone)
+    assert Policy.named?(policy, caller)
+    refute Policy.named?(policy, %{caller | principal: "agent:pi"})
+    refute Policy.named?(policy, %{caller | target: "exos-vz-2"})
   end
 
   describe "new principals of a baseline" do

@@ -9,12 +9,12 @@ defmodule ExOS.Executions.Pending do
   """
   use GenServer, restart: :temporary
 
-  alias ExOS.Capability.{Approvals, Audit}
-  alias ExOS.{Dispatcher, Executions}
+  alias ExOS.Capability.{Approval, Audit}
+  alias ExOS.{Dispatcher, Executions, Repo}
+  alias ExOS.Executions.Decision
   alias __MODULE__.{Names, Supervisor}
 
   @per_principal 16
-  @refused {:error, :approval_refused}
 
   @doc """
   Starts the write and returns once somebody has been asked for a decision, or once the
@@ -27,7 +27,8 @@ defmodule ExOS.Executions.Pending do
       step: step,
       execution: Map.take(execution, [:id, :deadline]),
       plan: nil,
-      timer: nil
+      timer: nil,
+      run: nil
     }
 
     case DynamicSupervisor.start_child(Supervisor, {__MODULE__, state}) do
@@ -57,23 +58,34 @@ defmodule ExOS.Executions.Pending do
   end
 
   @doc """
-  Decides a waiting write as `approver`. Approving starts it. The refusal does not say
-  whether the write is unknown, no longer waiting, or not for this caller to decide.
-
-  No route calls this yet.
+  Decides a write as the signed caller `a`. Approving starts it. The process that waits
+  has the plan, so it decides. Without one the write has ended or can never run.
   """
-  @spec decide(String.t(), map(), %{
-          step_id: String.t(),
-          plan_sha256: String.t(),
-          decision: :approve | :deny
-        }) :: {:ok, :approve | :deny} | {:error, atom()}
-  def decide(id, approver, decision) do
-    case Registry.lookup(Names, id) do
-      [{pid, _}] -> GenServer.call(pid, {:decide, approver, decision}, :infinity)
-      [] -> @refused
+  @spec decide(map(), String.t(), Decision.t()) ::
+          {:ok, :approve | :deny} | {:error, atom() | Decision.refusal()}
+  def decide(a, id, decision) do
+    with pid when is_pid(pid) <- asking(id), {:answer, answer} <- ask(pid, a, decision) do
+      answer
+    else
+      _ -> Decision.decide(a, id, decision, nil)
     end
+  rescue
+    _ -> {:error, :journal_unavailable}
+  end
+
+  # A process that still resolves its plan would only delay the refusal.
+  defp asking(id) do
+    with {:ok, ^id} <- ExOS.UUIDv7.cast(id),
+         %Approval{} <- Repo.get(Approval, id),
+         [{pid, _}] <- Registry.lookup(Names, id),
+         do: pid
+  end
+
+  defp ask(pid, a, decision) do
+    {:answer, GenServer.call(pid, {:decide, a, decision}, :infinity)}
   catch
-    :exit, _ -> @refused
+    # It has ended. If it recorded the decision before, the journal has it.
+    :exit, _ -> :gone
   end
 
   def start_link(state), do: GenServer.start_link(__MODULE__, state)
@@ -97,32 +109,49 @@ defmodule ExOS.Executions.Pending do
     end
   end
 
-  def handle_continue(:run, %{caller: caller, step: step, execution: execution} = state) do
-    case Dispatcher.dispatch_approved(caller, step, execution.id) do
+  @impl true
+  def handle_call(:settled, _from, state), do: {:reply, :ok, state}
+
+  def handle_call({:decide, a, decision}, _from, %{execution: %{id: id}} = state) do
+    answer = Decision.decide(a, id, decision, state.plan)
+
+    case answer do
+      # Also after an answer that got lost, but never twice.
+      {:ok, :approve} when is_nil(state.run) ->
+        {:reply, answer, %{state | run: start_run(state)}}
+
+      # These have ended the write.
+      {:ok, :deny} ->
+        {:stop, :normal, answer, state}
+
+      {:error, %{code: code}} when code in [:approval_closed, :plan_not_allowed] ->
+        {:stop, :normal, answer, state}
+
+      _ ->
+        {:reply, answer, state}
+    end
+  end
+
+  # Outside this process, so that another decision gets its answer while the write runs.
+  defp start_run(%{caller: caller, step: step, execution: execution}) do
+    Task.async(fn -> Dispatcher.dispatch_approved(caller, step, execution.id) end).ref
+  end
+
+  @impl true
+  def handle_info({run, result}, %{run: run} = state) when is_reference(run) do
+    Process.demonitor(run, [:flush])
+    state = %{state | run: :done}
+
+    case result do
       {:ok, _} -> {:stop, :normal, state}
+      # The time may have run out meanwhile.
+      {:error, %{reason: nil}} -> {:noreply, expire_at(state, state.plan.expires_at)}
       {:error, %{reason: reason}} -> finish(state, reason)
     end
   end
 
-  @impl true
-  def handle_call(:settled, _from, state), do: {:reply, :ok, state}
-
-  def handle_call({:decide, approver, decision}, _from, %{plan: plan, step: step} = state) do
-    result =
-      if decision.step_id == step.step_id,
-        do: Approvals.decide(approver, plan, decision.decision, decision.plan_sha256),
-        else: {:error, :approval_required}
-
-    case result do
-      {:ok, :approve} -> {:reply, result, state, {:continue, :run}}
-      # The denial has ended the write.
-      {:ok, :deny} -> {:stop, :normal, result, state}
-      {:error, code} when code in [:approval_required, :unavailable] -> {:reply, @refused, state}
-      {:error, _} = error -> {:reply, error, state}
-    end
-  end
-
-  @impl true
+  # What runs has its own limit, and is checked against the expiry at its admission.
+  def handle_info(:expired, %{run: run} = state) when is_reference(run), do: {:noreply, state}
   def handle_info(:expired, state), do: finish(state, "expired")
   def handle_info(_, state), do: {:noreply, state}
 

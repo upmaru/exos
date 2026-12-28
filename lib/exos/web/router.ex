@@ -2,7 +2,7 @@ defmodule ExOS.Web.Router do
   @moduledoc """
   Routes are namespaced by the context that owns them and carry no version prefix.
   The router calls `GET /admission` through `forward_auth` before delivering
-  requests to catalog discovery, execution intake and status.
+  requests to catalog discovery, execution intake, decisions and status.
   """
 
   use Phoenix.Router, helpers: false
@@ -40,6 +40,7 @@ defmodule ExOS.Web.Router do
     post("/executions", ExecutionController, :create)
     get("/executions/:id", ExecutionController, :show)
     get("/executions/:id/events", ExecutionController, :events)
+    post("/executions/:id/approvals", ExecutionController, :decide)
     get("/activity", ExecutionController, :activity)
   end
 

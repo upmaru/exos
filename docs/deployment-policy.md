@@ -78,7 +78,7 @@ If several grants cover the request and one of them has `approval: "always"`, an
 
 The caller is the principal that the gateway signed. The gateway itself matters only for [agents named later](#agents-that-the-owner-names-later).
 
-An approval counts only for the same caller, target, enrollment generation, operation, plan digest and policy installation, and only until it expires. Its approver must be named for the operation and project in every document of the mode, and cannot be the requester.
+An approval counts only for the same caller, target, enrollment generation, operation, plan digest and policy installation, and only until it expires. Its approver must be named for the operation and project in every document of the mode, and cannot be the requester. ExOS checks this again at [admission](#at-admission). If you remove an approver after they approved but before the write is admitted, the write is refused. Removing them later does not stop it.
 
 A refusal names the document and what was missing, for example the config key `security.nesting`.
 
@@ -176,7 +176,7 @@ An accepted change commits together with a `policy` journal entry. It has the `e
 
 ### Who the owner can name
 
-- **Approvers** can decide requests for the operations and projects of their entry. They also need the host's [approval grant](capability-dispatch.md#preview-and-approve-a-destructive-operation).
+- **Approvers** can decide requests for the operations and projects of their entry. This needs the signed scope `approvals.decide` and no host setting. They [see and open](execution-intake.md#decide-a-governed-write) such a request only while they can decide it. A write for which the active policy names no approver other than the requester is refused without asking anybody.
 - **Operator readers** can read every journal entry on the target, with the signed scope `journal.read` and without a host setting. Sealed content, checkpoints and entries that belong to no target still need [host configuration](execution-intake.md#read-the-journal). This right ends when the policy no longer names them or stops.
 
 ## After a restart

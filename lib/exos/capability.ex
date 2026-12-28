@@ -56,8 +56,17 @@ defmodule ExOS.Capability do
   `required_scopes`, `target` and `operation`, which ExOS fills in. `plan_digest` is
   `"sha256:"` and 64 hex digits, and must change whenever the effect would. Change
   nothing and finish within the dispatch time limit.
+
+  A write also returns the preview that its approver sees, a JSON object with string keys.
+  Without one nobody is asked. ExOS checks these fields and passes the others on:
+
+    * `"config"` has the values that are shown, and `"devices"` the options by device.
+    * `"restricted"` has the names of all restricted `"config"` keys and `"devices"`.
+    * `"omitted"` has the names of what the preview leaves out: a list of `"config"` keys,
+      and a list of options for each device under `"devices"`.
   """
-  @callback plan(context(), map()) :: {:ok, map()} | {:error, failure()}
+  @callback plan(context(), map()) ::
+              {:ok, map()} | {:ok, map(), preview :: map()} | {:error, failure()}
   @optional_callbacks execute_stream: 4, plan: 2
 
   @doc false

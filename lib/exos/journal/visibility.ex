@@ -5,8 +5,9 @@ defmodule ExOS.Journal.Visibility do
   | Reader | Entries | Content |
   | --- | --- | --- |
   | Submitter with the host's `read_own` | Their own executions | Their own requests and results |
-  | Any other submitter | Their own governed reads and writes | The same of these |
-  | Assigned approver | An approval request they can decide now | With `journal.content.read` |
+  | Any other submitter with such executions, or whom the policy names | Their own governed reads and writes | The same of these |
+  | Approver of ExOS core, from the host | An approval request they can decide now | With `journal.content.read` |
+  | Approver of governed writes, from the policy | The same | The preview of that request |
   | Operator | Every entry on the target | With `journal.content.read` |
 
   Host configuration or the active deployment policy names an operator. One that only
@@ -26,6 +27,7 @@ defmodule ExOS.Journal.Visibility do
   alias ExOS.Journal.{Entry, Projection}
 
   @enforce_keys [:caller, :operator, :own, :approver, :content, :host]
+  # `approver` is false or has what the host and the policy let the caller decide.
   defstruct @enforce_keys
 
   @type t :: %__MODULE__{}
@@ -39,12 +41,12 @@ defmodule ExOS.Journal.Visibility do
       caller: a,
       operator: configured or Governance.operator_reader?(a),
       own: own(a),
-      approver: approver?(a),
+      approver: approver(a),
       content: content_granted?(a),
       host: configured and match?({:ok, %{host_id: host}} when host == a.target, Keys.current())
     }
 
-    if access.operator or access.own != false or access.approver,
+    if access.operator or access.own != false or access.approver != false,
       do: {:ok, access},
       else: {:error, :forbidden}
   end
@@ -56,11 +58,9 @@ defmodule ExOS.Journal.Visibility do
   @spec rights(t()) :: term()
   def rights(%__MODULE__{operator: true}), do: :operator
 
-  def rights(%__MODULE__{caller: a} = access) do
-    grants = if access.approver, do: approvals(a), else: %{}
-    digest = :crypto.hash(:sha256, :erlang.term_to_binary(grants, [:deterministic]))
-    {access.own, access.approver, digest}
-  end
+  # An approver's part names the policy, so every change of it counts.
+  def rights(%__MODULE__{own: own, approver: approver}),
+    do: {own, :crypto.hash(:sha256, :erlang.term_to_binary(approver, [:deterministic]))}
 
   @doc "Whether the caller may read this execution, its status and all of its events."
   @spec execution?(t(), Execution.t() | nil) :: boolean()
@@ -132,6 +132,7 @@ defmodule ExOS.Journal.Visibility do
 
     cond do
       own -> :ok
+      previews?(access, entry) -> :ok
       not entry?(access, entry) -> {:error, :not_found}
       access.content -> :ok
       true -> {:error, :content_forbidden}
@@ -156,36 +157,57 @@ defmodule ExOS.Journal.Visibility do
 
   defp own?(_, _, _), do: false
 
-  # Only while this approver could decide it. The resources are not in the metadata, so
-  # compare their digest with that of each binding this approver was given.
-  defp assigned?(%{approver: true, caller: a}, %{kind: "approval_requested"} = entry, m) do
-    now = System.os_time(:millisecond)
+  # Whether the caller sees the preview because the policy lets them decide on it.
+  defp previews?(%{approver: %{policy: approver}} = access, %{kind: "approval_requested"} = e),
+    do: on_target?(access, e) and governs?(approver, e, Journal.metadata(e)) and open?(e)
 
-    with true <- entry.principal != a.principal,
-         %Approval{current_state: "pending", expires_at: expiry} when expiry > now <-
-           Projection.checked(Approval, m["approval_id"]),
-         %{} = resources <- Enum.find(bindings(a, m), &(digest(m, &1) == m["resources_sha256"])) do
-      decidable?(a, m, resources)
-    else
-      _ -> false
-    end
+  defp previews?(_, _), do: false
+
+  # Only while this approver could decide it.
+  defp assigned?(%{approver: %{}} = access, %{kind: "approval_requested"} = entry, m) do
+    entry.principal != access.caller.principal and open?(entry) and
+      (governs?(access.approver.policy, entry, m) or listed?(access.caller, m))
   end
 
   defp assigned?(_, _, _), do: false
 
+  defp open?(entry) do
+    now = System.os_time(:millisecond)
+    approval = Projection.checked(Approval, Journal.metadata(entry)["approval_id"])
+    match?(%Approval{current_state: "pending", expires_at: expiry} when expiry > now, approval)
+  end
+
+  defp governs?(approver, entry, m) do
+    Governance.decides?(approver, entry) and
+      match?(%{governed: true}, registered(m, entry.target, %{}))
+  end
+
+  # The resources are not in the metadata, so compare their digest with that of each
+  # binding this approver was given.
+  defp listed?(a, m) do
+    case Enum.find(bindings(a, m), &(digest(m, &1) == m["resources_sha256"])) do
+      nil -> false
+      resources -> decidable?(a, m, resources)
+    end
+  end
+
   defp digest(m, resources), do: Approvals.resources_digest(m["approval_id"], resources)
+
+  # The policy names the approvers of a governed write, never the host.
+  defp decidable?(a, m, resources) do
+    case registered(m, a.target, resources) do
+      nil -> false
+      %{governed: true} -> false
+      descriptor -> Policy.can_decide?(a, descriptor, resources)
+    end
+  end
 
   # The same lookup as a decision, so a withdrawn operation or package profile hides
   # the request as well.
-  defp decidable?(a, %{"operation_id" => id, "contract_version" => version}, resources) do
-    case Registry.resolve(id, a.target, resources) do
-      {:ok, {%{contract_version: ^version} = descriptor, _}} ->
-        # A policy names approvers per project, which the metadata does not hold. Until
-        # the request can be matched to it, only an operator sees a governed one.
-        not Governance.governed?(descriptor) and Policy.can_decide?(a, descriptor, resources)
-
-      _ ->
-        false
+  defp registered(%{"operation_id" => id, "contract_version" => version}, target, resources) do
+    case Registry.resolve(id, target, resources) do
+      {:ok, {%{contract_version: ^version} = descriptor, _}} -> descriptor
+      _ -> nil
     end
   end
 
@@ -198,7 +220,11 @@ defmodule ExOS.Journal.Visibility do
     end
   end
 
-  defp approver?(a), do: "approvals.decide" in a.scopes and approvals(a) != %{}
+  defp approver(a) do
+    listed = if "approvals.decide" in a.scopes, do: approvals(a), else: %{}
+    named = Governance.approver(a)
+    if listed != %{} or named, do: %{host: listed, policy: named}, else: false
+  end
 
   # The approval grants of this caller on the target, by operation.
   defp approvals(a) do

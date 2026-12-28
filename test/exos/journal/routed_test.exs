@@ -35,6 +35,16 @@ defmodule ExOS.Journal.RoutedTest do
     admitted.journal_sequence
   end
 
+  defp upload(%{private: private, seed: seed}) do
+    claims =
+      claims(%{"method" => "POST", "path" => "/images/load", "body" => %{"streamed" => true}})
+
+    claims = Map.put(claims, "host", "docker.macus.internal")
+    options = [seed: seed, streamed_bodies: true]
+    {:ok, admitted} = Admission.admit(signed_request(claims, private), options)
+    admitted.journal_sequence
+  end
+
   defp outcome(sequence, overrides \\ %{}) do
     record = %{"type" => "outcome", "id" => 1, "sequence" => sequence}
     record = Map.merge(record, %{"status" => 201, "resource" => "4f1c", "ended_at" => @ended})
@@ -104,6 +114,41 @@ defmodule ExOS.Journal.RoutedTest do
                "ended_at" => @ended
              }
 
+      assert {:ok, _} = Journal.verify_chain()
+    end
+
+    # The admission has no length and no digest then, and the outcome brings both.
+    test "belongs to an upload in the same way", context do
+      large = %{"length" => @limit + 1, "sha256" => sha256("upload")}
+
+      for {request, kept} <- [{large, large}, {sealed("small"), %{"length" => 5}}] do
+        sequence = upload(context)
+
+        assert {:ok, :recorded} =
+                 Routed.record(@docker, outcome(sequence, %{"request" => request}))
+
+        assert %{"admission_sequence" => ^sequence} = last = List.last(metadata("routed_outcome"))
+        assert last["request"] == kept
+      end
+
+      assert {:ok, _} = Journal.verify_chain()
+    end
+
+    # What the provider SDK will report when it refuses a body, or when the body never ends.
+    test "can name an upload whose body was not taken", context do
+      for status <- [403, 503, nil] do
+        sequence = upload(context)
+        record = outcome(sequence, %{"status" => status, "resource" => nil})
+        assert {:ok, :recorded} = Routed.record(@docker, record)
+        assert {:ok, :known} = Routed.record(@docker, outcome(sequence))
+
+        expected = %{"admission_sequence" => sequence, "provider" => @docker.id}
+        expected = Map.put(expected, "ended_at", @ended)
+        expected = if status, do: Map.put(expected, "status", status), else: expected
+        assert List.last(metadata("routed_outcome")) == expected
+      end
+
+      assert gaps() == []
       assert {:ok, _} = Journal.verify_chain()
     end
 

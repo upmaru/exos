@@ -467,16 +467,17 @@ defmodule ExOS.Web.ExecutionFeedTest do
     end
 
     test "leaves out requests that have expired", %{key: key} do
-      Application.put_env(:exos, :approval_ttl_ms, 500)
-      propose()
-      Process.sleep(550)
-      Application.put_env(:exos, :approval_ttl_ms, 5_000)
+      Application.put_env(:exos, :approval_ttl_ms, 1_500)
+      old = propose()
+      Process.sleep(max(old.expires_at - now() + 1, 0))
+      # Shorter than the 30 seconds that the clock may be ahead of a request.
+      Application.put_env(:exos, :approval_ttl_ms, 20_000)
       plan = propose()
       assert [%{"approvals" => [%{"approval_id" => id}]}] = pages(key, "operator")
       assert id == plan.approval_id
 
       # The journal's clock is ahead, so the decision records the expiry.
-      {:ok, _} = Journal.append(%{kind: "unrelated"}, now: now() + 6_000)
+      {:ok, _} = Journal.append(%{kind: "unrelated"}, now: plan.expires_at)
       reviewer = %{gateway: "macus", principal: "reviewer", target: host_id()}
       reviewer = Map.put(reviewer, :scopes, ["approvals.decide"])
       assert {:error, :approval_required} = Approvals.decide(reviewer, plan, :approve)

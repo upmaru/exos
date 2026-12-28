@@ -14,8 +14,8 @@ defmodule ExOS.Executions do
 
   alias ExOS.Admission.Admitted
   alias ExOS.{Capability, Dispatcher, Journal, Repo, UUIDv7}
-  alias ExOS.Capability.Approval
-  alias ExOS.Executions.{Execution, Pending, Submission, Unsent, Write}
+  alias ExOS.Capability.{Approval, Governance}
+  alias ExOS.Executions.{Decision, Execution, Pending, Submission, Unsent, Write}
   alias ExOS.Journal.{Content, Projection, Retention, Visibility}
   alias ExOS.Providers.Reads
 
@@ -210,6 +210,21 @@ defmodule ExOS.Executions do
       binding(a, step, grants) == approval
   end
 
+  @doc """
+  Records an approver's decision on a governed write that waits. A repeated decision gets
+  the first answer again. The answer says nothing about the write itself.
+  """
+  @spec decide(Admitted.t(), String.t(), map()) ::
+          {:ok, %{execution_id: String.t(), step_id: String.t(), decision: atom()}}
+          | {:error, atom() | Decision.refusal()}
+  def decide(%Admitted{assertion: assertion}, id, body) do
+    with {:ok, decision} <- Decision.parse(body),
+         :ok <- protocol(assertion),
+         {:ok, choice} <- Pending.decide(assertion, id, decision) do
+      {:ok, %{execution_id: id, step_id: decision.step_id, decision: choice}}
+    end
+  end
+
   def fetch(%Admitted{assertion: assertion}, id) do
     with :ok <- protocol(assertion),
          {:ok, ^id} <- UUIDv7.cast(id) do
@@ -241,16 +256,21 @@ defmodule ExOS.Executions do
   end
 
   @doc """
-  Whether the signed caller has governed executions. It may always read
-  these, without the own-history grant that `readable?/1` asks for.
+  Whether the signed caller may read its own governed executions, without the own-history
+  grant that `readable?/1` asks for. It always may if it has any. If it has none, the
+  policy has to name it, and it can then follow what it will submit.
   """
   def governed_readable?(assertion) do
     protocol(assertion) == :ok and "executions.read" in assertion.scopes and
-      Execution
-      |> where(gateway: ^assertion.gateway, principal: ^assertion.principal)
-      |> where(target: ^assertion.target)
-      |> Visibility.governed()
-      |> Repo.exists?()
+      (governed_history?(assertion) or Governance.named?(assertion))
+  end
+
+  defp governed_history?(assertion) do
+    Execution
+    |> where(gateway: ^assertion.gateway, principal: ^assertion.principal)
+    |> where(target: ^assertion.target)
+    |> Visibility.governed()
+    |> Repo.exists?()
   end
 
   @doc "What the signed caller may read at this moment: executions, approvals or both."

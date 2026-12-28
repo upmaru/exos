@@ -200,7 +200,8 @@ pkgs.testers.runNixOSTest {
         spoofed = [
             ["exos-principal", "agent:mallory"], ["exos-gateway", "mallory"], ["exos-scopes", "all"],
             ["exos-target", "elsewhere"], ["exos-assertion-id", "none"], ["exos-journal-sequence", "1"],
-            ["exos-client-sha256", "ab" * 32], ["x-forwarded-host", "mallory"], ["x-forwarded-method", "PUT"],
+            ["exos-client-sha256", "ab" * 32], ["exos-gateway-key", "A" * 2603],
+            ["x-forwarded-host", "mallory"], ["x-forwarded-method", "PUT"],
         ]
         headers = [["content-type", "application/json"], ["x-custom", "kept"], *spoofed]
         path = "/v1.51/containers/create?name=a%2Fb&x=%20"

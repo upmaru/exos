@@ -207,7 +207,7 @@ ExOS SHALL require scope `incus.native` for host `incus.<domain>` and `docker.en
 
 ### Requirement: Admission journals before it answers
 
-`GET /admission` SHALL ignore the forwarded `Accept` header and check the request in a fixed order: keys, forwarded headers, envelope, key and signature, audience, clock, freshness, binding, target, route and scope, streamed body, the reader key that a provider request needs if it changes something, and finally replay. It SHALL claim the assertion ID and append a `routed_request` journal entry with the gateway, key ID, assertion ID, principal, scopes, target, method, host, path, body descriptor and client fingerprint in one transaction (for a provider request, [`workload-providers`](../../../add-routed-workload-providers/specs/workload-providers/spec.md) limits the descriptor and seals some queries), and only then answer `204` with `exos-principal`, `exos-gateway`, `exos-scopes`, `exos-target`, `exos-assertion-id`, `exos-journal-sequence` and, when present, `exos-client-sha256`. If the transaction fails for any reason other than a replay, ExOS SHALL refuse with `503 journal_unavailable` and SHALL NOT consume the assertion ID. The writer SHALL roll back a pending write if its caller exits or cancels before the commit decision. Once the writer takes permission to commit, the caller SHALL wait for the result even if its timeout passes. Refusals after the signature verifies, other than `clock_unreliable` and `journal_unavailable`, SHALL be journaled as `refusal` entries without request bodies, at most once per `(gateway, assertion ID, code)`. Refusals before it SHALL NOT be journaled. For a request that no ExOS context serves, both kinds of entry SHALL hold the path without its query and say `query_omitted`, because Incus and Docker carry secrets and build arguments there. The query SHALL NOT appear in any other metadata, event or log.
+`GET /admission` SHALL ignore the forwarded `Accept` header and check the request in a fixed order: keys, forwarded headers, envelope, key and signature, audience, clock, freshness, binding, target, route and scope, streamed body, the reader key that a provider request needs if it changes something, and finally replay. It SHALL claim the assertion ID and append a `routed_request` journal entry with the gateway, key ID, assertion ID, principal, scopes, target, method, host, path, body descriptor and client fingerprint in one transaction (for a provider request, [`workload-providers`](../../../add-routed-workload-providers/specs/workload-providers/spec.md) limits the descriptor and seals some queries), and only then answer `204` with `exos-principal`, `exos-gateway`, `exos-scopes`, `exos-target`, `exos-assertion-id`, `exos-journal-sequence`, when present `exos-client-sha256`, and for a streamed body `exos-gateway-key`. If the transaction fails for any reason other than a replay, ExOS SHALL refuse with `503 journal_unavailable` and SHALL NOT consume the assertion ID. The writer SHALL roll back a pending write if its caller exits or cancels before the commit decision. Once the writer takes permission to commit, the caller SHALL wait for the result even if its timeout passes. Refusals after the signature verifies, other than `clock_unreliable` and `journal_unavailable`, SHALL be journaled as `refusal` entries without request bodies, at most once per `(gateway, assertion ID, code)`. Refusals before it SHALL NOT be journaled. For a request that no ExOS context serves, both kinds of entry SHALL hold the path without its query and say `query_omitted`, because Incus and Docker carry secrets and build arguments there. The query SHALL NOT appear in any other metadata, event or log.
 
 Both kinds of entry SHALL hold the SHA-256 of the complete assertion header value, signature included, so that the entry still binds what it leaves out. ExOS SHALL NOT store the signature or a digest of the payload alone, because either would let a reader of the journal confirm a guess at the query.
 
@@ -257,10 +257,42 @@ A receiver of a request body SHALL enforce the assertion's `body` before committ
 
 For `{"streamed": true}` the gateway SHALL append one end record of exactly 3,365 bytes to the body: `exos-body-end/1` and a zero byte, the length of the preceding bytes as an unsigned 64-bit big-endian integer, their 32-byte SHA-256, and a 3,309-byte ML-DSA-65 signature. The signature SHALL be made with the assertion's key over `exos-body/1`, a zero byte, the assertion `id`, a zero byte, the decimal length, a zero byte and the lowercase hex digest. The receiver SHALL stage the bytes before the record and commit only when the request framing is complete, the last 3,365 bytes are such a record, its length and digest match the staged bytes, and its signature verifies. Otherwise it SHALL discard the bytes and refuse with `body_integrity`. It SHALL NOT commit first and verify afterwards, and SHALL NOT pass the record to a workload API.
 
+A provider SHALL verify the record with the key in `exos-gateway-key`: the raw ML-DSA-65 public key that verified the assertion at admission, in unpadded base64url. Core SHALL send it only when it admits an assertion with a streamed body, and never with a refusal. The router SHALL remove any copy that the sender supplied and pass on core's. The provider SHALL verify the assertion's own signature with that key as well. If the key is missing or malformed, or does not verify the assertion, it SHALL refuse the request with `body_integrity` without staging the body. No code of the provider that handles the request SHALL start before the record verifies. A provider SHALL also refuse a body without a declared length unless the assertion says `{"streamed": true}`.
+
+A provider SHALL check an inline body before any of its code that handles the request starts, whether or not it takes streamed bodies. It SHALL refuse a routed request that has a body and no assertion. It SHALL NOT write an unverified inline body to disk.
+
+A provider SHALL limit the bytes that all streamed uploads together have staged, and check the limit before it writes more. It SHALL refuse the upload that would exceed it with `503 storage_low`, discard its bytes and stay able to record receipts and outcomes. Without a configured limit it SHALL refuse every streamed body.
+
+#### Scenario: Key from core
+
+- **WHEN** core admits a streamed upload whose assertion was signed with the second of two valid keys
+- **THEN** the provider receives that key in `exos-gateway-key`, and the same request with an inline body carries no such header
+
+#### Scenario: Key supplied by the sender
+
+- **WHEN** a request arrives at the router with its own `exos-gateway-key`
+- **THEN** the provider receives the key from core for a streamed body, and no such header for any other request
+
+#### Scenario: Missing or wrong key
+
+- **WHEN** a streamed upload reaches a provider without `exos-gateway-key`, with a malformed one, or with the key of another gateway
+- **THEN** the provider refuses it with `body_integrity`, and the code that handles the request never starts
+
 #### Scenario: Inline body changed
 
 - **WHEN** a `POST /executions` body differs from the one whose digest the assertion binds
 - **THEN** the receiver refuses it with `body_integrity` and creates no execution
+
+#### Scenario: Inline body changed on the way to a provider
+
+- **WHEN** a routed request reaches a provider with an inline body that has another digest or length than its assertion, or with a body and no assertion
+- **THEN** the provider refuses it with `body_integrity`, and the code that handles the request never starts
+
+#### Scenario: Uploads at the limit
+
+- **WHEN** staged uploads have used the limit of a provider and another upload arrives
+- **THEN** the provider refuses that upload with `storage_low`, and a submission at the same time is still recorded with its receipt
+- **AND** an upload of the same size is accepted once the others have ended
 
 #### Scenario: Streamed upload
 
