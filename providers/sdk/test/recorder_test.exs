@@ -586,6 +586,31 @@ defmodule ExOS.Provider.RecorderTest do
     assert open(context, third["request"]) == body
   end
 
+  test "a limit below what already waits leaves out only sealed content", context do
+    context = start(context, echo())
+    :gen_tcp.close(elem(context.observer, 0))
+    body = String.duplicate("x", 1_000)
+    assert {200, _} = send_request(context, 1, "/echo", body)
+    :ok = stop_supervised(context.name)
+
+    opts = [state_directory: context.directory, routed: {Backend, echo()}, content_limit: 100]
+    again = provider([], opts)
+    outcomes = Server.outcomes(again.name)
+    large = %{"length" => 70_000, "sha256" => sha256("large")}
+    sealed = %{"length" => 1, "content" => %{"id" => "i", "key_id" => "k", "sealed" => "s"}}
+    :ok = Outcomes.report(outcomes, 2, 403)
+    :ok = Outcomes.report(outcomes, 3, 200, %{response: %{"length" => 0}})
+    :ok = Outcomes.report(outcomes, 4, 200, %{request: large, response: sealed})
+
+    assert [first, _start, second, third, fourth] = Outcomes.pending(outcomes)
+    assert open(context, first["request"]) == body
+    for name <- ["request", "response"], do: refute(is_map_key(second, name))
+    assert third["response"] == %{"length" => 0}
+    refute is_map_key(third, "request")
+    assert fourth["request"] == large
+    assert fourth["response"] == %{"length" => 1, "omitted" => "over_limit"}
+  end
+
   @tag :capture_log
   test "while outcomes cannot be written, changes are refused and reads are served", context do
     test = self()

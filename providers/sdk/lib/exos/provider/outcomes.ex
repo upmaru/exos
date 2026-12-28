@@ -248,7 +248,8 @@ defmodule ExOS.Provider.Outcomes do
       )
 
     if kept < state.limit do
-      room = state.content_limit - size
+      # What waits may exceed a limit that was lowered since.
+      room = max(state.content_limit - size, 0)
       {outcome, room} = fit(outcome, :request, room)
       {outcome, _} = fit(outcome, :response, room)
       insert(state.db, "outcome", outcome)
