@@ -61,6 +61,11 @@ defmodule ExOS.Web.EndpointTest do
     assert byte_size(signed) == 20_480
     assert {204, _, ""} = admission(path, uri, signed)
     refused(admission(path, uri, signed <> "A"), :assertion_malformed)
+
+    # One byte more is never valid base64url. This one is, and its signature too.
+    larger = Assertion.sign(%{base | "scopes" => ["docker.engine", padding <> "z"]}, private)
+    assert byte_size(larger) == 20_482
+    refused(admission(path, uri, larger), :assertion_malformed)
   end
 
   describe "gateway admission over the private listener" do

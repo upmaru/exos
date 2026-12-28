@@ -40,7 +40,7 @@ defmodule ExOS.Provider.Handler do
 
   Return `:not_submitted` only when the backend certainly took no effect. Prefer
   returning `:accepted` with a reference as soon as there is one over waiting for the
-  end: `lookup/3` observes the rest, also after a restart.
+  end: the SDK follows accepted work with `lookup/3`, also after a restart.
   """
   @callback submit(operation(), plan :: map(), digest :: String.t(), Context.t()) ::
               {:completed, native_ref() | nil, result :: map()}
@@ -50,6 +50,10 @@ defmodule ExOS.Provider.Handler do
 
   @doc """
   Observes submitted work by its reference, with read requests only.
+
+  The SDK calls it again and again until the work has ended, and also when ExOS reads the
+  receipt, so two calls can run at once. It may wait for the end until the deadline, which
+  is short when the SDK follows the work.
 
   `:unknown` means that the backend answered and cannot attribute anything to the
   reference. When the backend cannot be asked, return `:unavailable`.

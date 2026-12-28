@@ -8,7 +8,7 @@ defmodule ExOS.Provider.RecorderTest do
   import ExOS.Provider.Fixture
   import ExOS.Provider.UploadFixture
   import ExUnit.CaptureLog
-  alias ExOS.Provider.{Bundle, Listener, Outcomes, Routed, Seal, Server}
+  alias ExOS.Provider.{Bundle, Drain, Follower, Listener, Outcomes, Routed, Seal, Server}
   alias ExOS.SealReader
 
   @kept 65_536
@@ -571,6 +571,36 @@ defmodule ExOS.Provider.RecorderTest do
       refute_received {:waits, _}
       assert {%{"status" => nil}, _} = outcome(context, 1)
     end
+  end
+
+  # `Follower` runs beside the listener, and may crash without a word to any client.
+  @tag :capture_log
+  test "a crash of the follower ends no open request", context do
+    test = self()
+
+    answer = fn req ->
+      send(test, {:waits, self()})
+      receive do: (:go -> :cowboy_req.reply(200, %{}, "done", req))
+    end
+
+    context = start(context, %{"/wait" => answer}, handler: ExOS.Provider.TestHandler)
+    client = connect(context.socket)
+    :ok = :gen_tcp.send(client, request_wire(context, 1, "/wait", "body", []))
+    assert_receive {:waits, handler}, 5_000
+
+    child = fn module ->
+      children = Supervisor.which_children(context.name)
+      Enum.find_value(children, fn {id, pid, _, _} -> if id == module, do: pid end)
+    end
+
+    {follower, drain} = {child.(Follower), child.(Drain)}
+    Process.exit(follower, :kill)
+    eventually(fn -> is_pid(child.(Follower)) and child.(Follower) != follower end)
+    assert child.(Drain) == drain
+
+    send(handler, :go)
+    assert read_to_end(client) =~ "done"
+    assert {%{"status" => 200}, _} = outcome(context, 1)
   end
 
   test "what does not fit is left out, and the outcome stays", context do

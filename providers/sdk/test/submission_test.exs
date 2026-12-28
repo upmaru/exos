@@ -17,6 +17,14 @@ defmodule ExOS.Provider.SubmissionTest do
     end
   end
 
+  defp forget_lookups do
+    receive do
+      {:lookup, _} -> forget_lookups()
+    after
+      0 -> :ok
+    end
+  end
+
   defp change_state(directory, sql) do
     {:ok, db} = Exqlite.Sqlite3.open(Path.join(directory, "receipts.sqlite3"))
     :ok = Exqlite.Sqlite3.execute(db, sql)
@@ -241,6 +249,8 @@ defmodule ExOS.Provider.SubmissionTest do
       provider = provider(submit: fn _, _ -> {:accepted, %{"operation_id" => "op-9"}} end)
       submit(provider, admitted(provider))
       :ok = stop_supervised(provider.name)
+      # The provider with the receipt's own binding may have looked it up.
+      forget_lookups()
       opts = [state_directory: provider.directory] ++ unquote(opts)
       provider = provider([lookup: fn _, _ -> {:completed, %{"status" => "created"}} end], opts)
 
