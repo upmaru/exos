@@ -126,6 +126,8 @@ The SDK stands between the client and the workload library on every upgraded con
 | A part, only of a terminal | Its number, and what passed, sealed |
 | The closing | The `reason`, and for each direction the size. `received` is what came from the client, `sent` what the provider had for it |
 
+None of them names a resource, so `Routed.created/2` has no effect on a request that is upgraded.
+
 **The provider names the kind.** Without a word from it, the connection is a `transfer`.
 
 | Kind | Which connections | How the provider names it | What is recorded |
