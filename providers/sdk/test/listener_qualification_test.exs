@@ -1,14 +1,16 @@
 defmodule ExOS.Provider.ListenerQualificationTest do
   @moduledoc """
-  Task 1.3: one Cowboy listener on a Unix socket serves the provider protocol and
-  the raw upgrades of both workload libraries. The backends are scripted sockets, so
-  this is fixture evidence. It says nothing about a real Incus or Docker.
+  Tasks 1.3 and 2.9: one Cowboy listener on a Unix socket serves the provider protocol and
+  the raw upgrades of both workload libraries, through the relay that records them. The
+  backends are scripted sockets, so this is fixture evidence. It says nothing about a real
+  Incus or Docker.
   """
   use ExUnit.Case, async: true
   import ExOS.Provider.Fixture
   import ExOS.Provider.UploadFixture, only: [inline: 2, key: 0, wire: 3]
 
-  alias ExOS.Provider.Fixture
+  alias ExOS.Provider.{Bundle, Fixture}
+  alias ExOS.SealReader
   alias Opsmaru.Containers.Docker.Capabilities
   alias Opsmaru.Containers.Nested.Target
   alias Opsmaru.Incus
@@ -83,13 +85,39 @@ defmodule ExOS.Provider.ListenerQualificationTest do
          fallback: {Plug.Cowboy.Handler, {Gateway.Plug, Gateway.Plug.init(gateway: gateway)}}
        }}
 
-    socket =
-      listener(
+    provider =
+      provider([],
         routed: {Gateway.CowboyHandler, %{gateway: gateway, fallback: docker}},
-        uploads: {directory(), 10_000_000}
+        streamed_bodies: 10_000_000,
+        reports_only: &(&1.path == "/1.0/events"),
+        bundle: Bundle.routed(provider: "test-provider", version: "1.2.3"),
+        handler: nil
       )
 
-    %{socket: socket, incus: listen(incus_path), docker: listen(docker_path)}
+    {%{"type" => "start"}, observer} = acknowledge_frame(observe(provider.socket))
+    put_reader(provider, observer, elem(SealReader.keypair(), 0))
+
+    Map.merge(provider, %{
+      observer: observer,
+      incus: listen(incus_path),
+      docker: listen(docker_path)
+    })
+  end
+
+  # The records of the one connection, which has ended.
+  defp records(context) do
+    {%{"event" => "opened"} = opened, observer} = acknowledge_frame(context.observer)
+    {%{"event" => "closed"} = closed, _} = acknowledge_frame(observer)
+    assert %{"type" => "stream", "sequence" => 1} = opened
+    assert %{"type" => "stream", "sequence" => 1} = closed
+    {opened, closed}
+  end
+
+  defp size(bytes) when byte_size(bytes) <= 65_536, do: %{"length" => byte_size(bytes)}
+
+  defp size(bytes) do
+    digest = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+    %{"length" => byte_size(bytes), "sha256" => digest}
   end
 
   for {name, backend, method, target, protocol, answer} <- [
@@ -132,6 +160,12 @@ defmodule ExOS.Provider.ListenerQualificationTest do
       :gen_tcp.close(backend.socket)
       assert read_to_end(client.socket) == "after half-close"
 
+      {opened, closed} = records(context)
+      assert opened["kind"] == "transfer"
+      assert closed["reason"] == "backend_closed"
+      assert closed["received"] == size("early client bytes" <> @upload)
+      assert closed["sent"] == size("early backend bytes" <> @download <> "after half-close")
+
       assert {200, _, _} = request(context.socket, "GET", "/provider/health")
     end
 
@@ -142,50 +176,63 @@ defmodule ExOS.Provider.ListenerQualificationTest do
       assert read_to_end(client.socket, client.rest) == ""
       :ok = :gen_tcp.send(client.socket, "still sending")
       assert read(backend.socket, backend.rest, 13) == "still sending"
+      :gen_tcp.close(client.socket)
+      {_, closed} = records(context)
+      assert closed["reason"] == "backend_closed"
+      assert {closed["received"], closed["sent"]} == {size("still sending"), size("")}
     end
   end
 
-  test "an Incus terminal over a WebSocket relays frames both ways and the close", context do
-    client = connect(context.socket)
-    key = Base.encode64(:crypto.strong_rand_bytes(16))
+  test "without a reader key no backend sees an upgrade that can change something", context do
+    put_reader(context, context.observer, nil)
 
-    headers = [
-      {"connection", "Upgrade"},
-      {"upgrade", "websocket"},
-      {"sec-websocket-version", "13"},
-      {"sec-websocket-key", key},
-      {"sec-websocket-extensions", "permessage-deflate"}
-    ]
-
-    path = "/1.0/operations/0197a3c0-0000-7000-8000-000000000001/websocket?secret=abc"
-    :ok = :gen_tcp.send(client, head("GET", path, headers))
-    backend = accept(context.incus)
-    {head, ""} = read_head(backend)
-    assert head =~ "GET " <> path
-    [backend_key] = Regex.run(~r/sec-websocket-key: (.*)/i, head, capture: :all_but_first)
-    accept = accept_key(String.trim(backend_key))
-
-    :ok =
-      :gen_tcp.send(backend, [
-        "HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nupgrade: websocket\r\n",
-        "sec-websocket-accept: #{accept}\r\n\r\n",
-        <<0x82, 7, "prompt$">>
-      ])
-
-    {head, rest} = read_head(client)
-    assert head =~ "HTTP/1.1 101"
-    assert head =~ accept_key(key)
-    refute String.downcase(head) =~ "permessage-deflate"
-    assert read(client, rest, 9) == <<0x82, 7, "prompt$">>
-
-    for size <- [2, 60_000, 300_000] do
-      input = :crypto.strong_rand_bytes(size)
-      :ok = :gen_tcp.send(client, masked(0x82, input))
-      assert {0x82, ^input} = frame(backend)
-      output = :crypto.strong_rand_bytes(size)
-      :ok = :gen_tcp.send(backend, unmasked(0x82, output))
-      assert {0x82, ^output} = frame(client)
+    for {backend, target, protocol} <- [
+          {context.incus, "/1.0/instances/web/sftp", "sftp"},
+          {context.incus, "/1.0/operations/0197a3c0-0000-7000-8000-000000000001/websocket",
+           "websocket"},
+          {context.docker, "/v1.51/containers/web/attach/ws?stream=1", "websocket"},
+          {context.docker, "/nobody/knows", "tcp"}
+        ] do
+      client = connect(context.socket)
+      upgrade = [{"connection", "keep-alive, Upgrade"}, {"upgrade", protocol}]
+      :ok = :gen_tcp.send(client, routed_head("GET", target, upgrade))
+      answer = read_to_end(client)
+      assert answer =~ "HTTP/1.1 503"
+      assert answer =~ "reader_key_unavailable"
+      assert {:error, :timeout} = :gen_tcp.accept(backend, 0)
     end
+  end
+
+  test "without a reader key the events of Incus are served, and stay open", context do
+    put_reader(context, context.observer, nil)
+    key = Base.encode64(:crypto.strong_rand_bytes(16))
+    {client, backend, ""} = websocket(context, "/1.0/events?type=lifecycle", key, "")
+    :ok = :gen_tcp.send(backend, unmasked(0x81, "event"))
+    assert {0x81, "event"} = frame(client)
+    :gen_tcp.close(client)
+
+    {opened, closed} = records(context)
+    assert opened["kind"] == "reports"
+    assert {closed["received"], closed["sent"]} == {size(""), size("event")}
+  end
+
+  test "an Incus terminal over a WebSocket relays frames both ways and the close", context do
+    path = "/1.0/operations/0197a3c0-0000-7000-8000-000000000001/websocket?secret=abc"
+    key = Base.encode64(:crypto.strong_rand_bytes(16))
+    first = unmasked(0x82, "prompt$")
+    {client, backend, rest} = websocket(context, path, key, first)
+    assert read(client, rest, 9) == IO.iodata_to_binary(first)
+
+    passed =
+      for size <- [2, 60_000, 300_000] do
+        input = :crypto.strong_rand_bytes(size)
+        :ok = :gen_tcp.send(client, masked(0x82, input))
+        assert {0x82, ^input} = frame(backend)
+        output = :crypto.strong_rand_bytes(size)
+        :ok = :gen_tcp.send(backend, unmasked(0x82, output))
+        assert {0x82, ^output} = frame(client)
+        {input, output}
+      end
 
     # The window's size goes as text on such a connection.
     resize = ~s({"command":"window-resize","args":{"width":"80","height":"24"}})
@@ -196,54 +243,59 @@ defmodule ExOS.Provider.ListenerQualificationTest do
     assert {0x88, <<1000::16, "bye">>} = frame(client)
     # Cowboy closes the connection after its own close frame.
     assert read_to_end(client) == ""
+    :gen_tcp.close(client)
+
+    # The payload only, of binary and text messages.
+    {inputs, outputs} = Enum.unzip(passed)
+    {_, closed} = records(context)
+    assert closed["reason"] == "backend_closed"
+    assert closed["received"] == size(IO.iodata_to_binary([inputs, resize]))
+    assert closed["sent"] == size(IO.iodata_to_binary(["prompt$", outputs]))
+  end
+
+  # A client and a backend after the handshake, in which the client offers compression.
+  defp websocket(context, path, key, first) do
+    client = connect(context.socket)
+
+    headers = [
+      {"connection", "Upgrade"},
+      {"upgrade", "websocket"},
+      {"sec-websocket-version", "13"},
+      {"sec-websocket-key", key},
+      {"sec-websocket-extensions", "permessage-deflate"}
+    ]
+
+    :ok = :gen_tcp.send(client, routed_head("GET", path, headers))
+    backend = accept(context.incus)
+    {head, ""} = read_head(backend)
+    assert head =~ "GET " <> path
+    [backend_key] = Regex.run(~r/sec-websocket-key: (.*)/i, head, capture: :all_but_first)
+
+    :ok =
+      :gen_tcp.send(backend, [
+        "HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nupgrade: websocket\r\n",
+        "sec-websocket-accept: #{accept_key(String.trim(backend_key))}\r\n\r\n",
+        first
+      ])
+
+    {head, rest} = read_head(client)
+    assert head =~ "HTTP/1.1 101"
+    assert head =~ accept_key(key)
+    refute String.downcase(head) =~ "permessage-deflate"
+    {client, backend, rest}
   end
 
   defp accept_key(key),
     do: Base.encode64(:crypto.hash(:sha, key <> "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 
-  defp masked(first, payload) do
-    mask = :crypto.strong_rand_bytes(4)
-    pad = binary_part(:binary.copy(mask, div(byte_size(payload), 4) + 1), 0, byte_size(payload))
-    [first, <<1::1, size(payload)::bitstring>>, mask, :crypto.exor(payload, pad)]
-  end
-
-  defp unmasked(first, payload), do: [first, <<0::1, size(payload)::bitstring>>, payload]
-
-  defp size(payload) do
-    case byte_size(payload) do
-      size when size < 126 -> <<size::7>>
-      size when size < 65_536 -> <<126::7, size::16>>
-      size -> <<127::7, size::64>>
-    end
-  end
-
-  # One whole message, which a side may have split into frames.
-  defp frame(socket) do
-    <<fin::1, _::3, code::4, masked::1, size::7>> = exactly(socket, 2)
-
-    size =
-      case size do
-        126 -> socket |> exactly(2) |> :binary.decode_unsigned()
-        127 -> socket |> exactly(8) |> :binary.decode_unsigned()
-        size -> size
-      end
-
-    mask = if masked == 1, do: exactly(socket, 4), else: <<0::32>>
-    payload = if size > 0, do: exactly(socket, size), else: ""
-    pad = binary_part(:binary.copy(mask, div(size, 4) + 1), 0, size)
-    payload = :crypto.exor(payload, pad)
-    if fin == 1, do: {0x80 + code, payload}, else: flunk("a split message")
-  end
-
-  defp exactly(socket, size) do
-    {:ok, bytes} = :gen_tcp.recv(socket, size, 5_000)
-    bytes
-  end
+  defp routed_head(method, target, headers),
+    do: head(method, target, [{"exos-journal-sequence", "1"} | headers])
 
   test "an Incus image import relays the verified body without its record", context do
     client = connect(context.socket)
     image = :crypto.strong_rand_bytes(4_194_305)
-    upload = wire(key(), image, path: "/1.0/images")
+    headers = [{"exos-journal-sequence", "1"}]
+    upload = wire(key(), image, path: "/1.0/images", headers: headers)
     sender = Task.async(fn -> :gen_tcp.send(client, upload) end)
 
     backend = accept(context.incus)
@@ -274,7 +326,8 @@ defmodule ExOS.Provider.ListenerQualificationTest do
     upgrade = [
       {"connection", "Upgrade"},
       {"upgrade", "tcp"},
-      {"content-type", "application/json"}
+      {"content-type", "application/json"},
+      {"exos-journal-sequence", "1"}
     ]
 
     body = ~s({"Detach":false,"Tty":true})
@@ -296,6 +349,13 @@ defmodule ExOS.Provider.ListenerQualificationTest do
     assert read(backend, "", 18) == "early client bytes"
     :ok = :gen_tcp.send(backend, "output")
     assert read(client, "", 6) == "output"
+    :gen_tcp.close(client)
+    assert read_to_end(backend) == ""
+    :gen_tcp.close(backend)
+    {opened, closed} = records(context)
+    assert closed["reason"] == "client_closed"
+    assert %{"length" => 27, "content" => %{"sealed" => _}} = opened["request"]
+    assert {closed["received"], closed["sent"]} == {size("early client bytes"), size("output")}
   end
 
   defp upgrade(context, client_bytes, backend_bytes) do
@@ -304,7 +364,7 @@ defmodule ExOS.Provider.ListenerQualificationTest do
 
     :ok =
       :gen_tcp.send(client, [
-        head(method, target, [{"connection", "Upgrade"}, {"upgrade", protocol}]),
+        routed_head(method, target, [{"connection", "Upgrade"}, {"upgrade", protocol}]),
         client_bytes
       ])
 

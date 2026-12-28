@@ -25,6 +25,14 @@ defmodule ExOS.Provider.Body do
     %{body | length: length, bytes: bytes, hash: :crypto.hash_update(body.hash, data)}
   end
 
+  @doc "Counts what is never kept."
+  def counter, do: %{new() | bytes: nil}
+
+  @doc "The length, and the SHA-256 if that cannot confirm a guess at a short secret."
+  @spec size(t()) :: map()
+  def size(%__MODULE__{length: length}) when length <= @kept, do: %{"length" => length}
+  def size(%__MODULE__{} = body), do: describe(%{body | bytes: nil}, nil)
+
   @doc "The SHA-256 of all bytes."
   def digest(%__MODULE__{hash: hash}), do: :crypto.hash_final(hash)
 

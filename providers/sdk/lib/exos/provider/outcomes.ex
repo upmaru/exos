@@ -1,17 +1,19 @@
 defmodule ExOS.Provider.Outcomes do
   @moduledoc """
-  The outcomes of routed requests, kept on disk until ExOS has them.
+  The outcomes of routed requests and what is recorded of upgraded connections, kept on disk
+  until ExOS has them.
 
   An outcome names the journal sequence of its admission, the HTTP status (`nil` if
   there was no answer) and the resource it made, if any. The bodies of the request and the
   answer are only here if they are sealed to the reader key. This process has that key from
   ExOS, in memory only.
 
-  At most `:content_limit` bytes of sealed bodies are kept, 64 MiB by default. What does not
-  fit is left out, and the outcome says `over_limit`.
+  At most `:content_limit` bytes of sealed bodies and parts are kept, 64 MiB by default. What
+  does not fit is left out, and its record says `over_limit`.
 
-  At most `:limit` outcomes are kept. The ones after that are counted in a gap
-  record, which ExOS journals in their place. An outcome that cannot be written, for
+  At most `:limit` records are kept. The outcomes, openings and closings after that are
+  counted in a gap record, which ExOS journals in their place. A part of a terminal is
+  refused then, and the closing counts its bytes. An outcome that cannot be written, for
   example because the disk is full, is counted in memory. That gap is written with the
   next record that can be, and the store tries again every few seconds.
 
@@ -25,7 +27,8 @@ defmodule ExOS.Provider.Outcomes do
 
   # AUTOINCREMENT never reuses an ID, so a late acknowledgement removes nothing new.
   # `sequence` is the first one of a gap, and `at` the end of an outcome or the start.
-  # `size` is what is sealed in both bodies, which are JSON.
+  # `size` is what is sealed in the record. Both bodies are JSON, and so is `stream`, which has
+  # everything of an opening, a closing or a part.
   @schema """
   CREATE TABLE outcomes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -39,10 +42,12 @@ defmodule ExOS.Provider.Outcomes do
     at INTEGER NOT NULL,
     size INTEGER NOT NULL,
     request TEXT,
-    response TEXT
+    response TEXT,
+    stream TEXT
   ) STRICT
   """
-  @fields [:sequence, :last_sequence, :count, :status, :resource, :start, :request, :response]
+  @fields [:sequence, :last_sequence, :count, :status, :resource, :start] ++
+            [:request, :response, :stream]
   @batch 100
   # A batch has at most this many bytes, and a record is much smaller. Without its sealed bodies a record
   # has less than 1 KiB.
@@ -74,6 +79,18 @@ defmodule ExOS.Provider.Outcomes do
     GenServer.call(server, {:report, Map.merge(details, %{sequence: sequence, status: status})})
   end
 
+  @doc """
+  Keeps the opening, the closing or a part of an upgraded connection. `fields` are those of
+  the `stream` record, without its type, sequence and time. An error means what it does for
+  `report/4`, but a part is never in a gap.
+  """
+  @spec stream(GenServer.server(), pos_integer(), map()) :: :ok | {:error, :not_stored}
+  def stream(server, sequence, fields) do
+    GenServer.call(server, {:stream, sequence, fields})
+  catch
+    :exit, _ -> {:error, :not_stored}
+  end
+
   @doc "Whether ExOS takes this as the ID of a resource."
   def resource?(id), do: is_binary(id) and id =~ @resource
 
@@ -92,6 +109,10 @@ defmodule ExOS.Provider.Outcomes do
   @spec reader(GenServer.server()) :: Seal.reader() | nil
   def reader(server), do: GenServer.call(server, :reader)
 
+  @doc "As `reader/1`. From now on the caller also gets `{:exos_reader, reader}` for each new one."
+  @spec follow_reader(GenServer.server()) :: Seal.reader() | nil
+  def follow_reader(server), do: GenServer.call(server, :follow_reader)
+
   @doc "Keeps the key that ExOS sent. With nil it forgets the last one."
   @spec put_reader(GenServer.server(), Seal.reader() | nil) :: :ok
   def put_reader(server, reader), do: GenServer.call(server, {:put_reader, reader})
@@ -106,7 +127,7 @@ defmodule ExOS.Provider.Outcomes do
 
   @impl true
   def init(opts) do
-    db = Database.open!(Path.join(opts[:directory], "outcomes.sqlite3"), @schema, 3)
+    db = Database.open!(Path.join(opts[:directory], "outcomes.sqlite3"), @schema, 4)
     # Any of these may have been sent before the restart.
     [[sent]] = Database.query!(db, "SELECT coalesce(max(id), 0) FROM outcomes")
 
@@ -116,6 +137,7 @@ defmodule ExOS.Provider.Outcomes do
       content_limit: Keyword.get(opts, :content_limit, @content_limit),
       observers: opts[:observers],
       reader: nil,
+      followers: %{},
       sent: sent,
       acknowledged: 0,
       # What is not on disk yet: this start, and the range and number of lost outcomes.
@@ -132,7 +154,16 @@ defmodule ExOS.Provider.Outcomes do
 
   @impl true
   def handle_call(:reader, _, state), do: {:reply, state.reader, state}
-  def handle_call({:put_reader, reader}, _, state), do: {:reply, :ok, %{state | reader: reader}}
+
+  def handle_call(:follow_reader, {pid, _}, state) do
+    followers = Map.put(state.followers, Process.monitor(pid), pid)
+    {:reply, state.reader, %{state | followers: followers}}
+  end
+
+  def handle_call({:put_reader, reader}, _, state) do
+    for {_, pid} <- state.followers, do: send(pid, {:exos_reader, reader})
+    {:reply, :ok, %{state | reader: reader}}
+  end
 
   def handle_call(:ready, _, %{reader: nil} = state),
     do: {:reply, {:error, :reader_key_unavailable}, state}
@@ -150,16 +181,10 @@ defmodule ExOS.Provider.Outcomes do
     end
   end
 
-  def handle_call({:report, %{sequence: sequence} = outcome}, _, state) do
-    case store(state, fn -> outcome(state, outcome) end) do
-      {:ok, state} ->
-        Observer.publish(state.observers, :outcomes)
-        {:reply, :ok, state}
+  def handle_call({:report, outcome}, _, state), do: keep(state, "outcome", outcome)
 
-      {error, state} ->
-        {:reply, error, %{state | lost: lost(state.lost, sequence)}}
-    end
-  end
+  def handle_call({:stream, sequence, stream}, _, state),
+    do: keep(state, "stream", %{sequence: sequence, stream: stream})
 
   def handle_call(:pending, _, state) do
     rows =
@@ -195,8 +220,11 @@ defmodule ExOS.Provider.Outcomes do
     {:reply, :ok, %{state | acknowledged: max(id, state.acknowledged)}}
   end
 
-  # ExOS may be connected and wait, with nothing that would write the rest.
   @impl true
+  def handle_info({:DOWN, ref, :process, _, _}, state),
+    do: {:noreply, %{state | followers: Map.delete(state.followers, ref)}}
+
+  # ExOS may be connected and wait, with nothing that would write the rest.
   def handle_info(:retry, state) do
     state = %{state | retry: nil}
 
@@ -210,19 +238,35 @@ defmodule ExOS.Provider.Outcomes do
     end
   end
 
-  # Writes what is not on disk yet and then what `fun` adds, or nothing of it.
+  defp keep(state, type, record) do
+    case store(state, fn -> add(state, type, record) end) do
+      {:ok, state} ->
+        Observer.publish(state.observers, :outcomes)
+        {:reply, :ok, state}
+
+      {error, state} ->
+        lost = if part?(record), do: state.lost, else: lost(state.lost, record.sequence)
+        {:reply, error, %{state | lost: lost}}
+    end
+  end
+
+  defp part?(record), do: record[:stream]["event"] == "content"
+
+  # Writes what is not on disk yet and then what `fun` adds, or nothing of it. Returns what
+  # `fun` returns.
   defp store(state, fun) do
-    Database.transaction!(state.db, fn ->
-      if state.start do
-        Database.query!(state.db, "DELETE FROM outcomes WHERE type = 'start'")
-        insert(state.db, "start", state.start)
-      end
+    result =
+      Database.transaction!(state.db, fn ->
+        if state.start do
+          Database.query!(state.db, "DELETE FROM outcomes WHERE type = 'start'")
+          insert(state.db, "start", state.start)
+        end
 
-      if state.lost, do: insert(state.db, "gap", state.lost)
-      fun.()
-    end)
+        if state.lost, do: insert(state.db, "gap", state.lost)
+        fun.()
+      end)
 
-    {:ok, %{state | start: nil, lost: nil}}
+    {result, %{state | start: nil, lost: nil}}
   rescue
     error in Database.Error ->
       Logger.error("Outcomes cannot be stored: #{error.message}")
@@ -235,38 +279,52 @@ defmodule ExOS.Provider.Outcomes do
   defp lost(%{sequence: first, last_sequence: last, count: count}, sequence),
     do: %{sequence: min(first, sequence), last_sequence: max(last, sequence), count: count + 1}
 
-  defp outcome(state, outcome) do
+  defp add(state, type, record) do
     # One that is acknowledged may still be there, if it could not be removed.
     [[kept, size]] =
       Database.query!(
         state.db,
         """
         SELECT count(*), coalesce(sum(size), 0) FROM outcomes
-        WHERE type = 'outcome' AND id > ?1
+        WHERE type IN ('outcome', 'stream') AND id > ?1
         """,
         [state.acknowledged]
       )
 
-    if kept < state.limit do
-      # What waits may exceed a limit that was lowered since.
-      room = max(state.content_limit - size, 0)
-      {outcome, room} = fit(outcome, :request, room)
-      {outcome, _} = fit(outcome, :response, room)
-      insert(state.db, "outcome", outcome)
-    else
-      extend_gap(state, outcome.sequence)
+    cond do
+      kept < state.limit ->
+        # What waits may exceed a limit that was lowered since.
+        insert(state.db, type, fit(record, max(state.content_limit - size, 0)))
+
+      part?(record) ->
+        {:error, :not_stored}
+
+      true ->
+        extend_gap(state, record.sequence)
     end
   end
 
-  # Leaves out a sealed body that does not fit. The outcome stays.
-  defp fit(outcome, name, room) do
-    case sealed(outcome[name]) do
+  defp fit(%{stream: stream} = record, room) do
+    {stream, room} = fit(stream, "request", room)
+    {stream, _} = fit(stream, "part", room)
+    %{record | stream: stream}
+  end
+
+  defp fit(outcome, room) do
+    {outcome, room} = fit(outcome, :request, room)
+    {outcome, _} = fit(outcome, :response, room)
+    outcome
+  end
+
+  # Leaves out sealed content that does not fit. The record stays.
+  defp fit(record, name, room) do
+    case sealed(record[name]) do
       size when size <= room ->
-        {outcome, room - size}
+        {record, room - size}
 
       _ ->
-        left_out = %{"length" => outcome[name]["length"], "omitted" => "over_limit"}
-        {Map.put(outcome, name, left_out), room}
+        left_out = %{"length" => record[name]["length"], "omitted" => "over_limit"}
+        {Map.put(record, name, left_out), room}
     end
   end
 
@@ -287,29 +345,35 @@ defmodule ExOS.Provider.Outcomes do
           [id, sequence]
         )
 
+        :ok
+
       _ ->
         insert(state.db, "gap", lost(nil, sequence))
     end
   end
 
   defp insert(db, type, fields) do
-    size = sealed(fields[:request]) + sealed(fields[:response])
-    fields = Map.merge(fields, Map.new([:request, :response], &{&1, encode(fields[&1])}))
+    stream = fields[:stream] || %{}
+    bodies = [fields[:request], fields[:response], stream["request"], stream["part"]]
+    size = bodies |> Enum.map(&sealed/1) |> Enum.sum()
+    fields = Map.merge(fields, Map.new([:request, :response, :stream], &{&1, encode(fields[&1])}))
 
     Database.query!(
       db,
       """
       INSERT INTO outcomes (type, at, size, #{Enum.join(@fields, ", ")})
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
       """,
       [type, Map.get_lazy(fields, :at, &now/0), size | Enum.map(@fields, &fields[&1])]
     )
+
+    :ok
   end
 
   defp render([id, type, at | values]),
     do: Map.merge(%{"type" => type, "id" => id}, render(type, at, values))
 
-  defp render("outcome", at, [sequence, _, _, status, resource, _, request, response]) do
+  defp render("outcome", at, [sequence, _, _, status, resource, _, request, response, _]) do
     record =
       %{"sequence" => sequence, "status" => status, "resource" => resource, "ended_at" => at}
 
@@ -317,6 +381,10 @@ defmodule ExOS.Provider.Outcomes do
         json,
         into: record,
         do: {name, Jason.decode!(json)}
+  end
+
+  defp render("stream", at, [sequence | values]) do
+    values |> List.last() |> Jason.decode!() |> Map.merge(%{"sequence" => sequence, "at" => at})
   end
 
   defp render("gap", at, [first, last, count | _]),
