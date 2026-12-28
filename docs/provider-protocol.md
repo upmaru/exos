@@ -96,8 +96,8 @@ Each change of a receipt is also sent on `/provider/observe`, to whoever is conn
 | The handler ran | The status, the `response`, the `request` if it had a body, and the resource that it made |
 | The handler crashed | The same, with the 500 that was sent. If its answer had begun, the status and the part of the body that were sent |
 | The handler cut its answer off, for example because the host cancelled the request | The status and the part of the body that were sent |
-| The handler upgraded a connection whose request had no `connection: upgrade` | The status `null` and no `response`. The connection closes without a `101` |
 | The provider was stopped meanwhile | The same, with the status `null` and no `response` if no answer had begun |
+| The handler upgraded a connection whose request had no `connection: upgrade` | The status `null` and no `response`. The connection closes without a `101` |
 | The provider was killed | None. A later `routed_start` shows that its end is unknown |
 
 An outcome of a handler that answered always has a `response`, if only `{"length": 0}`. So a 403 from the backend differs from one of the SDK.
