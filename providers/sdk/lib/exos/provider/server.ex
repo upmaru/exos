@@ -25,7 +25,7 @@ defmodule ExOS.Provider.Server do
     * `:name` - the prefix of the registered names, this module by default.
   """
   use Supervisor
-  alias ExOS.Provider.{Drain, Listener, Outcomes, Receipts}
+  alias ExOS.Provider.{Drain, Follower, Listener, Outcomes, Receipts}
 
   def start_link(opts) do
     Supervisor.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -83,9 +83,10 @@ defmodule ExOS.Provider.Server do
         {Task.Supervisor, name: reads, max_children: Keyword.get(opts, :read_concurrency, 32)},
         {Registry, keys: :duplicate, name: open},
         {Listener, listener},
-        # The first to stop.
+        # Stops before the listener and the store, which it needs.
         {Drain, open: open}
-      ],
+        # Last, so that nothing else restarts with it.
+      ] ++ if(config.handler, do: [{Follower, config}], else: []),
       # A new replay guard must not serve work that the old one claimed.
       strategy: :rest_for_one
     )

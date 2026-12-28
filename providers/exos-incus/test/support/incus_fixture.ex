@@ -91,6 +91,27 @@ defmodule ExOS.Incus.Fixture do
     request(provider.socket, "GET", "/provider/receipts/#{@receipt}", headers, nil)
   end
 
+  @doc "The receipt on the provider's disk. Unlike `receipt/2`, this does not ask Incus."
+  def stored(provider) do
+    {:ok, receipt} = provider.name |> Module.concat(Receipts) |> Receipts.fetch(@receipt)
+    receipt
+  end
+
+  @doc "Waits until `done?` returns true."
+  def eventually(done?, tries \\ 1_000) do
+    cond do
+      done?.() ->
+        :ok
+
+      tries == 0 ->
+        ExUnit.Assertions.flunk("it did not happen")
+
+      true ->
+        Process.sleep(10)
+        eventually(done?, tries - 1)
+    end
+  end
+
   defp deadline(time), do: [{"exos-deadline", "#{System.system_time(:millisecond) + time}"}]
 
   defp bound do
