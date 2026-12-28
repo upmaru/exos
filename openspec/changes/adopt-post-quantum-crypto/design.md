@@ -4,7 +4,7 @@
 
 exOS uses public-key cryptography in four places:
 
-- Gateway requests and streamed-body trailers already use ML-DSA-65 (upmaru/exos#12).
+- Gateway requests and the end records of streamed bodies already use ML-DSA-65 (upmaru/exos#12).
 - The agent gateway publishes an X-Wing recipient for provider keys (`add-agent-gateway`).
 - **The model relay:** calls provider APIs over TLS as a client.
 - **The web ingress:** `exos-caddy` terminates browser TLS for sites under a Macus-issued intermediate.
@@ -32,7 +32,7 @@ The OTP 28.4+ and OpenSSL 3.5+ requirement is a separate deployment milestone fo
 
 ### 2. Assertions: ML-DSA-65
 
-[ExOS #12](https://github.com/upmaru/exos/pull/12) and [Macus #86](https://github.com/upmaru/macus/pull/86) already use `Teals.MLDSA65` from `teals ~> 0.3.0` on OTP 27. Preserve the [gateway assertion contract](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) across the runtime upgrade. Sign canonical payload bytes with the `exos-assertion/1` domain, NUL separator and empty ML-DSA context. Send one `exos-assertion: v1.<payload>.<signature>` header with unpadded base64url components and a 20,480-byte value limit. Preserve the separate `exos-body/1` signature over the assertion ID, length and digest for streamed trailers. Verify both against the shared `gateway-assertion-v1.json` fixture.
+[ExOS #12](https://github.com/upmaru/exos/pull/12) and [Macus #86](https://github.com/upmaru/macus/pull/86) already use `Teals.MLDSA65` from `teals ~> 0.3.0` on OTP 27. Preserve the [gateway assertion contract](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) across the runtime upgrade. Sign canonical payload bytes with the `exos-assertion/1` domain, NUL separator and empty ML-DSA context. Send one `exos-assertion: v1.<payload>.<signature>` header with unpadded base64url components and a 20,480-byte value limit. Preserve the separate `exos-body/1` signature over the assertion ID, length and digest for the end record of a streamed body. Verify both against the shared `gateway-assertion-v1.json` fixture.
 
 Reject classical signatures with no downgrade. Keep the current 1,952-byte public keys and 3,309-byte signatures.
 
@@ -62,4 +62,4 @@ Each is listed in exOS's security documentation, and revisited when clients acce
 
 ## Migration
 
-Preserve gateway keys, assertion and trailer formats during the upgrade. Qualify the new X-Wing envelope with Macus #87 and #91 before enabling provider provisioning.
+Preserve gateway keys, assertion and end record formats during the upgrade. Qualify the new X-Wing envelope with Macus #87 and #91 before enabling provider provisioning.

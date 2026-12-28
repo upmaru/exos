@@ -39,6 +39,21 @@ defmodule ExOS.Crypto.Seal do
     end
   end
 
+  @doc "The length of the plaintext in an envelope that someone else sealed."
+  @spec plaintext_length(term()) :: {:ok, non_neg_integer()} | :error
+  def plaintext_length(envelope) when is_binary(envelope) do
+    with [@version, encapsulation, nonce, sealed] <- String.split(envelope, "."),
+         {:ok, <<_::binary-size(1120)>>} <- decode(encapsulation),
+         {:ok, <<_::binary-size(12)>>} <- decode(nonce),
+         {:ok, sealed} when byte_size(sealed) >= 16 <- decode(sealed) do
+      {:ok, byte_size(sealed) - 16}
+    else
+      _ -> :error
+    end
+  end
+
+  def plaintext_length(_), do: :error
+
   # HKDF-SHA-256 (RFC 5869). One expansion block is exactly the 32-byte key.
   defp derive(secret, context) do
     prk = :crypto.mac(:hmac, :sha256, @salt, secret)
@@ -46,4 +61,5 @@ defmodule ExOS.Crypto.Seal do
   end
 
   defp encode(bytes), do: Base.url_encode64(bytes, padding: false)
+  defp decode(part), do: Base.url_decode64(part, padding: false)
 end

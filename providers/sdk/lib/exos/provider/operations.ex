@@ -100,12 +100,20 @@ defmodule ExOS.Provider.Operations do
   end
 
   # The digest must still fit after the plan went through ExOS as JSON.
-  defp exact(config, id, %{plan: plan, digest: digest, effects: effects}) do
+  defp exact(config, id, %{plan: plan, digest: digest, effects: effects} = prepared) do
     with {:ok, %{} = plan} <- json(plan),
          {:ok, %{} = effects} <- json(effects),
-         true <- Provider.digest?(digest) and digest == config.handler.digest(id, plan),
-         do: {:ok, %{"plan" => plan, "digest" => digest, "effects" => effects}}
+         {:ok, preview} <- preview(prepared),
+         true <- Provider.digest?(digest) and digest == config.handler.digest(id, plan) do
+      {:ok, Map.merge(preview, %{"plan" => plan, "digest" => digest, "effects" => effects})}
+    end
   end
+
+  # Without one the answer has no `preview`, and ExOS asks nobody to approve the plan.
+  defp preview(%{preview: preview}),
+    do: with({:ok, %{} = preview} <- json(preview), do: {:ok, %{"preview" => preview}})
+
+  defp preview(_), do: {:ok, %{}}
 
   def submit(_config, %{plan_digest: nil}, _body), do: {:error, :missing_plan_digest}
 

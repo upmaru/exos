@@ -164,15 +164,15 @@ defmodule ExOS.Assertion do
   end
 
   @doc """
-  The message a gateway signs for the streamed-body trailer `exos-body-signature`.
-  Receivers verify it with the assertion's key before committing a staged body.
+  The message whose signature is in the end record of a streamed body. Receivers verify it
+  with the assertion's key before committing a staged body.
   """
-  @spec body_trailer_message(String.t(), non_neg_integer(), String.t()) :: binary()
-  def body_trailer_message(assertion_id, length, sha256) do
+  @spec body_end_message(String.t(), non_neg_integer(), String.t()) :: binary()
+  def body_end_message(assertion_id, length, sha256) do
     @body_domain <> assertion_id <> <<0>> <> Integer.to_string(length) <> <<0>> <> sha256
   end
 
-  @doc "The maximum inline body length in bytes. Larger bodies are streamed with a trailer."
+  @doc "The maximum inline body length in bytes. Larger bodies are streamed with an end record."
   @spec max_inline_body() :: pos_integer()
   def max_inline_body, do: @max_inline_body
 

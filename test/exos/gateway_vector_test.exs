@@ -48,43 +48,64 @@ defmodule ExOS.GatewayVectorTest do
     assert {:error, :signature_invalid} = Assertion.verify(altered, seed)
   end
 
-  test "OpenSSL and Teals bind trailers to the assertion ID, length and digest", %{
+  test "OpenSSL and Teals bind an end record to the assertion ID, length and digest", %{
     key: key,
     vector: v,
     public: public
   } do
     body = decode(v["body"])
-    trailers = v["trailers"]
-    digest = Base.encode16(:crypto.hash(:sha256, body), case: :lower)
-    assert trailers["exos-body-length"] == Integer.to_string(byte_size(body))
-    assert trailers["exos-body-sha256"] == digest
-    signature = decode(trailers["exos-body-signature"])
+    digest = :crypto.hash(:sha256, body)
     id = Jason.decode!(v["canonical_payload"])["id"]
-    message = Assertion.body_trailer_message(id, byte_size(body), digest)
+    received = {byte_size(body), digest}
 
-    other =
-      Assertion.body_trailer_message(v["invalid_trailer_assertion_id"], byte_size(body), digest)
+    assert {^received, signature} = end_record(v, "valid")
+    assert signed?(public, id, received, signature)
 
-    changed_length = Assertion.body_trailer_message(id, byte_size(body) + 1, digest)
-
-    changed_digest =
-      Assertion.body_trailer_message(id, byte_size(body), String.duplicate("0", 64))
-
-    {:ok, fresh} = MLDSA65.sign(key, message)
-
-    for sig <- [signature, fresh] do
-      assert :ok = MLDSA65.verify(public, message, sig)
-      assert :crypto.verify(:mldsa65, :none, message, sig, public)
-
-      for altered <- [other, changed_length, changed_digest] do
-        assert {:error, :invalid_signature} = MLDSA65.verify(public, altered, sig)
-        refute :crypto.verify(:mldsa65, :none, altered, sig, public)
-      end
-    end
+    {:ok, fresh} = MLDSA65.sign(key, message(id, received))
+    assert signed?(public, id, received, fresh)
 
     <<first, rest::binary>> = signature
-    corrupted = <<Bitwise.bxor(first, 1), rest::binary>>
-    assert {:error, :invalid_signature} = MLDSA65.verify(public, message, corrupted)
+    refute signed?(public, id, received, <<Bitwise.bxor(first, 1), rest::binary>>)
+
+    # Validly signed, so a receiver must compare them with the bytes it received.
+    {length, _} = received
+    assert {{wrong_length, ^digest} = claimed, signature} = end_record(v, "wrong_length")
+    assert wrong_length != length
+    assert signed?(public, id, claimed, signature)
+    refute signed?(public, id, received, signature)
+
+    assert {{^length, changed_digest} = claimed, signature} = end_record(v, "changed_digest")
+    assert changed_digest != digest
+    assert signed?(public, id, claimed, signature)
+    refute signed?(public, id, received, signature)
+
+    # It matches the bytes, so only the signature shows that it is for another assertion.
+    assert v["other_assertion_id"] != id
+    assert {^received, signature} = end_record(v, "other_assertion")
+    assert signed?(public, v["other_assertion_id"], received, signature)
+    refute signed?(public, id, received, signature)
+  end
+
+  # The layout in the `gateway-assertions` capability: 3,365 bytes in all.
+  defp end_record(vector, name) do
+    record = decode(vector["end_records"][name])
+    assert byte_size(record) == 3_365
+
+    assert <<"exos-body-end/1", 0, length::unsigned-big-64, digest::binary-32,
+             signature::binary-3_309>> = record
+
+    {{length, digest}, signature}
+  end
+
+  defp message(id, {length, digest}),
+    do: Assertion.body_end_message(id, length, Base.encode16(digest, case: :lower))
+
+  # Teals and OTP must agree.
+  defp signed?(public, id, claimed, signature) do
+    message = message(id, claimed)
+    valid = MLDSA65.verify(public, message, signature) == :ok
+    assert :crypto.verify(:mldsa65, :none, message, signature, public) == valid
+    valid
   end
 
   defp decode(bytes), do: Base.url_decode64!(bytes, padding: false)
