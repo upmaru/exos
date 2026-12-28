@@ -129,6 +129,7 @@ A request that changes something is one with any method except `GET`, `HEAD` and
 | `routed_outcome` | Provider-reported status, end time, Incus operation ID or container ID, size of the response | Response body, if the request changes something |
 | `routed_stream` | Opening and closing of an upgraded connection, byte counts, reason of the closing, and the parts of a terminal | One part of a terminal. Any other connection only by size, with a digest above 64 KiB |
 | `journal` with the event `routed_gap` | Outcomes that core cannot match or that the provider could not keep: provider, range of sequences, count, reason | None |
+| `journal` with the event `routed_start` | A provider started: its name and a random ID for that start | None |
 
 Sealed content follows `add-execution-journal`: sealed to the gateway-held reader key and never placed in events, the feed, logs or telemetry.
 
@@ -153,7 +154,7 @@ The method does not say everything. An upgraded connection can open with `GET` a
 - It accepts one outcome for each `routed_request`, and only from the provider that serves its host. For an upgraded connection it accepts one opening and one closing instead.
 - It acknowledges a repeated one and stores nothing. The `id` cannot decide this: a provider that lost its state directory starts again at 1, and core would drop new outcomes.
 - An outcome that names no such admission becomes a `routed_gap`. So does a gap that the provider reports. The same gap reported again is stored once.
-- An admission without an outcome stays without one. ExOS does not invent it.
+- An admission without an outcome stays without one. ExOS does not invent it. [Who reports](#who-reports) says how history shows it.
 
 **Choices for the owner.** Merging accepts them.
 
@@ -177,7 +178,10 @@ The method does not say everything. An upgraded connection can open with `GET` a
 - **A request that the SDK refuses**, or whose body never ends, has an outcome with the status that was sent, or none, and without a resource, `request` and `response`. This holds for `body_integrity`, `storage_low` and `reader_key_unavailable`.
 - **If the handler ran and there was an answer**, the outcome always has a `response`, if only `{"length": 0}`. History can therefore tell a refusal by the SDK from one by the backend.
 - **A routed request without an admission sequence** is refused with `403 admission_required`. The router always sends the sequence, so only a request that went around it lacks one.
-- **If the provider itself stops**, the requests and connections that were open stay without an outcome or a closing. A request whose head Cowboy cannot parse has none either.
+- **On an ordinary stop**, such as an update or a restart of the service, the SDK takes no new requests, ends what is open and stores it before the provider exits: an outcome with the status that was sent, or none, and for each connection the open part and a closing with the reason `provider_stopped`. It has 5 seconds for this. What is not stored by then is missing, as after a crash.
+- **After a crash or a kill**, the requests and connections that were open have no outcome and no closing. A request whose head Cowboy cannot parse, or that never reached the provider, has none either. ExOS does not invent one.
+
+**History must not show these as still running.** Each time a provider starts, the SDK stores a `start` record with a random ID behind everything that is left from before. Core journals it once as `routed_start`. If an admission or an opening has no end and a later `routed_start` of its provider follows it, its end is unknown. Without such an entry the end is only not reported yet. History never says that a request or connection is running. An outcome that arrives later still counts, because a request can be admitted just before the start and reach the provider after it.
 
 **If outcomes cannot be written**, the provider refuses requests that change something with `503 storage_low` until a write succeeds again. Before each one it first writes the gap for the outcomes that it lost. Other requests are served. Core does the same when its journal cannot append.
 
@@ -207,19 +211,20 @@ The method does not say everything. An upgraded connection can open with `GET` a
 **A terminal is recorded in parts.** Each part is one `routed_stream` entry with the event `content`, its number and its sealed content. It ends at 64 KiB, or one minute after its first byte, or with the connection. Until then its bytes are only in the provider's memory. A quiet terminal adds nothing.
 
 - **A part holds both directions in their order**, so that it can be replayed. It is a list of pieces, each with one byte for the direction (0 from the client, 1 to the client), the Unix time in milliseconds as 8 bytes, the length as 4 bytes, both big-endian, and the bytes. Bytes of one direction that follow each other within a second are one piece. From a WebSocket only the payload of its data frames is recorded. The SDK removes the client's offer to compress them.
-- **At most 1 MiB for each direction of a connection**, with the 13 bytes in front of each piece. Then the connection stays open and that direction is only counted. Each direction has its own limit, so a flood of output cannot hide what was typed later.
+- **At most 1 MiB for each direction of a connection.** The 13 bytes in front of each piece count too, and each part counts 2 KiB for every direction in it, which covers its seal. Then the connection stays open and that direction is only counted.
+- **Each direction has its own limit**, so a flood of output cannot hide what is typed later. A flood of input can: after a paste of 1 MiB, nothing that is typed later is recorded.
 - **The closing has the size of both directions**, and how many bytes are in no part and why. A terminal has no digest.
 - **A part that cannot be kept** is recorded without its content, like a body, with `over_limit` or `reader_key_changed`. After the reader key was replaced, the next part is sealed to the new one. When it is withdrawn, the connection closes, and what was not sealed yet is lost and counted.
 
-A connection adds at most about 3 MB of sealed content. The seal of a part adds about 1.6 KB, however short the part is, so at most about 2.3 MB a day for 1,440 parts.
+So a connection adds at most 1,024 parts and about 2.8 MB of sealed content, however long it stays open. A direction with a little in every minute reaches its limit after 512 parts, which is about eight and a half hours.
 
 **Choices for the owner.** Merging accepts them.
 
 | Choice | Instead of | Cost |
 | --- | --- | --- |
 | Only connections with a TTY are recorded with their content | Every exec and attach | What `docker exec db pg_dump` prints, or what is piped into `docker exec -i web sh`, is only a size and a digest. The command itself is in the sealed body of its request. With every exec, a database dump would be in the journal up to the limit |
-| 1 MiB for each direction, then only the size | No limit, or closing the terminal | Output after the first 1 MiB cannot be read later. A program that keeps redrawing the screen with 5 KB a second uses that up in under four minutes. Without a limit, one such terminal would fill the default budget of 1 GiB in about two days |
-| Parts of up to one minute, kept in memory | A part every few seconds | If the provider stops, up to the last minute is lost. A part every 5 seconds would add up to 17,280 entries a day for each terminal |
+| 1 MiB for each direction, seals included, then only the size | No limit, or closing the terminal | Output after the first 1 MiB cannot be read later. A program that keeps redrawing the screen with 5 KB a second uses that up in under four minutes, and a clock that changes every minute in about eight and a half hours. The same holds for input: a paste or a piped script of 1 MiB hides everything that is typed after it. Without a limit, one such terminal would fill the default budget of 1 GiB in about two days |
+| Parts of up to one minute, kept in memory | A part every few seconds | If the provider crashes or is killed, up to the last minute is lost. An ordinary stop loses nothing that can be stored in 5 seconds. A part every 5 seconds would add up to 17,280 entries a day for each terminal |
 | Changes are refused while outcomes cannot be written | Serve them without an outcome | On a full disk, `docker` and `incus` are read-only until there is room |
 
 What is typed at a password prompt is part of a terminal and is therefore in the journal, sealed. That follows from recording the input, which this plan already said. Nothing opens this content yet: Macus [opens only waiting previews](../add-execution-journal/design.md#6-read-through-the-existing-visibility-rules).

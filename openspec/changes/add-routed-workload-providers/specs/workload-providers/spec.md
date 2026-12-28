@@ -70,7 +70,7 @@ ExOS SHALL journal every routed request, outcome and upgraded connection as `rou
 - **Answers to reads.** The response body of a request that changes nothing SHALL be recorded only by its size, without content or digest.
 - **Digests.** ExOS SHALL NOT store a digest of a body or binary transfer of at most 64 KiB, neither at admission nor later. It SHALL store the size.
 - **Streams.** An upgraded connection SHALL have an opening and a closing instead of an outcome. The opening SHALL hold the request body as an outcome would. The closing SHALL hold the size of each direction and the reason. An interactive terminal, which is a connection with a TTY, SHALL be stored as sealed content without a digest. Any other connection SHALL be recorded as size and, above 64 KiB, SHA-256 digest of each direction. A connection whose kind the provider does not know SHALL count as such a transfer.
-- **Terminal parts.** The provider SHALL seal a terminal in numbered parts that hold input and output in their order. A part SHALL end at 64 KiB, one minute after its first byte, or with the connection. The provider SHALL keep at most 1 MiB of each direction, counted separately. After that the connection SHALL stay open, and the closing SHALL say how many bytes were left out and why.
+- **Terminal parts.** The provider SHALL seal a terminal in numbered parts that hold input and output in their order. A part SHALL end at 64 KiB, one minute after its first byte, or with the connection. The provider SHALL keep at most 1 MiB of each direction, counted separately, with 2 KiB for every part that holds some of it. After that the connection SHALL stay open, and the closing SHALL say how many bytes were left out and why.
 - **Plain content.** A provider SHALL NOT write to disk in plain form any body or part that is sealed.
 - **No reader key.** Without one, core SHALL refuse a request that changes something with `503 reader_key_unavailable`, before it consumes the assertion. A provider that has no reader key SHALL refuse it before it calls the backend. Whatever the method, it SHALL then also refuse every upgrade on which the client can change something, such as a terminal, SFTP or a block device, and every upgrade that it does not know. When the key is withdrawn, it SHALL close the open connections of this kind. Other requests SHALL be served.
 - **Missing bodies.** If a body cannot be sealed or kept, or was sealed to a reader key that is no longer current, ExOS SHALL record the outcome without it and say why.
@@ -125,6 +125,23 @@ ExOS SHALL journal every routed request, outcome and upgraded connection as `rou
 - **WHEN** a terminal has printed 5 MiB and the owner then types a command
 - **THEN** the parts hold the first 1 MiB of output and the typed command, and the terminal stays open
 - **AND** the closing holds the full size of both directions and how much output was left out.
+
+#### Scenario: Large paste
+
+- **WHEN** the owner pastes 2 MiB into a terminal and then types a command
+- **THEN** the parts hold less than 1 MiB of the paste and not the command, and output is still recorded up to its own limit
+- **AND** the closing says how much input was left out.
+
+#### Scenario: Quiet terminal for days
+
+- **WHEN** a terminal stays open for a week and prints a few bytes every minute
+- **THEN** the journal has at most 512 parts of its output, and the closing holds the full size.
+
+#### Scenario: Service restarted during a session
+
+- **WHEN** the provider's service is restarted while a terminal is open
+- **THEN** the provider seals and stores the open part and a closing with the reason `provider_stopped` before it exits
+- **AND** core records both when it connects again, before the `routed_start`.
 
 #### Scenario: Reader key replaced during a session
 

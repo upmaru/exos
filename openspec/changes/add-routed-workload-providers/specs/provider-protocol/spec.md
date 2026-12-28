@@ -105,6 +105,8 @@ The provider SDK SHALL report exactly one outcome for each routed request that e
 
 Core SHALL connect to every enabled provider that has a host label, whether or not its operations are active, and connect again when the connection ends. It SHALL send the reader key, or that there is none, before it reads a record. A record that breaks the protocol SHALL become a `routed_gap` with the reason `invalid_record`, without its contents, and SHALL be acknowledged, so that it does not hold back later ones. The provider SHALL keep at most 64 MiB of sealed content for core and leave out what exceeds it with `over_limit`.
 
+Before an ordinary stop, the provider SHALL take no new requests and SHALL store an outcome for each routed request that is open and a closing with the reason `provider_stopped` for each upgraded connection, within 5 seconds. At each start it SHALL report a `start` record with a random ID after every record from before the start. Core SHALL journal it once as `routed_start`. An admission or opening that has no end and is followed by a `routed_start` of its provider SHALL count as ended in an unknown way, unless its outcome or closing still arrives. ExOS SHALL NOT present a request or connection without an end as running.
+
 #### Scenario: Routed request completes
 
 - **WHEN** `exos-containers-gateway` finishes a `POST /containers/create` that was admitted as journal sequence 4211
@@ -129,6 +131,12 @@ Core SHALL connect to every enabled provider that has a host label, whether or n
 
 - **WHEN** the owner removes the reader key while a provider is connected
 - **THEN** core tells the provider that there is none, and the provider seals nothing more to the old key.
+
+#### Scenario: Provider crashed
+
+- **WHEN** a provider is killed while an admitted `POST` runs and a terminal is open, and then starts again
+- **THEN** core journals a `routed_start` after both, and neither has an invented outcome or closing
+- **AND** a reader of the journal can tell that both ended in an unknown way.
 
 #### Scenario: Refused body
 
