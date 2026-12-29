@@ -5,6 +5,11 @@
 let
   package = pkgs.callPackage ./provider/package.nix { };
   ask = "${pkgs.python3}/bin/python3 -I ${./provider/ask.py}";
+  # Takes every SIGTERM and does not end.
+  hang = pkgs.writeShellScript "exos-hang" ''
+    trap 'echo "Asked to stop"' TERM
+    while true; do ${pkgs.coreutils}/bin/sleep 0.2; done
+  '';
   probe = "${pkgs.python3}/bin/python3 ${./service_gateway.py} ${pkgs.openssl}/bin/openssl /var/lib/exos-seed/key.pem";
 in
 pkgs.testers.runNixOSTest {
@@ -123,14 +128,15 @@ pkgs.testers.runNixOSTest {
         for unit in sockets:
             override = f"/run/systemd/system/{unit}.service.d"
             machine.succeed(
-                f"mkdir -p {override} && printf '[Service]\\nTimeoutStopSec={limit}\\n' > {override}/limit.conf",
-                "systemctl daemon-reload",
-                f"systemctl kill -s STOP --kill-whom=main {unit}",
+                f"mkdir -p {override} && printf '%s\\n' '[Service]' 'TimeoutStopSec={limit}' "
+                f"'ExecStart=' 'ExecStart=${hang}' > {override}/hang.conf",
+                f"systemctl daemon-reload && systemctl restart {unit}",
             )
             took = int(machine.succeed(
                 f"begin=$(date +%s); systemctl stop {unit}; echo $(( $(date +%s) - begin ))"
             ))
             t.assertEqual(show(unit, "Result"), "timeout")
+            machine.succeed(f"journalctl -b -u {unit} | grep -F 'Asked to stop'")
             t.assertIn(took, range(limit - 1, 2 * limit - 1))
 
     with subtest("A release that ended by itself starts again"):

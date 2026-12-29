@@ -10,7 +10,9 @@ Measured with both releases on macOS, with Erlang/OTP 28.5 and one SIGTERM after
 | 60 ms until about 500 ms (ExOS) or 200 ms (provider) | **Runs on** | **Runs on** |
 | Later | Ends in order after about 1 second | The same |
 
-The time depends on the machine. In a VM in CI it was more than 2 seconds.
+The time depends on the machine. In the VMs in CI, a stop could be lost for more than 1 second, and on the slowest one for more than 2.
+
+There, with the units from before this change, a stop 0.2 seconds after the start took 90 seconds and ended in a kill, for ExOS and for the provider.
 
 A running Erlang without the process `erl_signal_server` drops the signal. It does not deliver it when the process is back.
 
@@ -24,7 +26,7 @@ A second signal does no harm. Erlang's `init` ignores a stop while it stops, so 
 
 ### 2. Not only a ready signal
 
-With `Type=notify`, systemd would count a release as started only when it is ready. That does not help with a stop: systemd also sends a single SIGTERM to a unit that still starts, and does not run `ExecStop` for it. The signal would be lost in the same way, and could not be repeated.
+With `Type=notify`, systemd would count a release as started only when it is ready. That does not help with a stop: systemd also sends a single SIGTERM to a unit that still starts, and does not run `ExecStop` for it. The signal is lost in the same way, and cannot be repeated. A trial with the test provider in a VM confirmed it: of 12 stops between 0 and 2.75 seconds after the start, the five from 0.5 to 1.5 seconds ended in a kill.
 
 So the units keep the type `simple`. systemd then runs `ExecStop` from the first moment.
 
