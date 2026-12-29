@@ -275,4 +275,45 @@ defmodule ExOS.Provider.Fixture do
 
   def send_frame({socket, _}, body),
     do: :gen_tcp.send(socket, :cow_ws.masked_frame({:text, Jason.encode!(body)}, %{}))
+
+  @doc "A whole message as a WebSocket client sends it. `first` is the first byte."
+  def masked(first, payload) do
+    mask = :crypto.strong_rand_bytes(4)
+    pad = binary_part(:binary.copy(mask, div(byte_size(payload), 4) + 1), 0, byte_size(payload))
+    [first, <<1::1, frame_size(payload)::bitstring>>, mask, :crypto.exor(payload, pad)]
+  end
+
+  @doc "The same from a server."
+  def unmasked(first, payload), do: [first, <<0::1, frame_size(payload)::bitstring>>, payload]
+
+  defp frame_size(payload) do
+    case byte_size(payload) do
+      size when size < 126 -> <<size::7>>
+      size when size < 65_536 -> <<126::7, size::16>>
+      size -> <<127::7, size::64>>
+    end
+  end
+
+  @doc "Reads one message. Returns its first byte and its payload."
+  def frame(socket) do
+    <<fin::1, _::3, code::4, masked::1, size::7>> = exactly(socket, 2)
+
+    size =
+      case size do
+        126 -> socket |> exactly(2) |> :binary.decode_unsigned()
+        127 -> socket |> exactly(8) |> :binary.decode_unsigned()
+        size -> size
+      end
+
+    mask = if masked == 1, do: exactly(socket, 4), else: <<0::32>>
+    payload = if size > 0, do: exactly(socket, size), else: ""
+    pad = binary_part(:binary.copy(mask, div(size, 4) + 1), 0, size)
+    payload = :crypto.exor(payload, pad)
+    if fin == 1, do: {0x80 + code, payload}, else: ExUnit.Assertions.flunk("a split message")
+  end
+
+  defp exactly(socket, size) do
+    {:ok, bytes} = :gen_tcp.recv(socket, size, 5_000)
+    bytes
+  end
 end

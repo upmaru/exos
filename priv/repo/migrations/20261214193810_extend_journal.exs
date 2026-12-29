@@ -13,10 +13,11 @@ defmodule ExOS.Repo.Migrations.ExtendJournal do
     WHERE kind = 'execution_recorded'
     """
 
-    # One outcome for each admission, or one opening and one closing of a stream.
+    # One outcome for each admission, or one opening, one closing and each part of a stream.
     execute """
     CREATE UNIQUE INDEX journal_routed ON journal_entries(
-      json_extract(metadata, '$.admission_sequence'), ifnull(json_extract(metadata, '$.event'), ''))
+      json_extract(metadata, '$.admission_sequence'), ifnull(json_extract(metadata, '$.event'), ''),
+      ifnull(json_extract(metadata, '$.number'), 0))
     WHERE kind IN ('routed_outcome', 'routed_stream')
     """
 
@@ -51,7 +52,8 @@ defmodule ExOS.Repo.Migrations.ExtendJournal do
       OR (NEW.kind IN ('routed_outcome', 'routed_stream') AND EXISTS (
         SELECT 1 FROM journal_entries WHERE kind IN ('routed_outcome', 'routed_stream')
         AND json_extract(metadata, '$.admission_sequence') = json_extract(NEW.metadata, '$.admission_sequence')
-        AND ifnull(json_extract(metadata, '$.event'), '') = ifnull(json_extract(NEW.metadata, '$.event'), '')))
+        AND ifnull(json_extract(metadata, '$.event'), '') = ifnull(json_extract(NEW.metadata, '$.event'), '')
+        AND ifnull(json_extract(metadata, '$.number'), 0) = ifnull(json_extract(NEW.metadata, '$.number'), 0)))
       OR (NEW.kind = 'journal' AND json_extract(NEW.metadata, '$.event') = 'routed_start' AND EXISTS (
         SELECT 1 FROM journal_entries WHERE kind = 'journal'
         AND json_extract(metadata, '$.event') = 'routed_start'

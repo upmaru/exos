@@ -19,6 +19,13 @@ defmodule ExOS.Providers.Client do
   # Room for the most operations that a cassette can have.
   @max_manifest 1_048_576
 
+  # A receipt holds a result of up to 512 KiB, and a plan comes with its effects and preview.
+  @max_receipt 1_048_576
+  @max_plan 1_048_576
+
+  # The provider can still answer after the deadline, when it recorded how the work ended.
+  @grace_ms 3_000
+
   # Every answer but the one that was asked for is a short error.
   @max_error 65_536
   @max_line 8_192
@@ -56,15 +63,7 @@ defmodule ExOS.Providers.Client do
   @spec read(Binding.t(), Contract.t(), map(), pos_integer()) ::
           {:ok, term()} | {:error, failure()}
   def read(%Binding{} = binding, %Contract{effects: :read_only} = contract, input, timeout) do
-    body =
-      Jason.encode!(%{
-        "provider" => binding.provider,
-        "target" => binding.target,
-        "generation" => binding.generation,
-        "operation_id" => contract.operation_id,
-        "contract_version" => contract.contract_version,
-        "input" => input
-      })
+    body = binding |> named(contract) |> Map.put("input", input) |> Jason.encode!()
 
     # The contract counts the result alone, without the object around it.
     max = contract.max_result_bytes + byte_size(~s({"result":}))
@@ -79,6 +78,65 @@ defmodule ExOS.Providers.Client do
       error ->
         error
     end
+  end
+
+  @doc """
+  Asks for the exact plan of an operation that changes something. The provider changes
+  nothing here. The caller checks the input first.
+  """
+  @spec plan(Binding.t(), Contract.t(), map(), pos_integer()) ::
+          {:ok, map()} | {:error, failure()}
+  def plan(%Binding{} = binding, %Contract{effects: :planned} = contract, input, timeout) do
+    body = binding |> named(contract) |> Map.put("input", input) |> Jason.encode!()
+    request(binding.socket, "POST", "/provider/plans", body, {@max_plan, timeout})
+  end
+
+  @doc """
+  Submits an admitted plan. `submission` has the other fields of the request, and `digest`
+  is the one that was admitted. The provider starts nothing after `deadline`, in Unix
+  milliseconds. This waits a little longer for its answer.
+
+  Only `:not_sent` and a refusal other than `outcome_unknown` or `receipt_conflict` say that
+  nothing was submitted. After any other failure, read the receipt.
+  """
+  @spec submit(Binding.t(), Contract.t(), map(), String.t(), integer()) ::
+          {:ok, map()} | {:error, failure()}
+  def submit(
+        %Binding{} = binding,
+        %Contract{effects: :planned} = contract,
+        submission,
+        digest,
+        deadline
+      ) do
+    body = binding |> named(contract) |> Map.merge(submission) |> Jason.encode!()
+    fields = ["exos-plan-digest: ", digest, "\r\n"]
+    until = {@max_receipt, {:until, deadline}}
+    binding.socket |> request("POST", "/provider/submissions", body, until, fields) |> receipt()
+  end
+
+  @doc """
+  Reads a receipt. That changes nothing, so it can be repeated. For work that still runs the
+  provider asks its backend, for up to `timeout`.
+  """
+  @spec receipt(Binding.t(), String.t(), pos_integer()) :: {:ok, map()} | {:error, failure()}
+  def receipt(%Binding{socket: socket}, "sha256:" <> _ = id, timeout) do
+    until = {@max_receipt, {:until, System.system_time(:millisecond) + timeout}}
+    socket |> request("GET", "/provider/receipts/" <> id, "", until) |> receipt()
+  end
+
+  defp receipt({:ok, %{"receipt" => %{} = receipt}}), do: {:ok, receipt}
+  defp receipt({:ok, _}), do: {:error, :invalid_answer}
+  defp receipt(error), do: error
+
+  # The binding and the operation, which every request about work names.
+  defp named(binding, contract) do
+    %{
+      "provider" => binding.provider,
+      "target" => binding.target,
+      "generation" => binding.generation,
+      "operation_id" => contract.operation_id,
+      "contract_version" => contract.contract_version
+    }
   end
 
   @doc """
@@ -111,9 +169,10 @@ defmodule ExOS.Providers.Client do
     end
   end
 
-  defp request(path, method, route, body, {max_bytes, timeout}) do
-    with {:ok, socket, deadline, until} <- connect(path, timeout) do
+  defp request(path, method, route, body, {max_bytes, time}, extra \\ []) do
+    with {:ok, socket, deadline, until} <- connect(path, time) do
       fields = [
+        extra,
         "connection: close\r\ncontent-type: application/json\r\n",
         "content-length: #{byte_size(body)}\r\n"
       ]
@@ -126,9 +185,18 @@ defmodule ExOS.Providers.Client do
     end
   end
 
-  defp connect(path, timeout) when timeout in 1..@longest_ms do
-    # The provider gets a time of day. Core's own clock for it cannot jump.
-    deadline = System.system_time(:millisecond) + timeout
+  defp connect(path, {:until, deadline}) do
+    case deadline - System.system_time(:millisecond) do
+      left when left in 1..@longest_ms -> connect(path, left + @grace_ms, deadline)
+      _ -> {:error, :not_sent}
+    end
+  end
+
+  defp connect(path, timeout) when timeout in 1..@longest_ms,
+    do: connect(path, timeout, System.system_time(:millisecond) + timeout)
+
+  # The provider gets a time of day. Core's own clock for it cannot jump.
+  defp connect(path, timeout, deadline) do
     until = System.monotonic_time(:millisecond) + timeout
 
     options = [

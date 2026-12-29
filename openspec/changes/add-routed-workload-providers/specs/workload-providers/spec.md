@@ -69,8 +69,8 @@ ExOS SHALL journal every routed request, outcome and upgraded connection as `rou
 - **Bodies.** The provider SHALL seal a request body, and the response body of a request that changes something, if it has at most 64 KiB. It SHALL seal to the reader key and report the body with the outcome. Core SHALL append it in the transaction of the `routed_outcome`, in an entry that names the admission. A larger one SHALL be recorded as SHA-256 digest and size.
 - **Answers to reads.** The response body of a request that changes nothing SHALL be recorded only by its size, without content or digest.
 - **Digests.** ExOS SHALL NOT store a digest of a body or binary transfer of at most 64 KiB, neither at admission nor later. It SHALL store the size.
-- **Streams.** An upgraded connection SHALL have an opening and a closing instead of an outcome. The opening SHALL hold the request body as an outcome would. The closing SHALL hold the size of each direction and the reason. An interactive terminal, which is a connection with a TTY, SHALL be stored as sealed content without a digest. Any other connection SHALL be recorded as size and, above 64 KiB, SHA-256 digest of each direction. A connection whose kind the provider does not know SHALL count as such a transfer.
-- **Terminal parts.** The provider SHALL seal a terminal in numbered parts that hold input and output in their order. A part SHALL end at 64 KiB, one minute after its first byte, or with the connection. The provider SHALL keep at most 1 MiB of each direction, counted separately, with 2 KiB for every part that holds some of it. Core SHALL store each number of a connection once. After the limit the connection SHALL stay open, and the closing SHALL say how many bytes were left out and why.
+- **Streams.** An upgraded connection SHALL have an opening and a closing instead of an outcome. The opening SHALL name the kind, `reports`, `terminal` or `transfer`, and hold the request body as an outcome would. The closing SHALL hold the size of each direction and the reason. The size, digest and content of a WebSocket connection SHALL be those of the payload of its data frames, text and binary. The provider SHALL NOT let a connection be upgraded whose request did not ask for it. An interactive terminal, which is a connection with a TTY, SHALL be stored as sealed content without a digest. Any other connection SHALL be recorded as size and, above 64 KiB, SHA-256 digest of each direction. A connection whose kind the provider does not name SHALL count as a transfer.
+- **Terminal parts.** The provider SHALL seal a terminal in numbered parts that hold input and output in their order. A part SHALL end at 64 KiB, one minute after its first byte, or with the connection. The provider SHALL keep at most 1 MiB of each direction, counted separately, with 2 KiB for every part that holds some of it. Core SHALL store each number of a connection once. After the limit the connection SHALL stay open. The closing SHALL say for each direction how many bytes are in no part and why.
 - **Plain content.** A provider SHALL NOT write to disk in plain form any body or part that is sealed.
 - **No reader key.** Without one, core SHALL refuse a request that changes something with `503 reader_key_unavailable`, before it consumes the assertion. A provider that has no reader key SHALL refuse it before it calls the backend. Whatever the method, it SHALL then also refuse every upgrade on which the client can change something, such as a terminal, SFTP or a block device, and every upgrade that it does not know. When the key is withdrawn, it SHALL close the open connections of this kind. Other requests SHALL be served.
 - **Missing bodies.** If a body cannot be sealed or kept, or was sealed to a reader key that is no longer current, ExOS SHALL record the outcome without it and say why.
@@ -125,6 +125,22 @@ ExOS SHALL journal every routed request, outcome and upgraded connection as `rou
 - **WHEN** a terminal has printed 5 MiB and the owner then types a command
 - **THEN** the parts hold the beginning of the output, a little less than 1 MiB, and the typed command, and the terminal stays open
 - **AND** the closing holds the full size of both directions and how much output was left out.
+
+#### Scenario: Window size
+
+- **WHEN** an interactive `incus exec` sends a new window size as a text message on its second connection
+- **THEN** that connection's opening has the kind `terminal`, its size includes the message, and a part holds the message.
+
+#### Scenario: Who ended a connection
+
+- **WHEN** the client ends its input and the backend still sends output before it ends
+- **THEN** the closing says `backend_closed`
+- **AND** it says `client_closed` if the backend sends nothing after the client ended.
+
+#### Scenario: Upgrade that nobody asked for
+
+- **WHEN** a handler upgrades a request without `connection: upgrade`
+- **THEN** the provider closes the connection without a `101` and reports an outcome without a status.
 
 #### Scenario: Large paste
 

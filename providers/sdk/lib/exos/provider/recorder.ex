@@ -12,7 +12,8 @@ defmodule ExOS.Provider.Recorder do
       was given. The answer to a `GET`, `HEAD` or `OPTIONS` is only counted. A handler that
       crashes has the 500 that Cowboy sends for it.
     * **The connection is upgraded**, before there was an answer. There is no outcome.
-      Task 2.9 of `add-routed-workload-providers` records these.
+      `ExOS.Provider.Relay` reports the opening and the closing instead. A request that did
+      not ask for an upgrade gets none: its connection closes, and its outcome has no status.
 
   Bodies are sealed when the request ends, to the reader key of that moment.
 
@@ -23,7 +24,7 @@ defmodule ExOS.Provider.Recorder do
   @behaviour :cowboy_stream
 
   require Logger
-  alias ExOS.Provider.{Body, Outcomes, Routed}
+  alias ExOS.Provider.{Body, Outcomes, Relay, Routed}
 
   @impl true
   def init(id, req, opts) do
@@ -37,13 +38,29 @@ defmodule ExOS.Provider.Recorder do
           request: nil,
           status: nil,
           answer: Body.new(),
-          resource: nil
+          resource: nil,
+          upgrade: upgrade(id, req, opts)
         }
       end
 
     if stopping?(id, record), do: stop(record)
-    id |> :cowboy_stream.init(req, opts) |> watch(record)
+    id |> :cowboy_stream.init(plain(req, record), opts) |> watch(record)
   end
+
+  # What `ExOS.Provider.Relay` needs, if the request asks for an upgrade.
+  defp upgrade(id, req, opts) do
+    if Routed.upgrade?(req) do
+      upgrades = opts.exos_upgrades
+      kind = if upgrades.reports_only.(req), do: :reports, else: :transfer
+      upgrades |> Map.take([:directory, :part_ms]) |> Map.merge(%{id: id, kind: kind})
+    end
+  end
+
+  # A WebSocket whose messages are compressed could not be recorded.
+  defp plain(req, %{upgrade: %{}}),
+    do: %{req | headers: Map.delete(req.headers, "sec-websocket-extensions")}
+
+  defp plain(req, _), do: req
 
   @impl true
   def data(id, fin, data, {record, next}),
@@ -60,6 +77,12 @@ defmodule ExOS.Provider.Recorder do
   end
 
   def info(_, {:exos_created, _}, state), do: {[], state}
+
+  # Whatever the provider said of the route, this needs a reader key.
+  def info(_, :exos_terminal, {%{upgrade: %{}} = record, next}),
+    do: {[], {put_in(record.upgrade.kind, :terminal), next}}
+
+  def info(_, :exos_terminal, state), do: {[], state}
   def info(_, :exos_stop, {%{} = record, _}), do: stop(record)
 
   def info(id, message, {record, next}),
@@ -67,8 +90,12 @@ defmodule ExOS.Provider.Recorder do
 
   @impl true
   def terminate(id, reason, {record, next}) do
-    if record && record.open, do: Registry.unregister_match(record.open, :open, id)
-    if record && not upgraded?(reason, record), do: report(record)
+    # Of an upgraded connection the relay does both.
+    if record && not upgraded?(reason, record) do
+      if record.open, do: Registry.unregister_match(record.open, :open, id)
+      report(record)
+    end
+
     :cowboy_stream.terminate(id, reason, next)
   end
 
@@ -104,10 +131,26 @@ defmodule ExOS.Provider.Recorder do
     {commands, record} =
       Enum.flat_map_reduce(commands, record, fn
         {:exos_started, body}, record -> {[], %{record | request: body}}
+        {:switch_protocol, _, _, _} = switch, %{status: nil} -> {[relay(switch, record)], record}
         command, record -> {[command], see(command, record)}
       end)
 
     {commands, {record, next}}
+  end
+
+  # Nobody asked for it, so nothing has checked that it may be served.
+  defp relay(_, %{upgrade: nil} = record), do: stop(record)
+
+  defp relay({:switch_protocol, headers, module, state}, record) do
+    websocket = headers |> Map.get("upgrade", "") |> IO.iodata_to_binary() |> String.downcase()
+
+    info =
+      record
+      |> Map.take([:outcomes, :open, :sequence, :request])
+      |> Map.merge(record.upgrade)
+      |> Map.put(:websocket, websocket == "websocket")
+
+    {:switch_protocol, headers, Relay, {module, state, info}}
   end
 
   # Cowboy sends an error only if there is no answer yet.

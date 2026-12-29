@@ -31,13 +31,14 @@ defmodule ExOS.Provider.Database do
 
   def execute!(db, sql), do: db |> Sqlite3.execute(sql) |> ok!()
 
-  @doc "Runs `fun` in one transaction. If it raises, nothing of it is stored."
+  @doc "Runs `fun` in one transaction and returns its result. If it raises, nothing is stored."
   def transaction!(db, fun) do
     execute!(db, "BEGIN IMMEDIATE")
 
     try do
-      fun.()
+      result = fun.()
       execute!(db, "COMMIT")
+      result
     rescue
       error ->
         # SQLite has already done this after some errors, such as a full disk.

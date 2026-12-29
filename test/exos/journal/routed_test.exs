@@ -52,17 +52,22 @@ defmodule ExOS.Journal.RoutedTest do
   end
 
   defp stream(sequence, "opened"),
-    do: %{"type" => "stream", "id" => 1, "sequence" => sequence, "event" => "opened", "at" => 1}
+    do: stream(sequence, %{"event" => "opened", "kind" => "transfer"})
 
   defp stream(sequence, "closed") do
-    stream(sequence, "opened")
-    |> Map.merge(%{
+    stream(sequence, %{
       "event" => "closed",
       "reason" => "client_closed",
       "received" => %{"length" => 12},
       "sent" => %{"length" => @limit + 1, "sha256" => sha256("sent")}
     })
   end
+
+  defp stream(sequence, %{} = fields),
+    do: Map.merge(%{"type" => "stream", "id" => 1, "sequence" => sequence, "at" => 1}, fields)
+
+  defp part(sequence, number, part),
+    do: stream(sequence, %{"event" => "content", "number" => number, "part" => part})
 
   defp gap(overrides \\ %{}) do
     gap = %{"type" => "gap", "id" => 9, "first_sequence" => 3, "last_sequence" => 8}
@@ -470,7 +475,142 @@ defmodule ExOS.Journal.RoutedTest do
           "sent" => %{"length" => @limit + 1, "sha256" => sha256("sent")}
         })
 
-      assert metadata("routed_stream") == [Map.put(base, "event", "opened"), closed]
+      opened = Map.merge(base, %{"event" => "opened", "kind" => "transfer"})
+      assert metadata("routed_stream") == [opened, closed]
+    end
+
+    test "opens with its request body, as an outcome has it", context do
+      sequence = admit(context)
+      opened = Map.put(stream(sequence, "opened"), "request", sealed("{\"Tty\":true}"))
+      assert {:ok, :recorded} = Routed.record(@docker, opened)
+      assert [request] = entries("request")
+      assert open_content(request) == "{\"Tty\":true}"
+      assert %{"admission_sequence" => ^sequence} = Journal.metadata(request)
+      assert [%{"event" => "opened", "request" => %{"length" => 12}}] = metadata("routed_stream")
+    end
+
+    test "names its kind", context do
+      for kind <- ~w(reports terminal transfer) do
+        opened = stream(admit(context, "GET"), %{"event" => "opened", "kind" => kind})
+        assert {:ok, :recorded} = Routed.record(@docker, opened)
+        assert %{"kind" => ^kind} = List.last(metadata("routed_stream"))
+      end
+
+      before = count()
+
+      for kind <- [nil, "shell", 1] do
+        opened = stream(1, %{"event" => "opened", "kind" => kind})
+        assert {:error, :invalid_record} = Routed.record(@docker, opened)
+      end
+
+      assert count() == before
+    end
+
+    test "has each part of a terminal once, by its number", context do
+      [one, other] = [admit(context, "GET"), admit(context, "GET")]
+      opened = stream(one, %{"event" => "opened", "kind" => "terminal"})
+      assert {:ok, :recorded} = Routed.record(@docker, opened)
+
+      for number <- [1, 2, 1024] do
+        record = part(one, number, sealed("part #{number}"))
+        assert {:ok, :recorded} = Routed.record(@docker, record)
+        assert {:ok, :known} = Routed.record(@docker, record)
+        # Another seal of the same part.
+        again = part(one, number, sealed("part #{number}"))
+        assert {:ok, :known} = Routed.record(@docker, again)
+      end
+
+      # The number belongs to the connection.
+      assert {:ok, :recorded} = Routed.record(@docker, part(other, 1, sealed("other")))
+
+      parts = Enum.filter(entries("routed_stream"), & &1.content_sha256)
+      assert Enum.map(parts, &open_content/1) == ["part 1", "part 2", "part 1024", "other"]
+
+      assert Map.delete(Journal.metadata(hd(parts)), "content") == %{
+               "admission_sequence" => one,
+               "provider" => @docker.id,
+               "event" => "content",
+               "at" => 1,
+               "number" => 1,
+               "part" => %{"length" => 6}
+             }
+
+      assert length(Repo.all(Content)) == 4
+      assert {:ok, _} = Journal.verify_chain()
+    end
+
+    # The query comes first, so nothing else would notice a missing constraint.
+    test "has each part once in the database too", context do
+      sequence = admit(context, "GET")
+      assert {:ok, :recorded} = Routed.record(@docker, part(sequence, 1, sealed("one")))
+      [entry] = entries("routed_stream")
+      attrs = %{kind: "routed_stream", metadata: Journal.metadata(entry)}
+      assert {:error, _} = Journal.append(attrs)
+      assert {:ok, _} = Journal.append(put_in(attrs, [:metadata, "number"], 2))
+      assert length(entries("routed_stream")) == 2
+    end
+
+    test "has a part without its content if that cannot be kept", context do
+      sequence = admit(context, "GET")
+      record = part(sequence, 1, sealed("one"))
+      :ok = Keys.put(rotated(context.seed))
+      assert {:ok, :recorded} = Routed.record(@docker, record)
+      omitted = %{"length" => 9, "omitted" => "over_limit"}
+      assert {:ok, :recorded} = Routed.record(@docker, part(sequence, 2, omitted))
+
+      assert [
+               %{"number" => 1, "part" => %{"length" => 3, "omitted" => "reader_key_changed"}},
+               two
+             ] =
+               metadata("routed_stream")
+
+      assert two["part"] == omitted
+      assert Repo.all(Content) == []
+    end
+
+    test "refuses a part that cannot be one", context do
+      sequence = admit(context, "GET")
+      before = count()
+      good = part(sequence, 1, sealed("one"))
+
+      for wrong <- [
+            %{"number" => 0},
+            %{"number" => 1025},
+            %{"number" => nil},
+            %{"number" => "1"},
+            %{"part" => nil},
+            %{"part" => %{"length" => 0}},
+            %{"part" => %{"length" => @limit + 1, "sha256" => sha256("x")}},
+            %{"part" => sealed(String.duplicate("x", @limit + 1))},
+            %{"kind" => "terminal"}
+          ] do
+        assert {:error, :invalid_record} = Routed.record(@docker, Map.merge(good, wrong))
+      end
+
+      assert count() == before
+    end
+
+    test "closes with the bytes that are in no part, by reason", context do
+      left_out = %{"over_limit" => 7, "not_stored" => 3}
+      closed = stream(admit(context, "GET"), "closed")
+      record = &Map.put(closed, "sent", %{"length" => 10, "left_out" => &1})
+      before = count()
+
+      for wrong <- [
+            %{},
+            nil,
+            %{"over_limit" => 11},
+            %{"over_limit" => 8, "not_stored" => 3},
+            %{"over_limit" => 0},
+            %{"over_limit" => "1"},
+            %{"bored" => 1}
+          ] do
+        assert {:error, :invalid_record} = Routed.record(@docker, record.(wrong))
+      end
+
+      assert count() == before
+      assert {:ok, :recorded} = Routed.record(@docker, record.(left_out))
+      assert [%{"sent" => %{"length" => 10, "left_out" => ^left_out}}] = metadata("routed_stream")
     end
 
     test "excludes an outcome, and the other way round", context do

@@ -15,6 +15,11 @@ defmodule ExOS.Provider.Server do
       state directory. The disk must have that much room besides the receipts and outcomes.
       One that does not fit is refused with `storage_low`. Without this option all are
       refused.
+    * `:reports_only` - a function that gets the `:cowboy_req` of a routed request that asks
+      for an upgrade, and says whether the client can only listen on that connection, as on
+      `GET /1.0/events` of Incus. Such an upgrade is served without a reader key. Without
+      this option none is. See also `ExOS.Provider.Routed.terminal/1`.
+    * `:part_ms` - how long the bytes of a terminal may be only in memory, 60,000 by default.
     * `:handler` - the `ExOS.Provider.Handler`, for a provider with operations.
     * `:options` - a term for the handler's context.
     * `:concurrency` - how many plans, submissions and lookups run at once, 32 by
@@ -33,6 +38,19 @@ defmodule ExOS.Provider.Server do
 
   @doc "The name of a provider's `ExOS.Provider.Outcomes`."
   def outcomes(name \\ __MODULE__), do: Module.concat(name, Outcomes)
+
+  @doc """
+  Closes the upgraded connection that the admission `sequence` opened, if it is open. The
+  journal gets `reason`, 1 to 64 lowercase letters and `_`, such as `certificate_revoked`.
+  """
+  @spec close(module(), pos_integer(), String.t()) :: :ok
+  def close(name \\ __MODULE__, sequence, reason) do
+    if not (reason =~ ~r/\A[a-z_]{1,64}\z/), do: raise(ArgumentError, "invalid reason")
+
+    Registry.dispatch(Module.concat(name, Open), {:connection, sequence}, fn relays ->
+      for {pid, _} <- relays, do: send(pid, {:exos_close, reason})
+    end)
+  end
 
   @impl true
   def init(opts) do
@@ -64,6 +82,11 @@ defmodule ExOS.Provider.Server do
       opts
       |> Keyword.take([:socket, :peers, :routed, :mode])
       |> Keyword.merge(name: Module.concat(name, Listener), provider: config)
+      |> Keyword.put(:upgrades, %{
+        directory: directory,
+        reports_only: Keyword.get(opts, :reports_only, fn _ -> false end),
+        part_ms: Keyword.get(opts, :part_ms, 60_000)
+      })
       |> Keyword.merge(
         if(limit = opts[:streamed_bodies], do: [uploads: {directory, limit}], else: [])
       )

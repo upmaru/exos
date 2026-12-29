@@ -36,7 +36,7 @@ Execution, step, approval and receipt tables are projections that ExOS updates i
 | Entry kind | Recorded when | Content |
 | --- | --- | --- |
 | `routed_request` | Gateway admission consumes the signed assertion | None. Record the verified request binding without credentials. For a [request to a provider that changes something](../add-routed-workload-providers/design.md#8-journaling-routed-traffic), the request target with its query |
-| `routed_outcome`, `routed_stream` | A provider reports the end of a routed request, or the opening or closing of an upgraded connection | As [routed traffic](../add-routed-workload-providers/design.md#8-journaling-routed-traffic) says |
+| `routed_outcome`, `routed_stream` | A provider reports the end of a routed request, or the opening, the closing or a part of an upgraded connection | As [routed traffic](../add-routed-workload-providers/design.md#8-journaling-routed-traffic) says |
 | `execution_recorded`, `execution_not_submitted` | Intake records a receipt or closes it at its original deadline | None. A receipt alone grants no provider authority |
 | `request` | ExOS records an authenticated submission, a context refuses a request it had admitted, or a provider reports the body of a routed request | The exact signed body, with the complete operation input including environment values and stdin |
 | `plan` | Preparation completes | Canonical plan |

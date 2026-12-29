@@ -4,14 +4,15 @@ defmodule ExOS.Journal.Routed do
   sent to it, as in `/provider/observe` (`ExOS.Provider.Outcomes`).
 
   A record names the sequence of an admission. Core accepts one outcome for each
-  `routed_request`, or one opening and one closing of an upgraded connection, and only
-  from the provider that serves its host. A repeated record stores nothing, however its
-  provider numbers it.
+  `routed_request`, or one opening, one closing and one part with each number of an upgraded
+  connection, and only from the provider that serves its host. A repeated record stores
+  nothing, however its provider numbers it.
 
     * `routed_outcome` holds the status, the end time, the created resource and a
       description of both bodies. A sealed response body is its content.
     * `request` holds a sealed request body and is written in the same transaction.
-    * `routed_stream` holds the opening or the closing, with the bytes of each direction.
+    * `routed_stream` holds the opening with the kind of the connection, the closing with the
+      bytes of each direction, or a part of a terminal, whose sealed bytes are its content.
     * A `journal` entry with the event `routed_gap` stands for a record that matches no
       admission of this provider, for outcomes that the provider could not keep, or for a
       record that breaks the protocol.
@@ -38,6 +39,8 @@ defmodule ExOS.Journal.Routed do
   @max_body 65_536
   @safe_methods ~w(GET HEAD OPTIONS)
   @max_integer 9_007_199_254_740_991
+  # A provider keeps at most 1 MiB of each direction, and each part counts 2 KiB of it.
+  @max_part 1_024
 
   @typedoc "A provider and the host label that it serves, such as `docker`."
   @type provider :: %{id: String.t(), label: String.t()}
@@ -91,7 +94,7 @@ defmodule ExOS.Journal.Routed do
   defp store({_, sequence, fields} = record, provider, now) do
     case admission(sequence, provider.label) do
       {:ok, admission} ->
-        if known?(sequence, fields["event"]),
+        if known?(sequence, fields["event"], fields["number"]),
           do: {:ok, :known},
           else: append(record, admission, provider, now)
 
@@ -113,21 +116,31 @@ defmodule ExOS.Journal.Routed do
 
   # An outcome has no event. It excludes a stream and the other way round. The query
   # matches the partial index journal_routed.
-  defp known?(sequence, event) do
+  defp known?(sequence, event, number) do
     stored =
       Repo.all(
         from e in Entry,
           where: fragment("? IN ('routed_outcome', 'routed_stream')", e.kind),
           where: fragment("json_extract(?, '$.admission_sequence')", e.metadata) == ^sequence,
-          select: fragment("json_extract(?, '$.event')", e.metadata)
+          select: {
+            fragment("json_extract(?, '$.event')", e.metadata),
+            fragment("json_extract(?, '$.number')", e.metadata)
+          }
       )
 
-    if event, do: nil in stored or event in stored, else: stored != []
+    if event, do: {nil, nil} in stored or {event, number} in stored, else: stored != []
   end
 
   defp append({:stream, sequence, fields}, {admission, _}, provider, now) do
-    attrs = attrs("routed_stream", admission, sequence, provider, fields)
-    with {:ok, _} <- Journal.append_in_transaction(attrs, now), do: {:ok, :recorded}
+    {request, fields} = Map.pop(fields, "request")
+    {part, fields} = Map.pop(fields, "part")
+
+    with :ok <- unused(request, part),
+         {:ok, request} <- request(request, admission, sequence, now),
+         fields = put_body(fields, "request", request),
+         attrs = attrs("routed_stream", admission, sequence, provider, fields),
+         {:ok, _} <- append_body(attrs, "part", part, now),
+         do: {:ok, :recorded}
   end
 
   defp append({:outcome, sequence, fields}, {admission, %{"method" => method}}, provider, now) do
@@ -139,7 +152,7 @@ defmodule ExOS.Journal.Routed do
          {:ok, request} <- request(request, admission, sequence, now),
          fields = put_body(fields, "request", request),
          attrs = attrs("routed_outcome", admission, sequence, provider, fields),
-         {:ok, _} <- outcome(attrs, response, now),
+         {:ok, _} <- append_body(attrs, "response", response, now),
          do: {:ok, :recorded}
   end
 
@@ -161,8 +174,8 @@ defmodule ExOS.Journal.Routed do
   defp put_body(fields, name, body), do: Map.put(fields, name, body)
 
   # The database refuses a content ID that was used before, but not as a broken record.
-  defp unused(request, response) do
-    ids = for {_, %Content{id: id}} <- [request, response], do: id
+  defp unused(one, other) do
+    ids = for {_, %Content{id: id}} <- [one, other], do: id
 
     if ids != Enum.uniq(ids) or Repo.exists?(from c in Content, where: c.id in ^ids),
       do: {:error, :invalid_record},
@@ -185,15 +198,19 @@ defmodule ExOS.Journal.Routed do
     end
   end
 
-  defp outcome(attrs, nil, now), do: Journal.append_in_transaction(attrs, now)
+  # The entry has the body as its content.
+  defp append_body(attrs, _, nil, now), do: Journal.append_in_transaction(attrs, now)
 
-  defp outcome(attrs, {body, nil}, now),
-    do: attrs |> put_in([:metadata, "response"], body) |> Journal.append_in_transaction(now)
+  defp append_body(attrs, name, {body, nil}, now),
+    do: attrs |> put_in([:metadata, name], body) |> Journal.append_in_transaction(now)
 
-  defp outcome(attrs, {body, content}, now) do
-    case attrs |> put_in([:metadata, "response"], body) |> append_sealed(content, now) do
-      {:omitted, reason} -> outcome(attrs, {Map.put(body, "omitted", reason), nil}, now)
-      result -> result
+  defp append_body(attrs, name, {body, content}, now) do
+    case attrs |> put_in([:metadata, name], body) |> append_sealed(content, now) do
+      {:omitted, reason} ->
+        append_body(attrs, name, {Map.put(body, "omitted", reason), nil}, now)
+
+      result ->
+        result
     end
   end
 
@@ -283,9 +300,25 @@ defmodule ExOS.Journal.Routed do
   end
 
   defp fields("stream", %{"event" => "opened", "sequence" => sequence, "at" => at} = record) do
-    with :ok <- only(record, ~w(event sequence at)),
+    with :ok <- only(record, ~w(event sequence at kind request)),
          true <- sequence?(sequence) and time?(at),
-         do: {:ok, {:stream, sequence, Map.take(record, ~w(event at))}}
+         true <- record["kind"] in ~w(reports terminal transfer),
+         {:ok, request} <- body(record["request"]) do
+      fields = record |> Map.take(~w(event at kind)) |> Map.put("request", request)
+      {:ok, {:stream, sequence, present(fields)}}
+    end
+  end
+
+  defp fields("stream", %{"event" => "content", "sequence" => sequence, "at" => at} = record) do
+    with :ok <- only(record, ~w(event sequence at number part)),
+         true <- sequence?(sequence) and time?(at),
+         true <- is_integer(record["number"]) and record["number"] in 1..@max_part,
+         {:ok, {%{"length" => length}, _} = part} when length in 1..@max_body <-
+           body(record["part"]) do
+      {:ok, {:stream, sequence, %{Map.delete(record, "sequence") | "part" => part}}}
+    else
+      _ -> :error
+    end
   end
 
   defp fields("stream", %{"event" => "closed", "sequence" => sequence, "at" => at} = record) do
@@ -361,6 +394,16 @@ defmodule ExOS.Journal.Routed do
   # The bytes of one direction. A digest of a short transfer would confirm a guess at it.
   defp transfer?(%{"length" => length} = transfer) when map_size(transfer) == 1,
     do: is_integer(length) and length in 0..@max_integer
+
+  # The bytes of a terminal that are in no part, by reason.
+  defp transfer?(%{"length" => length, "left_out" => %{} = left_out} = transfer)
+       when map_size(transfer) == 2 and map_size(left_out) > 0 do
+    counts = Map.values(left_out)
+
+    transfer?(%{"length" => length}) and
+      only(left_out, ~w(over_limit reader_key_unavailable not_stored)) == :ok and
+      Enum.all?(counts, &(is_integer(&1) and &1 > 0)) and Enum.sum(counts) <= length
+  end
 
   defp transfer?(%{"length" => length, "sha256" => sha256} = transfer)
        when map_size(transfer) == 2 and length in (@max_body + 1)..@max_integer//1,

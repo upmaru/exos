@@ -134,14 +134,14 @@ defmodule ExOS.Provider.UploadTest do
       test "never starts for a body that is not the signed one", context do
         body = :crypto.strong_rand_bytes(@limit + 1)
         record = record(context, "upload-0000000001", body)
-        <<_, changed::binary>> = body
+        <<byte, shorter::binary>> = body
         <<magic::binary-size(16), rest::binary>> = record
         <<length::64, digest::binary-size(32), signature::binary>> = rest
         <<first, others::binary>> = digest
 
         for {sent, record} <- [
-              {<<0, changed::binary>>, record},
-              {changed, record},
+              {<<Bitwise.bxor(byte, 1), shorter::binary>>, record},
+              {shorter, record},
               {body <> "x", record},
               {body, ""},
               {"", ""},
