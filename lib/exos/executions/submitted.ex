@@ -14,6 +14,10 @@ defmodule ExOS.Executions.Submitted do
   | `not_submitted` | `capability_outcome` | `not_submitted`, `provider_refused` |
   | `indeterminate` | `capability_outcome` | `indeterminate` |
 
+  Once the journal has a native operation ID, a receipt ends the execution only if it names
+  exactly that one. Without an ID, with a malformed one or with another one it changes
+  nothing, and the provider is asked again.
+
   `indeterminate` holds until a receipt of this very step says how it ended, however late
   that is. Then a `capability_reconciled` corrects the outcome, once.
   """
@@ -84,6 +88,7 @@ defmodule ExOS.Executions.Submitted do
     case known(answer, intent, asked_at) do
       :open -> wait(intent)
       {:accepted, id} -> with :open <- accept(intent, id), do: wait(intent)
+      {:receipt, native, ended} -> finish(intent, ended, &(&1 in [nil, native]))
       ended -> finish(intent, ended)
     end
   end
@@ -101,7 +106,11 @@ defmodule ExOS.Executions.Submitted do
   defp known(:unknown, _, _), do: :open
 
   defp known({:receipt, receipt}, intent, _) do
-    if about?(receipt, intent), do: stage(receipt), else: :open
+    with true <- about?(receipt, intent), ended when is_tuple(ended) <- stage(receipt) do
+      if match?({:accepted, _}, ended), do: ended, else: {:receipt, native(receipt), ended}
+    else
+      _ -> :open
+    end
   end
 
   # Only the receipt of this step, from where the plan was sent, is evidence about it.
@@ -151,46 +160,48 @@ defmodule ExOS.Executions.Submitted do
     |> result(:open)
   end
 
-  defp finish(intent, :indeterminate), do: finish(intent, {:indeterminate, nil})
+  # `same?` says whether the evidence is about the native operation that the journal knows, or
+  # `nil` if it knows none. Only a receipt can be about another one.
+  defp finish(intent, ended, same? \\ fn _ -> true end)
 
-  defp finish(intent, {:indeterminate, native}) do
-    write(intent, &outcome(&1, native, %{"code" => "indeterminate"}, nil)) |> result(:ended)
+  defp finish(intent, :indeterminate, same?), do: finish(intent, {:indeterminate, nil}, same?)
+
+  defp finish(intent, {:indeterminate, native}, same?) do
+    entry = &outcome(&1, native, %{"code" => "indeterminate"}, nil)
+    write(intent, entry, same?) |> ended(intent)
   end
 
-  defp finish(intent, {:void, reason}) do
+  defp finish(intent, {:void, reason}, same?) do
     void = %{"code" => "revoked", "submitted" => false, "reason" => reason}
 
-    write(intent, fn
+    entry = fn
       %{native_operation_id: nil} = execution -> outcome(execution, nil, void, nil)
       # The provider had said before that its backend took the work.
       execution -> outcome(execution, nil, %{"code" => "indeterminate"}, nil)
-    end)
-    |> result(:ended)
+    end
+
+    write(intent, entry, same?) |> ended(intent)
   end
 
   # The result can hold what the backend said about the instance, so it is only sealed. If
   # that is impossible now, the end is still recorded.
-  defp finish(intent, {:completed, status, result, native}) do
+  defp finish(intent, {:completed, status, result, native}, same?) do
     code = %{"code" => if(status == "completed", do: "ok", else: "failed")}
 
-    save = fn fields, content -> write(intent, &ended(&1, native, fields, content)) end
+    save = fn fields, content ->
+      write(intent, &outcome(&1, native, fields, content), same?)
+    end
 
     with {:error, :reader_key_unavailable} <-
            result |> Jason.encode!() |> Content.with_sealed(&save.(code, &1)) do
       save.(Map.put(code, "withheld", "reader_key_unavailable"), nil)
     end
-    |> case do
-      # The end of another operation says nothing about this one.
-      {:ok, :other_operation} -> wait(intent)
-      saved -> result(saved, :ended)
-    end
+    |> ended(intent)
   end
 
-  defp ended(%{native_operation_id: known}, native, _, _)
-       when known != nil and native != nil and known != native,
-       do: :other_operation
-
-  defp ended(execution, native, fields, content), do: outcome(execution, native, fields, content)
+  # What is not about this operation says nothing about its end.
+  defp ended({:ok, :other_operation}, intent), do: wait(intent)
+  defp ended(saved, _), do: result(saved, :ended)
 
   defp outcome(execution, native, fields, content) do
     known = execution.native_operation_id || native
@@ -202,16 +213,18 @@ defmodule ExOS.Executions.Submitted do
   defp result(error, _), do: error
 
   # `entry` gets the execution, unless its end is known, and returns what is to be recorded.
-  defp write(intent, entry) do
+  # Another answer can have brought the ID of the operation meanwhile, so it is compared here.
+  defp write(intent, entry, same? \\ fn _ -> true end) do
     %{"execution_id" => id} = Journal.metadata(intent)
 
     Journal.Writer.run(fn ->
       with %Execution{current_state: state} = execution
            when state in ["running", "indeterminate"] <- Projection.checked(Execution, id),
+           {:same, true} <- {:same, same?.(execution.native_operation_id)},
            {kind, fields, content} <- execution |> entry.() |> correct(execution) do
         Audit.progress(intent, kind, fields, content)
       else
-        :other_operation -> {:ok, :other_operation}
+        {:same, false} -> {:ok, :other_operation}
         _ -> {:ok, nil}
       end
     end)

@@ -10,7 +10,7 @@ defmodule ExOS.Catalog do
   alias ExOS.Capability.{Budget, Governance, Policy, Registry}
   alias ExOS.Catalog.Document
   alias ExOS.Dispatcher
-  alias ExOS.Providers.{Contract, Reads}
+  alias ExOS.Providers.{Contract, Reads, Writes}
 
   @max_results 10
   @max_bytes 65_536
@@ -84,7 +84,8 @@ defmodule ExOS.Catalog do
   # Each target has its own document, because its providers can have other contracts. It
   # has the reads of all callers. Who may find one is decided below.
   defp refresh_reads(state, target) do
-    document = Document.reads(target, Reads.active(target))
+    writes = for {_, write} <- Writes.active(target), do: write.contract
+    document = Document.reads(target, Reads.active(target) ++ writes)
     cassette = Document.cassette(target)
 
     cond do
@@ -111,8 +112,14 @@ defmodule ExOS.Catalog do
       |> Governance.discoverable(caller)
       |> Map.new(&{&1.operation_id, &1})
 
-    reads = Map.new(Reads.list(caller), &{Document.scope(caller.target, &1), &1})
-    visible = Map.merge(core, reads)
+    # The intake asks the same question about a write.
+    writes =
+      for {descriptor, _} <- Writes.active(caller.target),
+          Governance.projects(caller, descriptor) != [],
+          do: descriptor
+
+    provided = Map.new(Reads.list(caller) ++ writes, &{Document.scope(caller.target, &1), &1})
+    visible = Map.merge(core, provided)
 
     case Budget.limits() do
       {:ok, limits} ->

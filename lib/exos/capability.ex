@@ -6,6 +6,7 @@ defmodule ExOS.Capability do
 
   alias ExOS.CanonicalJSON
   alias ExOS.Capability.Schema
+  alias ExOS.Providers.{Contract, Writes}
 
   @type context :: %{
           optional(:scopes) => [String.t()],
@@ -114,6 +115,13 @@ defmodule ExOS.Capability do
   defp governed_input?(descriptor), do: not is_map_key(descriptor, :max_input_bytes)
 
   @doc "Whether `input` fits the contract: its schema and, if it has one, its size limit."
+  @spec accepts?(descriptor(), module() | Writes.t(), term()) :: boolean()
+  def accepts?(_, %Writes{contract: contract}, input),
+    do: Contract.check_input(contract, input) == :ok
+
+  def accepts?(descriptor, _, input), do: accepts?(descriptor, input)
+
+  @doc "The same for a capability of ExOS core."
   @spec accepts?(descriptor(), term()) :: boolean()
   def accepts?(descriptor, input) do
     Schema.accepts?(descriptor.input_schema, input) and

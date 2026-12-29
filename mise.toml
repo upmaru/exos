@@ -36,6 +36,11 @@ run = [
   "MIX_ENV=test mix do compile --warnings-as-errors + test --warnings-as-errors",
 ]
 
+[tasks."check:create"]
+description = "A governed create from the gateway to a scripted Incus, through the compiled Incus provider"
+depends = ["check:incus"]
+run = "MIX_ENV=test mix test --only incus_provider --warnings-as-errors"
+
 [tasks.check]
 description = "Format, compile without warnings, run the test suite and validate OpenSpec strictly"
 run = [
@@ -44,6 +49,6 @@ run = [
   "mix credo --strict",
   "MIX_ENV=test mix do compile --warnings-as-errors + test --warnings-as-errors",
   { task = "check:sdk" },
-  { task = "check:incus" },
+  { task = "check:create" },
   "openspec validate --all --strict --no-interactive",
 ]

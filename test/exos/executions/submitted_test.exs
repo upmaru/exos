@@ -66,6 +66,23 @@ defmodule ExOS.Executions.SubmittedTest do
     intent
   end
 
+  # The provider is away for longer than ExOS waits for the end.
+  defp given_up(native) do
+    id = submitted()
+    reaches(id, "running", native)
+    intent = open_intent(id)
+    late = %{intent | recorded_at: System.os_time(:millisecond) - :timer.hours(30)}
+    assert Submitted.record(late, :unknown, 0) == :ended
+    ends(id, "indeterminate")
+    assert Submitted.open() == []
+    assert [^intent] = Submitted.unresolved(0, 10)
+    assert Submitted.unresolved(intent.sequence, 10) == []
+    {id, intent}
+  end
+
+  # None, a malformed one and the one of other work.
+  defp other_references, do: [nil, %{"operation_id" => "a b"}, %{"operation_id" => "other"}]
+
   # The kinds and codes of its entries.
   defp journal(id) do
     for e <- Repo.all(from e in Entry, order_by: e.sequence),
@@ -296,6 +313,77 @@ defmodule ExOS.Executions.SubmittedTest do
       assert Repo.get!(Execution, id).native_operation_id == nil
     end
 
+    # It took a receipt without the operation for the end of the one that it knew.
+    for {state, setup} <- [
+          {"running", quote(do: fn -> submitted() end)},
+          {"indeterminate", quote(do: fn -> native() |> given_up() |> elem(0) end)}
+        ],
+        {status, stage} <- [{"completed", "succeeded"}, {"failed", "failed"}] do
+      test "that is #{state} ends as #{stage} only with the receipt of its operation", ctx do
+        %{provider: provider} = ctx
+        stop_follower()
+        id = unquote(setup).()
+        reaches(id, unquote(state), native())
+
+        [intent] =
+          Submitted.open() |> Submitted.intents() |> Kernel.++(Submitted.unresolved(0, 9))
+
+        before = Repo.aggregate(Entry, :count)
+        done = completed(unquote(status))
+
+        for ref <- other_references(),
+            changes <- [done, %{"stage" => "indeterminate"}, %{"stage" => "not_submitted"}] do
+          progress(provider, id, Map.put(changes, "native_ref", ref))
+          assert Submitted.follow(intent, 1_000) == :open
+          # It is still asked for, and the journal has no word about it.
+          assert %{current_state: unquote(state)} = Repo.get!(Execution, id)
+          assert [^intent] = Submitted.intents(Submitted.open()) ++ Submitted.unresolved(0, 9)
+          assert Repo.aggregate(Entry, :count) == before
+        end
+
+        progress(provider, id, done)
+        asked = for _ <- 1..4, do: Task.async(fn -> Submitted.follow(intent, 1_000) end)
+        assert Enum.uniq(Task.await_many(asked)) == [:ended]
+        assert Repo.aggregate(Entry, :count) == before + 1
+        ends(id, unquote(stage))
+        assert Repo.get!(Execution, id).native_operation_id == native()
+        assert count(id) == 1
+        assert {:ok, _} = Replay.rebuild()
+      end
+    end
+
+    # The follower was faster, so the journal knows the operation when the answer comes.
+    test "is not ended by a direct answer without its operation", ctx do
+      %{provider: provider} = ctx
+
+      for {ref, n} <- Enum.with_index(other_references()) do
+        script(provider, :submit, fn %{"execution_id" => id} = receipt ->
+          reaches(id, "running", native())
+          {200, %{"receipt" => Map.merge(receipt, Map.put(completed(), "native_ref", ref))}}
+        end)
+
+        id = submitted("web-#{n}")
+        assert %{current_state: "running"} = Repo.get!(Execution, id)
+        progress(provider, id, completed())
+        ends(id, "succeeded")
+        assert count(id) == 1
+      end
+    end
+
+    test "ends without an operation if none was ever recorded", ctx do
+      %{provider: provider} = ctx
+      stop_follower()
+
+      for {status, stage} <- [{"completed", "succeeded"}, {"failed", "failed"}] do
+        done = Map.put(completed(status), "native_ref", nil)
+        script(provider, :submit, &{200, %{"receipt" => Map.merge(&1, done)}})
+        id = submitted("at-once-" <> status)
+        ends(id, stage)
+        assert Repo.get!(Execution, id).native_operation_id == nil
+        assert count(id) == 1
+      end
+    end
+
     test "is never called not_submitted after its backend took it" do
       stop_follower()
       id = submitted()
@@ -343,20 +431,6 @@ defmodule ExOS.Executions.SubmittedTest do
     defp receipt(id) do
       from = %{provider: "exos-incus", target: host_id(), id: Writes.receipt_id(id, "create")}
       Writes.receipt(from, 1_000)
-    end
-
-    # The provider is away for longer than ExOS waits for the end.
-    defp given_up(native) do
-      id = submitted()
-      reaches(id, "running", native)
-      intent = open_intent(id)
-      late = %{intent | recorded_at: System.os_time(:millisecond) - :timer.hours(30)}
-      assert Submitted.record(late, :unknown, 0) == :ended
-      ends(id, "indeterminate")
-      assert Submitted.open() == []
-      assert [^intent] = Submitted.unresolved(0, 10)
-      assert Submitted.unresolved(intent.sequence, 10) == []
-      {id, intent}
     end
 
     for {status, stage, code} <- [
@@ -427,6 +501,8 @@ defmodule ExOS.Executions.SubmittedTest do
             {:receipt, Map.put(done, "target", "other")},
             {:receipt, Map.put(done, "execution_id", Ecto.UUID.generate())},
             {:receipt, Map.put(done, "id", "sha256:other")},
+            {:receipt, Map.put(done, "native_ref", nil)},
+            {:receipt, Map.put(done, "native_ref", %{"operation_id" => "a b"})},
             {:receipt, Map.put(done, "native_ref", %{"operation_id" => "other"})}
           ] do
         # The journal has nothing to refuse, because nothing is written.

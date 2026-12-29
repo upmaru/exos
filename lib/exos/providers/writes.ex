@@ -3,9 +3,9 @@ defmodule ExOS.Providers.Writes do
   The operations of providers that change something, as governed writes of ExOS.
 
   An active operation that needs a plan is found with `resolve/2`. Its descriptor has the
-  fields of a core capability (`ExOS.Capability`). That is no permission: the host's entry,
-  the caller's scopes, the policy and an approval are still needed. **Nothing in ExOS calls
-  `submit/2` yet**, and the intake, the registry and the catalog do not know these writes.
+  fields of a core capability (`ExOS.Capability`), so the intake, the approval, the
+  admission and the catalog treat it like one. That is no permission: the host's entry, the
+  caller's scopes, the policy and an approval are still needed.
 
   Every operation without the mark of a read is a write here, whatever its contract says
   about being destructive. It acts in one project, which its input names. An operation whose

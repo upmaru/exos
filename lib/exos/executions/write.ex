@@ -9,30 +9,34 @@ defmodule ExOS.Executions.Write do
   alias ExOS.{Capability, Executions}
   alias ExOS.Capability.{Governance, Registry}
   alias ExOS.Executions.Submission
+  alias ExOS.Providers.Writes
 
   @max_projects 32
   @scopes ["executions.submit", "executions.read", "executions.mutate"]
 
+  @typedoc "The descriptor, and the module of ExOS core or the provider that has it."
+  @type contract :: {Capability.descriptor(), module() | Writes.t()}
+
   @doc "The contract of the governed write that a step names, or `nil` for any other step."
-  @spec contract(Submission.t()) :: Capability.descriptor() | nil
-  def contract(%Submission{operation_id: id}) do
-    case Registry.resolve(id) do
-      {:ok, {%{governed: true, effects: :destructive} = descriptor, _}} -> descriptor
+  @spec contract(String.t(), Submission.t()) :: contract() | nil
+  def contract(target, %Submission{operation_id: id, input: input}) do
+    case Registry.resolve(id, target, input) do
+      {:ok, {%{governed: true, effects: :destructive}, _} = contract} -> contract
       _ -> nil
     end
   catch
     :exit, _ -> nil
   end
 
-  @spec check(map(), Submission.t(), Capability.descriptor()) ::
-          :ok | {:error, Executions.refusal()}
-  def check(a, %Submission{input: input} = step, descriptor) do
+  @spec check(map(), Submission.t(), contract()) :: :ok | {:error, Executions.refusal()}
+  def check(a, %Submission{input: input} = step, {descriptor, _} = contract) do
     with true <- step.contract_version == descriptor.contract_version,
          [] <- @scopes -- a.scopes,
          [_ | _] = projects <- Governance.projects(a, descriptor) do
       cond do
-        Capability.accepts?(descriptor, input) -> allowed(input["project"] in projects)
-        only_project_missing?(input, descriptor, projects) -> project_required(projects)
+        # First, because a provider's contract need not require the project.
+        only_project_missing?(input, contract, projects) -> project_required(projects)
+        accepts?(contract, input) -> allowed(input["project"] in projects)
         true -> refuse(:invalid_input)
       end
     else
@@ -51,8 +55,10 @@ defmodule ExOS.Executions.Write do
 
   defp refuse(code), do: {:error, %{code: code, evidence: %{}}}
 
-  defp only_project_missing?(input, descriptor, [project | _]) do
-    not Map.has_key?(input, "project") and
-      Capability.accepts?(descriptor, Map.put(input, "project", project))
+  defp only_project_missing?(input, contract, [project | _]) do
+    is_map(input) and not Map.has_key?(input, "project") and
+      accepts?(contract, Map.put(input, "project", project))
   end
+
+  defp accepts?({descriptor, source}, input), do: Capability.accepts?(descriptor, source, input)
 end

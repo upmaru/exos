@@ -58,7 +58,7 @@ defmodule ExOS.Executions do
   # a read, `:write`, a refusal, or `nil` for an operation that the host has to list.
   defp prepare(a, step) do
     cond do
-      write = Write.contract(step) -> prepare_write(a, step, write)
+      write = Write.contract(a.target, step) -> prepare_write(a, step, write)
       Capability.operation_id?(step.operation_id) -> nil
       true -> prepare_read(a, step)
     end

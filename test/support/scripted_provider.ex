@@ -145,7 +145,8 @@ defmodule ExOS.ScriptedProvider do
     }
   end
 
-  defp operations do
+  @doc "The create alone."
+  def operations do
     text = %{"type" => "string", "minLength" => 1, "maxLength" => 63}
     properties = %{"project" => text, "name" => text}
     # Like the real contract, this one does not require the project.

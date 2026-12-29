@@ -38,7 +38,7 @@ defmodule ExOS.Web.GovernedWriteTest do
     end
   end
 
-  # What the provider's operation would be if core could register it.
+  # What the operation of a provider would be if core could register it.
   defmodule Create do
     @moduledoc false
     def descriptor,
@@ -978,7 +978,13 @@ defmodule ExOS.Web.GovernedWriteTest do
     Application.put_env(:exos, Executions, %{host => listed})
     conn = submit(key, body(@input, %{"operation_id" => "plain"}))
     assert %{"stage" => "recorded", "execution_id" => id} = json_response(conn, 202)
-    step = %{operation_id: "fixture.create", contract_version: "1", input: @input}
+
+    step = %{
+      step_id: "create",
+      operation_id: "fixture.create",
+      contract_version: "1",
+      input: @input
+    }
 
     assert {:error, %{code: :approval_required}} =
              Dispatcher.dispatch_recorded(agent, step, id, fn -> true end, plan.approval_id)
@@ -995,7 +1001,7 @@ defmodule ExOS.Web.GovernedWriteTest do
     Application.put_env(:exos, Dispatcher, %{core(agent) => [core_grant()]})
 
     assert {:error, %{code: :approval_required, reason: "not_permitted"}} =
-             Dispatcher.dispatch_approved(agent, step, waiting)
+             Dispatcher.dispatch_approved(agent, step, waiting, nil)
 
     refute_received {:called, _, _}
   end
@@ -1067,9 +1073,8 @@ defmodule ExOS.Web.GovernedWriteTest do
     assert Capability.valid?(CoreWrite.descriptor())
   end
 
-  test "the provider's create stays closed until the provider follows accepted operations",
-       %{key: key} do
-    # Task 2.12. Everything else about this contract is valid, and everybody allows it.
+  test "core cannot stand in for a provider that is not enabled", %{key: key} do
+    # Everything else about this contract is valid, and everybody allows it.
     assert Capability.valid?(%{Create.descriptor() | operation_id: "incus.create"})
     assert {:error, :invalid_capability} = Registry.register(Create)
 

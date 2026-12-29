@@ -10,12 +10,16 @@ defmodule ExOS.Dispatcher do
 
   alias ExOS.{CanonicalJSON, Capability, UUIDv7}
   alias ExOS.Capability.{Approvals, Audit, Budget, Governance, Policy, Registry, Schema}
+  alias ExOS.Executions.{Follower, Submitted}
+  alias ExOS.Journal
   alias ExOS.Journal.{Content, Retention}
   alias ExOS.Package.Adapter
-  alias ExOS.Providers.{Client, Reads}
+  alias ExOS.Providers.{Client, Reads, Writes}
 
   # Time to check an answer that a provider gave just before its deadline.
   @read_grace_ms 1_500
+  # The same for the answer to a submission, which the client waits for a little longer.
+  @submit_grace_ms 5_000
 
   @type caller :: %{
           gateway: String.t(),
@@ -92,8 +96,9 @@ defmodule ExOS.Dispatcher do
 
   @doc false
   # Asks for the approval of a recorded governed write. The request gets the ID of the
-  # execution, so no other decision can ever count for it. A refusal has the `reason` with
-  # which the write ends, or `nil` if the journal could not record it.
+  # execution, so no other decision can ever count for it. The result has the `plan` that the
+  # approval binds, and `resolved`, which `dispatch_approved/4` needs back. A refusal has the
+  # `reason` with which the write ends, or `nil` if the journal could not record it.
   def propose_recorded(caller, step, %{id: id, deadline: deadline}) do
     receipt = %{id: id, governed: true, deadline: deadline}
     attempt(caller, step.operation_id, step.contract_version, step.input, :preview, receipt)
@@ -102,9 +107,12 @@ defmodule ExOS.Dispatcher do
   @doc false
   # Runs it with the approval that `propose_recorded/3` asked for. That expires no later
   # than the receipt, and it is checked at admission and before the provider is called.
-  def dispatch_approved(caller, step, execution_id) do
+  # An external provider gets the `resolved` plan as it was approved. A capability of ExOS
+  # core resolves its plan again, and it has to be the same.
+  def dispatch_approved(caller, step, execution_id, resolved) do
     receipt = %{id: execution_id, check: fn -> true end, governed: true}
-    run_recorded(caller, step, receipt, execution_id)
+    more = %{step_id: step.step_id, resolved: resolved}
+    run_recorded(caller, step, Map.merge(receipt, more), execution_id)
   end
 
   defp run_recorded(caller, step, receipt, approval) do
@@ -185,13 +193,12 @@ defmodule ExOS.Dispatcher do
 
     result =
       with {:ok, descriptor, module} <- authorize(caller, operation_id, version, input),
-           true <- expected?(receipt, descriptor) do
+           :ok <- expected(receipt, descriptor, module) do
         context =
           caller |> Map.take([:gateway, :principal, :target]) |> Map.put(:correlation_id, id)
 
         perform(action, caller, context, descriptor, module, input, {receipt, request})
       else
-        false -> {:rejected, :approval_required}
         {:error, code} -> {:rejected, refusal(action, code)}
       end
 
@@ -207,12 +214,16 @@ defmodule ExOS.Dispatcher do
   end
 
   # The registration can have changed since the intake looked. Only a governed write that
-  # waited for its approval may run, and one that waited may not run as anything else.
-  defp expected?(nil, _), do: true
+  # waited for its approval may run, and one that waited may not run as anything else. The
+  # write of a provider always needs a recorded execution, which its receipt belongs to.
+  defp expected(nil, _, module), do: if(is_atom(module), do: :ok, else: {:error, :unavailable})
 
-  defp expected?(receipt, descriptor) do
+  defp expected(receipt, descriptor, _) do
     write? = Governance.governed?(descriptor) and descriptor.effects == :destructive
-    write? == Map.get(receipt, :governed, false)
+
+    if write? == Map.get(receipt, :governed, false),
+      do: :ok,
+      else: {:error, :approval_required}
   end
 
   defp failed(id, code, reason, %{governed: true}),
@@ -274,15 +285,27 @@ defmodule ExOS.Dispatcher do
        ) do
     with :ok <- Retention.ready(),
          {:ok, limits} <- Budget.limits(),
-         {:ok, plan} <- propose(caller, context, descriptor, module, input) do
-      recorded =
-        if receipt, do: %{execution_id: receipt.id, deadline: receipt.deadline}, else: %{}
-
-      Approvals.request(Map.merge(context, recorded), descriptor, module, input, limits, plan)
+         {:ok, resolved} <- propose(caller, context, descriptor, module, input),
+         recorded =
+           if(receipt, do: %{execution_id: receipt.id, deadline: receipt.deadline}, else: %{}),
+         context = Map.merge(context, recorded),
+         {:ok, plan} <-
+           Approvals.request(context, descriptor, module, input, limits, resolved) do
+      {:ok, if(receipt, do: %{plan: plan, resolved: resolved}, else: plan)}
     end
   end
 
   defp perform(:preview, _, _, _, _, _, _), do: {:rejected, :unavailable}
+
+  defp perform({:execute, id}, caller, context, descriptor, %Writes{} = write, input, source) do
+    case source do
+      {%{resolved: %{submission: %{}}} = receipt, _} ->
+        submit(id, caller, context, {descriptor, write, input}, receipt)
+
+      _ ->
+        {:rejected, :approval_required}
+    end
+  end
 
   defp perform({:stream, id, chunks}, caller, context, descriptor, module, input, source) do
     if descriptor.effects == :destructive and function_exported?(module, :execute_stream, 4) do
@@ -318,6 +341,69 @@ defmodule ExOS.Dispatcher do
 
   defp prepare(_, caller, context, descriptor, module, input, slot),
     do: Governance.prepare(caller, context, descriptor, module, input, slot)
+
+  # The plan that was approved goes to the provider once, after its intent committed. What
+  # the provider may have got is never sent again, whatever becomes of the answer. From
+  # here on the receipt says how it ends, and `ExOS.Executions.Follower` reads it.
+  defp submit(id, caller, context, {descriptor, write, input}, %{resolved: resolved} = receipt) do
+    held = resolved.submission
+    submit_by = Writes.submit_by()
+
+    admission =
+      Map.merge(context, %{
+        execution_id: receipt.id,
+        live?: receipt.check,
+        provider: Writes.evidence(held.write, submit_by)
+      })
+
+    Budget.reserve(admission, fn lease, limits ->
+      consume = &Approvals.consume(admission, descriptor, write, input, id, &1, resolved)
+
+      case Content.with_sealed(nil, consume) do
+        {:ok, {intent, permit}} ->
+          job = &send_plan(caller, context, {descriptor, held, input}, {receipt, intent}, &1)
+          left = max(submit_by - System.os_time(:millisecond), 0) + @submit_grace_ms
+          ran = run(lease, %{limits | timeout_ms: left}, job, permit)
+          _ = Submitted.record(intent, sent(ran, permit), System.os_time(:millisecond))
+          Follower.check()
+          {:ok, :submitted}
+
+        {:error, code} when code in [:approval_required, :reader_key_unavailable] ->
+          {:rejected, code}
+
+        error ->
+          error
+      end
+    end)
+  end
+
+  # Provider, registration and time can change while the intent waits for the journal.
+  defp send_plan(caller, context, {descriptor, held, input}, {receipt, intent}, permit) do
+    with true <- Writes.current?(held.write) || {:void, "provider_unavailable"},
+         {:ok, ^descriptor, _} <-
+           authorize(caller, descriptor.operation_id, descriptor.contract_version, input),
+         true <- Approvals.valid_permit?(permit, context, descriptor, input) do
+      %{"policy" => policy, "provider" => provider} = Journal.metadata(intent)
+
+      Writes.submit(held, %{
+        execution_id: receipt.id,
+        step_id: receipt.step_id,
+        policy: policy["digest"],
+        submit_by: provider["submit_by"]
+      })
+    else
+      {:void, _} = void -> void
+      _ -> :revoked
+    end
+  catch
+    # An exception can quote the plan. It does not say how far the submission came.
+    _, _ -> :unknown
+  end
+
+  # Only the first two are certain. A worker that was killed may have sent the plan.
+  defp sent(result, permit) when result in [:pool_full, :revoked], do: unsent(result, permit)
+  defp sent({kind, _} = answer, _) when kind in [:receipt, :void], do: answer
+  defp sent(_, _), do: :unknown
 
   defp execute(approval_id, caller, context, descriptor, module, input, source, stream) do
     {receipt, request} = source
@@ -519,7 +605,7 @@ defmodule ExOS.Dispatcher do
       {:ok, %{contract_version: ^version} = descriptor, module, bindings} ->
         cond do
           asserted_approval?(descriptor, input) -> {:error, :approval_required}
-          not Capability.accepts?(descriptor, input) -> {:error, :invalid_input}
+          not Capability.accepts?(descriptor, module, input) -> {:error, :invalid_input}
           Map.take(input, descriptor.resource_fields) in bindings -> {:ok, descriptor, module}
           true -> {:error, :unavailable}
         end

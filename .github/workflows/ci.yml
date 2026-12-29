@@ -84,6 +84,11 @@ jobs:
           MIX_ENV: test
       - run: mix credo --strict --config-file ../../.credo.exs
       - run: mix test --warnings-as-errors
+      # ExOS core in front of the provider that the steps above compiled.
+      - run: mix deps.get
+        working-directory: .
+      - run: mix test --only incus_provider --warnings-as-errors
+        working-directory: .
 
   openspec:
     name: OpenSpec

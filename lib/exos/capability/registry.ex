@@ -2,6 +2,10 @@ defmodule ExOS.Capability.Registry do
   @moduledoc """
   Live host registrations. Starts empty and fails closed on restart.
   Only trusted host code should install or withdraw implementations.
+
+  An ID without a dot belongs to a provider and cannot be registered here. For its writes
+  the lookups that name a target answer with what `ExOS.Providers.Writes` has. That is no
+  module, so nothing can run it like a capability of ExOS core.
   """
 
   use GenServer
@@ -9,6 +13,7 @@ defmodule ExOS.Capability.Registry do
   alias ExOS.Capability
   alias ExOS.Capability.{Governance, Policy}
   alias ExOS.Package.Adapter
+  alias ExOS.Providers.Writes
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
 
@@ -26,7 +31,7 @@ defmodule ExOS.Capability.Registry do
   # Unscoped lookups cannot resolve a package-backed implementation.
   @doc false
   def resolve(operation_id, target, resources) do
-    with {:ok, {descriptor, _} = entry} <- definition(operation_id),
+    with {:ok, {descriptor, _} = entry} <- definition(operation_id, target),
          true <- Adapter.active?(descriptor, target, resources) do
       {:ok, entry}
     else
@@ -36,7 +41,10 @@ defmodule ExOS.Capability.Registry do
 
   @doc false
   def resolve_for(caller, operation_id) do
-    with {:ok, {descriptor, module}} <- definition(operation_id),
+    # Who has no target has no grant either, so the answer is the same.
+    target = if is_map(caller), do: Map.get(caller, :target)
+
+    with {:ok, {descriptor, module}} <- definition(operation_id, target),
          [_ | _] = bindings <- Policy.bindings(caller, descriptor) do
       {:ok, descriptor, module, bindings}
     else
@@ -44,7 +52,11 @@ defmodule ExOS.Capability.Registry do
     end
   end
 
-  defp definition(operation_id), do: GenServer.call(__MODULE__, {:resolve, operation_id})
+  defp definition(operation_id, target) do
+    if Capability.operation_id?(operation_id),
+      do: GenServer.call(__MODULE__, {:resolve, operation_id}),
+      else: Writes.resolve(target, operation_id)
+  end
 
   @doc false
   def descriptors, do: elem(snapshot(nil), 1)
