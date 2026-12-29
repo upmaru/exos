@@ -14,8 +14,6 @@ pkgs.testers.runNixOSTest {
     imports = [ ../modules/exos.nix ../modules/providers.nix ./seed.nix ];
     services.exos = {
       enable = true;
-      checkpointKeyFile = "/var/lib/exos-key/checkpoint.der";
-      checkpointKey.create = true;
       providers.exos-test = {
         enable = true;
         inherit package;
@@ -23,8 +21,7 @@ pkgs.testers.runNixOSTest {
         target = "local";
       };
     };
-    systemd.tmpfiles.rules = [ "d /var/lib/exos-key 0700 root root -" ];
-    environment.systemPackages = [ pkgs.sqlite ];
+    environment.systemPackages = [ pkgs.curl pkgs.sqlite ];
   };
 
   testScript = ''
@@ -50,6 +47,15 @@ pkgs.testers.runNixOSTest {
             "echo $(( ($(date +%s%N) - begin) / 1000000 ))"
         )) / 1000
 
+    def admit(name):
+        """Sends a signed request, which ExOS admits and journals. Returns the status."""
+        return machine.succeed(
+            f"${probe} sign {name} > /run/signed && "
+            f"curl -s -o /dev/null -w '%{{http_code}}' --unix-socket {sockets['exos']} -H @/run/signed "
+            "-H 'x-forwarded-method: GET' -H 'x-forwarded-host: docker.macus.internal' "
+            "-H 'x-forwarded-uri: /containers/json' http://localhost/admission"
+        ).strip()
+
     def journal(last=None):
         """The entries up to `last`, as a digest, with the number of the last entry."""
         def query(sql):
@@ -63,8 +69,8 @@ pkgs.testers.runNixOSTest {
     for path in sockets.values():
         machine.wait_until_succeeds(f"test -S {path}", timeout=60)
 
-    # Something that must outlive every stop: a signed checkpoint and the receipt of a provider.
-    machine.succeed(f"${probe} checkpoint {sockets['exos']}")
+    # What must outlive every stop: the entries of a request and the receipt of a provider.
+    t.assertEqual(admit("stop-test-assertion-0001"), "204")
     operation = {
         "provider": "exos-test", "target": "local", "generation": "1",
         "operation_id": "echo", "contract_version": "1",
@@ -105,8 +111,10 @@ pkgs.testers.runNixOSTest {
             t.assertEqual(show(unit, "NRestarts"), "0")
 
     with subtest("The journal and the state of the provider are whole"):
-        machine.wait_until_succeeds(f"${probe} checkpoint {sockets['exos']}", timeout=60)
         t.assertEqual(journal(last), (last, entries))
+        # ExOS still writes.
+        t.assertEqual(admit("stop-test-assertion-0002"), "204")
+        t.assertGreater(journal()[0], last)
         step = hashlib.sha256(b'["execution","step"]').hexdigest()
         t.assertEqual(ask(f"receipts/sha256:{step}"), receipt)
 

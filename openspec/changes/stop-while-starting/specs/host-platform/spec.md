@@ -19,7 +19,7 @@ On a NixOS host, ExOS and each provider SHALL end when their unit is stopped or 
 #### Scenario: State after early stops
 
 - **WHEN** ExOS and a provider have been stopped at many moments of their start
-- **THEN** every earlier journal entry and receipt is unchanged, and ExOS signs a checkpoint that the public key verifies
+- **THEN** every earlier journal entry and receipt is unchanged, and ExOS admits and journals a new request
 
 #### Scenario: Release that hangs
 
