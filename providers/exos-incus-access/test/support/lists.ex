@@ -43,6 +43,14 @@ defmodule ExOS.IncusAccess.Lists do
 
   def signed(private, changes \\ %{}), do: AccessList.sign(claims(changes), private)
 
+  @doc "A list with these changes that has passed every check."
+  def accepted(changes \\ %{}) do
+    {private, authority} = authority()
+    start = Map.get(changes, "start", @start)
+    {:ok, list} = AccessList.accept(signed(private, changes), authority, start, nil, @now)
+    list
+  end
+
   @doc "Signs any bytes under any prefix, for what is not a list."
   def signed_bytes(private, domain, payload) do
     {:ok, signature} = MLDSA65.sign(private, domain <> <<0>> <> payload)

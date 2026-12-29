@@ -93,7 +93,7 @@ It is sent as `v1.<payload>.<signature>`, encoded like a [gateway assertion](../
 | `generation` | Which certificate the issuer wants. A higher number than the present one asks for a new certificate |
 | `revoked` | Fingerprints of earlier certificates that must not be in Incus, at most 64, each once and in any order |
 
-The program refuses a list and changes nothing if the signature, the issuer, the target or the start is wrong, a field is missing or unknown, the revision or the generation is lower than the highest it has seen, or the same revision comes with another generation, other projects or other revoked fingerprints. The highest numbers are kept on disk, with a digest of what belongs to that revision. An unknown field is refused so that an old program never overlooks a limit that a later format adds.
+The program refuses a list and changes nothing if the signature, the issuer, the target or the start is wrong, a field is missing or unknown, the revision or the generation is lower than the highest it has seen, or the same revision comes with another generation, other projects or other revoked fingerprints. The highest numbers are kept on disk, with a digest of what belongs to that revision: the SHA-256 of the canonical JSON of `generation`, `projects` and `revoked`, both lists sorted. So the order of the projects does not matter, and `start` and `issued_at` are not in it. An unknown field is refused so that an old program never overlooks a limit that a later format adds.
 
 **A list holds for one start of the machine.** The program makes a random value of 128 bits at each start, keeps it in `/run` and gives it in its status. Whoever signs has to read it first. The numbers alone would not be enough: a restored disk brings an old record back, and an older list with a project that is closed today would count as new again. With `start`, no list from before a restore or a restart is ever valid, whoever still has it. A restart of the program alone keeps the value.
 
@@ -123,7 +123,7 @@ If the provider exchanges its certificate, the new one has the same limits. The 
 
 The program is made for an Incus that other people use.
 
-- **Its state** is in one directory for root only: a file `record.json`, and the pair in a directory whose name has its generation and a random ID of 128 bits. The record has the same two values, the fingerprint, whether Incus has accepted the certificate, and the highest revision. So a damaged file does not hide which pair it is.
+- **Its state** is in one directory for root only: a file `record.json`, and the pair in a directory whose name has its generation and a random ID of 128 bits. The record has for each pair the same two values, the fingerprint and [its state](#the-states-of-a-pair), and the numbers and the digest of the highest list. So a damaged file does not hide which pair it is.
 - **The entry in Incus** has the name `exos-incus:<ID>`, the type `client` and `restricted: true`.
 - **An entry is its own if it has exactly this name, or exactly the fingerprint in the record.** Where the record cannot be read, the name of the directory says the ID. A name that only looks similar, a description or a type never makes it so. The provider can change the description, and other machines of a cluster have entries with the same beginning.
 - **It changes no other entry**, with one exception: a fingerprint in `revoked`, if the entry is a restricted client whose name starts with `exos-incus:`. So a wrong list can never remove the certificate of a person. If a list revokes the program's own certificate and does not ask for a higher generation, the program removes its entry and refuses with `entry_removed`.
@@ -143,6 +143,21 @@ It makes the first pair **only after a valid list has arrived**. Before that it 
 | A list with a higher generation | Replaces the pair (decision 7) |
 | A record or a pair that cannot be read, does not fit together, or has another owner or mode | Refuses with `state_damaged`. It changes no file. It takes all projects from its entry |
 | A certificate that is not valid at this time | Refuses with `not_valid` |
+
+#### The states of a pair
+
+| Move | From | To | When |
+| --- | --- | --- | --- |
+| `make` | none | `made` | Its files are complete and flushed |
+| `accept` | `made` | `accepted` | Incus has its entry |
+| `replace` | `made` or `accepted` | `replaced` | In the same write as the `make` of a pair with a higher generation, and never alone |
+| `forget` | `replaced` | none | Its entry and its files are gone |
+
+Every other move is refused, and the file stays as it is. A record that these moves could not have written is damaged. One module owns the moves and the file, and logs each one with the generation and the fingerprint.
+
+The states have to be stored. Incus alone cannot tell an entry that was never added, because a run was interrupted, from one that somebody removed. The program adds the first again and not the second.
+
+**This record does not use Eventful, as an exception for this program only.** Elsewhere in ExOS a stored state changes [only through Eventful](../adopt-eventful-state-machines/design.md#1-the-rule), with an entry in the journal. Eventful needs a database. That would bring Ecto and a native SQLite library into the one program with administrator's access to Incus. And there is no journal here to write to, because the program never calls core. This is no example for other records.
 
 **Why it makes a new pair if there is none.** The key proves no history. Incus only has to learn the new one. A damaged file is different: something wrote there, and the owner should know. If the disk of the directory is missing, the host must not start the program, as for the [checkpoint key](../../../docs/gateway-access.md#provision-the-checkpoint-key).
 
@@ -174,10 +189,10 @@ The key is never in a log, an answer, an argument or an environment variable. sy
 
 A list with a higher generation replaces the certificate, also a damaged, exchanged, removed or expired one:
 
-1. Make the new pair, and note it in the record as the next one.
-2. Add its entry to Incus without a project, under a new ID.
+1. Make the new pair. One write of the record names it as `made` and the old one as `replaced`.
+2. Add its entry to Incus without a project, under a new ID, and note it as `accepted`.
 3. Remove the old entry. From here on the old key is worthless.
-4. Make the new pair the current one in the record, and delete the old files.
+4. Delete the old files, and then forget the old pair.
 5. Write the file for the provider, which restarts.
 6. Cover the projects of the list.
 
@@ -237,7 +252,7 @@ Without a seed the program does not run, so there is no socket to ask. A host kn
 
 The host decides what of this it shows, and to whom. The names of projects and the fingerprint should not go to agents.
 
-It logs one line for each change: made, added, list applied with its revision, corrected, replaced, removed, refused. It keeps no history of its own. Incus records each change of a certificate as an event, and the host records its lists. The states above are worked out from Incus and the record each time and are not stored, so there is no state machine to keep.
+It logs one line for each change: made, added, list applied with its revision, corrected, replaced, removed, refused. It keeps no history of its own. Incus records each change of a certificate as an event, and the host records its lists. The states in the status are worked out from Incus and the record each time and are not stored. Only [the states of a pair](#the-states-of-a-pair) are.
 
 ### 11. Later work
 

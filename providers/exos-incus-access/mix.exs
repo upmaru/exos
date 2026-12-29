@@ -7,6 +7,8 @@ defmodule ExOS.IncusAccess.MixProject do
       version: "0.1.0-dev",
       elixir: "~> 1.19",
       elixirc_paths: elixirc_paths(Mix.env()),
+      # The check of the state version can read databases too. There is none here.
+      elixirc_options: [no_warn_undefined: [Exqlite.Sqlite3]],
       start_permanent: Mix.env() == :prod,
       deps: deps()
     ]
@@ -19,7 +21,12 @@ defmodule ExOS.IncusAccess.MixProject do
   @core for file <- ~w(canonical_json crypto/xwing gateway/seed),
             do: Path.expand("../../lib/exos/#{file}.ex", __DIR__)
 
-  defp elixirc_paths(:test), do: ["lib", "test/support" | @core]
+  # The check of the state version is the same for core and for each provider.
+  defp elixirc_paths(:test) do
+    version = Path.expand("../sdk/test/support/state_version.ex", __DIR__)
+    ["lib", "test/support", version | @core]
+  end
+
   defp elixirc_paths(_), do: ["lib" | @core]
 
   defp deps do

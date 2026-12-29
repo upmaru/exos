@@ -1,3 +1,4 @@
 import Config
 
-config :logger, level: :warning
+# Each move of a certificate is a line of this level.
+config :logger, level: :info
