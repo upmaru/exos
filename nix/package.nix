@@ -35,8 +35,8 @@ beamPackages.mixRelease rec {
 
   # The versions of what ExOS stores in its state directory and of the key file.
   passthru = {
-    stateVersion = stateVersion ../state.json;
-    checkpointKeyStateVersion = stateVersion ../checkpoint-key.state.json;
+    stateVersion = stateVersion (lib.importJSON ../state.json);
+    checkpointKeyStateVersion = stateVersion (lib.importJSON ../checkpoint-key.state.json);
   };
 
   # Rustler checks the pinned archive again during offline compilation.

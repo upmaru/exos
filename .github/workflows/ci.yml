@@ -32,7 +32,7 @@ jobs:
         run: elixir -r lib/exos/crypto.ex -e ':ok = ExOS.Crypto.check()'
       - name: Compare the state versions with those of the latest release
         run: |
-          git fetch --quiet --depth 1 origin '+refs/tags/v*:refs/tags/v*'
+          git fetch --quiet origin '+refs/tags/v*:refs/tags/v*'
           elixir scripts/released_state.exs
       - run: mix deps.get
       - run: mix format --check-formatted

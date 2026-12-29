@@ -97,7 +97,7 @@ assert !accepts { providers.exos-test = first // { label = "Not.a.label"; }; };
 # A secret in the store, which every user can read.
 assert !accepts { providers.exos-test = first // { credentials."test.key" = "${package}/test.key"; }; };
 # The numbers are compared as numbers.
-assert import ../state-version.nix lib (builtins.toFile "state.json" ''{"9": "", "10": "", "1": ""}'') == 10;
+assert import ../state-version.nix lib { "9" = ""; "10" = ""; "1" = ""; } == 10;
 assert lib.isInt core.stateVersion;
 assert (configured { } { enable = false; }).services.exos.state == { };
 assert stateOf { } { } == { exos = core; };

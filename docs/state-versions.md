@@ -45,7 +45,7 @@ elixir scripts/released_state.exs
 ## A new provider
 
 1. Add `state.json` beside its `mix.exs`, and a test that starts the provider on an empty directory, stops it and calls [`ExOS.StateVersion`](../providers/sdk/test/support/state_version.ex). [The one of `exos-incus`](../providers/exos-incus/test/state_version_test.exs) is an example.
-2. State the version in its Nix package: `passthru.stateVersion = import ../nix/state-version.nix lib ./state.json;`, with the paths from that file.
+2. State the version in its Nix package: `passthru.stateVersion = import ../nix/state-version.nix lib (lib.importJSON ./state.json);`, with the paths from that file.
 
 ## What a host reads
 
