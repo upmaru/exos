@@ -42,10 +42,14 @@ defmodule ExOS.TestProvider do
        socket: System.fetch_env!("EXOS_PROVIDER_SOCKET"),
        peers: Enum.map(peers, &String.to_integer/1),
        routed: {ExOS.TestProvider.Routed, state},
+       streamed_bodies: uploads(System.get_env("EXOS_PROVIDER_UPLOAD_MIB")),
        state_directory: state}
 
     Supervisor.start_link([server], strategy: :one_for_one)
   end
+
+  defp uploads(nil), do: nil
+  defp uploads(mebibytes), do: String.to_integer(mebibytes) * 1_048_576
 
   defp write_credentials(nil, _), do: :ok
 

@@ -8,7 +8,7 @@ defmodule ExOS.Provider.RelayTest do
   import ExOS.Provider.Fixture
   import ExOS.Provider.UploadFixture, only: [inline: 2, key: 0, wire: 3]
   import ExUnit.CaptureLog
-  alias ExOS.Provider.{Body, Bundle, Frames, Outcomes, Routed, Server, Terminal}
+  alias ExOS.Provider.{Body, Bundle, Frames, Listener, Outcomes, Routed, Server, Terminal}
   alias ExOS.SealReader
 
   @kept 65_536
@@ -183,6 +183,48 @@ defmodule ExOS.Provider.RelayTest do
       finish(connection)
       assert {%{"received" => %{"length" => 0}}, _} = closed(context, 1)
     end
+
+    # The connection may stay open for days.
+    test "does not keep the room of the upload that its request had", context do
+      context = start(context, streamed_bodies: 300_000)
+      body = :crypto.strong_rand_bytes(200_000)
+      {client, last} = upload(context, "/exec", 1, body)
+      :ok = :gen_tcp.send(client, last)
+      assert {"HTTP/1.1 101" <> _, ""} = read_head(client)
+      connection = Map.put(taken(), :client, client)
+      assert staged(context) == 0
+
+      {opened, context} = opened(context, 1, "transfer")
+      assert opened["request"] == %{"length" => 200_000, "sha256" => sha256(body)}
+      type(connection, "input")
+      print(connection, "output")
+      finish(connection)
+      {closed, _} = closed(context, 1)
+      # Nothing of the upload or its record counts as input of the connection.
+      assert closed["received"] == %{"length" => 5}
+      assert closed["sent"] == %{"length" => 6}
+    end
+  end
+
+  # An upload that asks for an upgrade and is on the disk, and its last byte.
+  defp upload(context, path, sequence, body) do
+    headers = [
+      {"connection", "Upgrade"},
+      {"upgrade", "tcp"},
+      {"exos-journal-sequence", "#{sequence}"}
+    ]
+
+    wire = context |> wire(body, path: path, headers: headers) |> IO.iodata_to_binary()
+    client = connect(context.socket)
+    :ok = :gen_tcp.send(client, binary_part(wire, 0, byte_size(wire) - 1))
+    eventually(fn -> staged(context) > @kept end)
+    {client, binary_part(wire, byte_size(wire), -1)}
+  end
+
+  # What all uploads together have on the disk.
+  defp staged(context) do
+    options = :ranch.get_protocol_options(Module.concat(context.name, Listener))
+    :atomics.get(options.cowboy.exos_uploads.staged, 1)
   end
 
   describe "the closing says" do
@@ -872,6 +914,40 @@ defmodule ExOS.Provider.RelayTest do
     # From now on it does not have to try before each request.
     assert :sys.get_state(store).failing == false
     # The refusal has its outcome in the gap, and finding out has left no record.
+    {%{"type" => "gap", "first_sequence" => 2, "count" => 1}, context} = record(context)
+    {_, context} = opened(context, 3, "transfer")
+    finish(transfer)
+    {_, context} = closed(context, 3)
+    finish(connection)
+    assert {%{"sent" => %{"left_out" => %{"not_stored" => 4}}}, _} = closed(context, 1)
+  end
+
+  @tag :capture_log
+  test "a part that cannot be written also refuses an upload that was arriving", context do
+    context = start(context, part_ms: 20, streamed_bodies: 300_000)
+    connection = connect_to(context, "/terminal", 1)
+    {_, context} = opened(context, 1, "terminal")
+    {client, last} = upload(context, "/exec", 2, :crypto.strong_rand_bytes(200_000))
+
+    change(
+      context,
+      "CREATE TRIGGER broken BEFORE INSERT ON outcomes BEGIN SELECT RAISE(ABORT, 'full'); END"
+    )
+
+    print(connection, "lost")
+    store = outcomes(context)
+    eventually(fn -> :sys.get_state(store).failing end)
+    assert :sys.get_state(store).lost == nil
+    :ok = :gen_tcp.send(client, last)
+    assert read_to_end(client) =~ "storage_low"
+    refute_received {:called, "/exec"}
+    assert staged(context) == 0
+
+    change(context, "DROP TRIGGER broken")
+    {client, last} = upload(context, "/exec", 3, :crypto.strong_rand_bytes(200_000))
+    :ok = :gen_tcp.send(client, last)
+    assert {"HTTP/1.1 101" <> _, ""} = read_head(client)
+    transfer = Map.put(taken(), :client, client)
     {%{"type" => "gap", "first_sequence" => 2, "count" => 1}, context} = record(context)
     {_, context} = opened(context, 3, "transfer")
     finish(transfer)
