@@ -103,7 +103,7 @@ defmodule ExOS.Executions.SubmittedTest do
         ] do
       test "#{kind} ends the write as not_submitted" do
         provider = scripted()
-        script(provider, :submit, fn _ -> error(unquote(status), unquote(kind)) end)
+        script(provider, :refusal, error(unquote(status), unquote(kind)))
         id = submitted()
         ends(id, "not_submitted", unquote(reason))
         assert count(id) == 1

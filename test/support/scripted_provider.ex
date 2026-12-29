@@ -88,6 +88,7 @@ defmodule ExOS.ScriptedProvider do
              receipts: %{},
              effects: effects(),
              plan: & &1,
+             refusal: nil,
              submit: fn receipt -> {200, %{"receipt" => receipt}} end
            }
          end}
@@ -191,19 +192,25 @@ defmodule ExOS.ScriptedProvider do
     )
   end
 
-  # Only the first submission of a step claims it.
+  # Only the first submission of a step claims it. A refusal leaves no receipt, because
+  # nothing was started. After any other answer of `submit` the receipt says what was.
   defp answer(%{request_path: "/provider/submissions"} = conn, state, script, _) do
     {:ok, bytes, _} = Plug.Conn.read_body(conn)
     body = Jason.decode!(bytes)
     send(state.test, {:submitted, body, conn.req_headers})
     id = Writes.receipt_id(body["execution_id"], body["step_id"])
 
-    if body["guard"] == state.guard do
-      receipt = Map.merge(receipt(id, body), accepted())
-      Agent.update(script, &put_in(&1.receipts[id], receipt))
-      state.submit.(receipt)
-    else
-      error(409, "guard_mismatch")
+    cond do
+      state.refusal ->
+        state.refusal
+
+      body["guard"] != state.guard ->
+        error(409, "guard_mismatch")
+
+      true ->
+        receipt = Map.merge(receipt(id, body), accepted())
+        Agent.update(script, &put_in(&1.receipts[id], receipt))
+        state.submit.(receipt)
     end
   end
 

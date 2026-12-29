@@ -7,7 +7,11 @@ config :exos, ExOS.Repo,
   # with the journal writer. Reuse one SQLite connection across owners so
   # a new writer cannot race the previous connection's sandbox rollback.
   # WAL snapshot and lock contention tests use separate on-disk repos.
-  pool_size: 1
+  pool_size: 1,
+  # By default the sandbox fails each request that has waited for longer than 100 ms when it
+  # looks, once a second. With one connection for all processes of a test a short pause of the
+  # machine is enough for that. Here a request waits until the test itself runs out of time.
+  queue_target: 60_000
 
 # Tests drive the endpoint in process; endpoint_test starts its own listener on a temporary socket.
 config :exos, ExOS.Web.Endpoint,

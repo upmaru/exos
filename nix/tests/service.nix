@@ -1,6 +1,8 @@
 { pkgs, packageIndex, packageBundle, lua53, lua54 }:
 
 let
+  inherit (pkgs) lib;
+
   release = pkgs.callPackage ../package.nix {};
 
   echo = pkgs.runCommand "exos-test-echo" { nativeBuildInputs = [ pkgs.stdenv.cc ]; } ''
@@ -23,18 +25,68 @@ let
     exec ${pkgs.python3}/bin/python3 ${./service_gateway.py} ${pkgs.openssl}/bin/openssl /var/lib/exos-seed/key.pem "$@"
   '';
 
+  # Crashes the key step while it has the key in memory.
+  crash = kind: pkgs.writeShellScript "exos-crash-key-step" ''
+    exec ${release}/bin/exos eval '
+      ExOS.Journal.KeyFile.run(
+        System.fetch_env!("EXOS_CHECKPOINT_KEY_FILE"),
+        System.fetch_env!("EXOS_CHECKPOINT_PUBLIC_KEY_FILE"),
+        fn step -> if step == "load the key", do: :erlang.halt(${kind}) end
+      )'
+  '';
+
+  configured = settings: (import (pkgs.path + "/nixos/lib/eval-config.nix") {
+    system = null;
+    modules = [
+      ../modules/exos.nix
+      { nixpkgs.pkgs = pkgs; services.exos = { enable = true; } // settings; }
+      # Other services with runtime directories, and one that says it has none.
+      { systemd.services.other.serviceConfig.RuntimeDirectory = "one exos-taken/deep"; }
+      { systemd.services.listed.serviceConfig.RuntimeDirectory = [ "two" "exos-listed" ]; }
+      { systemd.services.none.serviceConfig.RuntimeDirectory = null; }
+    ];
+  }).config;
+  # The messages of the module's own assertions that fail for these settings.
+  refusals = settings: map (a: a.message)
+    (lib.filter (a: !a.assertion && lib.hasPrefix "services.exos." a.message) (configured settings).assertions);
+  made = publicKeyFile: {
+    checkpointKeyFile = "/var/lib/exos-key/checkpoint.der";
+    checkpointKey = { create = true; inherit publicKeyFile; };
+  };
+  noKeyFile = "services.exos.checkpointKey.create needs an absolute services.exos.checkpointKeyFile outside the Nix store.";
+  notItsOwn = "services.exos.checkpointKey.publicKeyFile must be a file in a directory /run/exos-<name> that nothing else uses.";
+
   # Run the test-only registration after OTP boots. Keep the production
   # ExecStart, service account, restart policy and socket unchanged.
   inspectionArgs = pkgs.writeText "inspection.vm.args" ''
     -eval "'Elixir.Code':eval_file(atom_to_binary('${./inspection.exs}'))."
   '';
 in
+assert refusals { } == [ ];
+assert refusals (made "/run/exos-checkpoint-key/public.key") == [ ];
+assert refusals (made "/run/exos-public/checkpoint") == [ ];
+assert refusals { checkpointKey.create = true; } == [ noKeyFile ];
+assert refusals { checkpointKey.create = true; checkpointKeyFile = "${release}/checkpoint.der"; } == [ noKeyFile ];
+assert refusals (made "/var/lib/exos-key/public.key") == [ notItsOwn ];
+assert refusals (made "/run/public.key") == [ notItsOwn ];
+assert refusals (made "/run/exos/public.key") == [ notItsOwn ];
+assert refusals (made "/run/exos-public/../systemd/public.key") == [ notItsOwn ];
+assert refusals (made "/run/exos-taken/public.key") == [ notItsOwn ];
+assert refusals (made "/run/exos-listed/public.key") == [ notItsOwn ];
+# The release needs a directory of its own beside the public key.
+assert refusals (made (configured (made "/run/exos-public/checkpoint")).systemd.services.exos-checkpoint-key.environment.RELEASE_TMP) == [ notItsOwn ];
+assert refusals (made "/run/exos-key/public.key" // { checkpointKeyFile = "/run/exos-key/checkpoint.der"; }) == [ notItsOwn ];
+
 pkgs.testers.runNixOSTest {
   name = "exos-service";
 
   nodes.machine = {
     imports = [ ../modules/exos.nix ./seed.nix ];
     services.exos.enable = true;
+    services.exos.checkpointKeyFile = "/var/lib/exos-key/checkpoint.der";
+    services.exos.checkpointKey.create = true;
+    # The deployment makes the directory, but no key.
+    systemd.tmpfiles.rules = [ "d /var/lib/exos-key 0700 root root -" ];
     systemd.services.exos.environment.RELEASE_VM_ARGS = "${inspectionArgs}";
     virtualisation.qemu.options = [
       "-device virtio-serial-pci,id=exchange"
@@ -63,6 +115,23 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("exos.service")
     machine.wait_until_succeeds("journalctl -b -u exos | grep 'Starting ExOS '")
     machine.succeed("test \"$(stat -c '%U:%G %a' /var/lib/exos)\" = 'exos:exos 700'")
+
+    key_unit = "exos-checkpoint-key.service"
+    private_key = "/var/lib/exos-key/checkpoint.der"
+    public_key = "/run/exos-checkpoint-key/public.key"
+
+    def digest(path: str) -> str:
+        return machine.succeed(f"sha256sum < {path}").split()[0]
+
+    with subtest("A missing checkpoint key is made before ExOS starts, and only root can read it"):
+        t.assertEqual(machine.succeed(f"stat -c '%U:%G %a %s' {private_key}").strip(), "root:root 400 54")
+        t.assertEqual(machine.succeed(f"stat -c '%U:%G %a %s' {public_key}").strip(), "root:root 444 1952")
+        t.assertEqual(machine.succeed("ls -A /var/lib/exos-key").split(), ["checkpoint.der"])
+        t.assertEqual(machine.succeed(f"journalctl -b -u {key_unit} | grep -c 'Made a new key'").strip(), "1")
+        for user in ("agent", "exos"):
+            machine.succeed(f"runuser -u {user} -- cat {public_key} > /dev/null")
+            machine.fail(f"runuser -u {user} -- cat {private_key}")
+        keys = digest(private_key), digest(public_key)
 
     with subtest("The packaged runtime provides ML-KEM-768 and ML-DSA-65"):
         machine.succeed(
@@ -221,6 +290,8 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_unit("exos.service")
         machine.wait_until_succeeds(f"test -S {socket}")
         t.assertNotEqual(previous, machine.succeed(boot).strip())
+        t.assertEqual((digest(private_key), digest(public_key)), keys)
+        machine.fail(f"journalctl -b -u {key_unit} | grep 'new key'")
         machine.succeed("test -s /var/lib/git-test/exos.db && test -s /var/lib/git-test/seed.json")
         # The existing restart phase also checks grant revocation and rollback
         # after the gateway and operator have verified the original state.
@@ -361,5 +432,62 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(f"test -S {socket}", timeout=30)
         repaired = inspect_service("operator repair")
         t.assertEqual(len({baseline, restarted, repaired}), 3)
+
+    with subtest("The public key file verifies a checkpoint"):
+        machine.succeed("${probe} checkpoint " + socket)
+
+    def start_without_key(status: int, reason: str) -> None:
+        """The step fails, so ExOS does not start and there is no public key."""
+        machine.succeed(f"systemctl stop exos.service {key_unit}; systemctl reset-failed")
+        machine.succeed(f"journalctl -u {key_unit} --cursor-file=/run/exos-key.cursor > /dev/null")
+        machine.fail("systemctl start exos.service")
+        t.assertEqual(machine.succeed(f"systemctl show -P ExecMainStatus {key_unit}").strip(), str(status))
+        t.assertEqual(machine.succeed("systemctl show -P ActiveState exos.service").strip(), "inactive")
+        machine.succeed(f"test ! -e {public_key} && test ! -e {socket}")
+        if reason:
+            machine.wait_until_succeeds(
+                f"journalctl -u {key_unit} --cursor-file=/run/exos-key.cursor | grep -F '{reason}'", timeout=15
+            )
+
+    with subtest("ExOS stays off with a damaged key, and the file is unchanged"):
+        machine.succeed(f"install -m 0400 {private_key} /run/exos-test-key")
+        for damage, repair, reason in [
+            (f"truncate -s 53 {private_key}", f"cat /run/exos-test-key > {private_key}", "wrong_size"),
+            (f"chown exos {private_key}", f"chown root {private_key}", "wrong_owner"),
+        ]:
+            machine.succeed(damage)
+            described = f"stat -c '%i %U %a %s %Y %Z' {private_key}"
+            damaged = machine.succeed(described), digest(private_key)
+            start_without_key(65, reason)
+            t.assertEqual((machine.succeed(described), digest(private_key)), damaged)
+            machine.succeed(repair)
+
+    with subtest("A missing directory is no damaged key, and is not made"):
+        machine.succeed("mv /var/lib/exos-key /var/lib/exos-key-away")
+        start_without_key(1, "Could not check the directory of the key: enoent.")
+        machine.succeed("test ! -e /var/lib/exos-key && mv /var/lib/exos-key-away /var/lib/exos-key")
+
+    with subtest("A crash of the step leaves no dump"):
+        dumps = (
+            "find / -xdev '(' -name '*crash.dump*' -o -path '/var/lib/systemd/coredump/*' ')' "
+            "-printf '%p %T@\\n' | sort"
+        )
+        before = machine.succeed(dumps)
+        dropin = f"/run/systemd/system/{key_unit}.d/90-test-crash.conf"
+        machine.succeed(f"mkdir -p $(dirname {dropin})")
+        for program, status in [("${crash "~c\"crash\""}", 1), ("${crash ":abort"}", 6)]:
+            machine.succeed(
+                f"printf '%s\\n' '[Service]' 'ExecStart=' 'ExecStart={program}' > {dropin} && systemctl daemon-reload"
+            )
+            start_without_key(status, "")
+        t.assertEqual(machine.succeed(dumps), before)
+        machine.succeed(f"unlink {dropin} && systemctl daemon-reload")
+
+    with subtest("The same key signs again after the repair"):
+        machine.succeed("systemctl reset-failed; systemctl start exos.service")
+        machine.wait_until_succeeds(f"test -S {socket}", timeout=30)
+        inspect_service("key repair")
+        t.assertEqual((digest(private_key), digest(public_key)), keys)
+        machine.succeed("${probe} checkpoint " + socket)
   '';
 }

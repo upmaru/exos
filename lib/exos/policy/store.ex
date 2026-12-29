@@ -112,7 +112,9 @@ defmodule ExOS.Policy.Store do
       _ -> @unavailable
     end
   rescue
-    _ -> @unavailable
+    exception ->
+      Logger.error("Policy read failed with #{inspect(exception.__struct__)}")
+      @unavailable
   catch
     :exit, _ -> @unavailable
   end

@@ -7,12 +7,14 @@ defmodule ExOS.Provider.UploadTest do
 
   Task 2.7 of `add-routed-workload-providers`: a request whose body is refused or never ends
   has one outcome.
+
+  Task 2.8 there: uploads while the provider has no reader key, or cannot write outcomes.
   """
   use ExUnit.Case, async: true
   import ExOS.Provider.Fixture
   import ExOS.Provider.UploadFixture
   import ExUnit.CaptureLog
-  alias ExOS.Provider.{Bundle, Listener}
+  alias ExOS.Provider.{Bundle, Listener, Outcomes, Server}
   alias ExOS.SealReader
 
   @vector "../../../test/fixtures/gateway-assertion-v1.json"
@@ -65,6 +67,11 @@ defmodule ExOS.Provider.UploadTest do
         {:more, part, conn} -> body(conn, read <> part)
       end
     end
+  end
+
+  defmodule StepBackend do
+    @moduledoc "Does what the test says, in the request process."
+    def init(req, run), do: {:ok, run.(req), run}
   end
 
   setup_all do
@@ -342,7 +349,6 @@ defmodule ExOS.Provider.UploadTest do
     submission = admitted(provider)
     full = :crypto.strong_rand_bytes(300_000)
 
-    # The room of a served upload is free again when its connection has ended.
     assert "HTTP/1.1 200" <> _ = exchange(context, 1, full, [])
     assert too_much(context, full <> "x")
     assert "HTTP/1.1 200" <> _ = exchange(context, 1, full, [])
@@ -352,8 +358,7 @@ defmodule ExOS.Provider.UploadTest do
     client = connect(provider.socket)
     :ok = :gen_tcp.send(client, binary_part(wire, 0, byte_size(wire) - 100))
     # Another upload meanwhile could take the room from it.
-    options = :ranch.get_protocol_options(Module.concat(provider.name, Listener))
-    eventually(fn -> :atomics.get(options.cowboy.exos_uploads.staged, 1) > 290_000 end)
+    eventually(fn -> staged(provider) > 290_000 end)
     assert too_much(context, :binary.copy("x", 65_537))
     # A body that waits in memory needs none of it.
     assert {200, _} = upload(context, :binary.copy("x", 65_536))
@@ -363,6 +368,91 @@ defmodule ExOS.Provider.UploadTest do
     # Its room comes back when its connection ends.
     :gen_tcp.close(client)
     eventually(fn -> match?({200, _}, upload(context, full)) end)
+  end
+
+  describe "the room of an upload" do
+    @describetag :capture_log
+    @size 300_000
+
+    test "is free before its handler has the last byte", context do
+      test = self()
+
+      context =
+        stepping(context, fn req ->
+          {:ok, _, req} = :cowboy_req.read_body(req, %{length: :infinity})
+          req = :cowboy_req.reply(200, req)
+          send(test, {:answered, self()})
+          # The client has its answer, and this request has not ended.
+          receive do: (:end -> req)
+        end)
+
+      # Each needs all of the room. The connections stay open.
+      requests =
+        for sequence <- 1..3 do
+          client = connect(context.socket)
+          body = :crypto.strong_rand_bytes(@size)
+          :ok = :gen_tcp.send(client, routed(context, sequence, body, []))
+          assert {"HTTP/1.1 200" <> _, ""} = read_head(client)
+          assert_receive {:answered, handler}, 5_000
+          assert staged(context) == 0
+          {client, handler}
+        end
+
+      for {client, handler} <- requests do
+        assert Process.alive?(handler)
+        send(handler, :end)
+        assert read_to_end(client) == ""
+      end
+
+      assert staged(context) == 0
+    end
+
+    test "comes back exactly once, however its request ends", context do
+      part = &({:more, _, _} = :cowboy_req.read_body(&1, %{length: 100_000}))
+      all = &({:ok, <<_::binary-size(@size)>>, _} = :cowboy_req.read_body(&1, %{length: @size}))
+      reply = &:cowboy_req.reply(200, &1)
+      crash = fn _ -> exit(:crash) end
+      wait = fn _ -> Process.sleep(:infinity) end
+
+      cases = [
+        # The name, what the handler reads, what is still taken then, and how it ends.
+        {"nothing read, answered", [], @size, reply},
+        {"nothing read, crashed", [], @size, crash},
+        {"nothing read, connection closed", [], @size, wait},
+        {"a part read, answered", [part], @size, reply},
+        {"a part read, crashed", [part], @size, crash},
+        {"a part read, connection closed", [part], @size, wait},
+        {"all read, answered", [part, part, all_rest()], 0, reply},
+        {"all read, crashed", [all], 0, crash},
+        {"all read, connection closed", [all], 0, wait},
+        # With a request that does not know that its body has been read.
+        {"all read, asked again", [all, &({:ok, "", _} = :cowboy_req.read_body(&1))], 0, reply}
+      ]
+
+      for {name, reads, taken, finish} <- cases do
+        test = self()
+
+        context =
+          stepping(context, fn req ->
+            for read <- reads, do: read.(req)
+            send(test, {:read, req.pid, self()})
+            receive do: (:finish -> finish.(req))
+          end)
+
+        client = connect(context.socket)
+        body = :crypto.strong_rand_bytes(@size)
+        :ok = :gen_tcp.send(client, routed(context, 1, body, []))
+        assert_receive {:read, connection, handler}, 5_000
+        assert staged(context) == taken, name
+        [connection, handler_ref] = Enum.map([connection, handler], &Process.monitor/1)
+        send(handler, :finish)
+        # Otherwise the request ends first. Cowboy keeps the connection after a crash.
+        if finish != wait, do: assert_receive({:DOWN, ^handler_ref, _, _, _}, 5_000, name)
+        :gen_tcp.close(client)
+        assert_receive {:DOWN, ^connection, _, _, _}, 5_000, name
+        assert staged(context) == 0, name
+      end
+    end
   end
 
   test "a file has no name while its body is still arriving", context do
@@ -466,12 +556,76 @@ defmodule ExOS.Provider.UploadTest do
       assert "HTTP/1.1 403" <> _ = exchange(context, 9_007_199_254_740_991, "body", key: nil)
       ended(context, 9_007_199_254_740_991, 403)
     end
+
+    @tag :capture_log
+    test "is refused at the head is not asked for", context do
+      assert {403, "admission_required"} = ask(context, nil)
+      put_reader(context, context.observer, nil)
+      assert {503, "reader_key_unavailable"} = ask(context, 1)
+      context = ended(context, 1, 503)
+
+      {public, _} = SealReader.keypair()
+      put_reader(context, context.observer, public)
+      fill(context, 2)
+      assert {503, "storage_low"} = ask(context, 3)
+
+      assert staged(context) == 0
+      refute_received :started
+    end
+
+    @tag :capture_log
+    test "is refused after it arrived gives its room back", context do
+      upload = almost(context, 1)
+      put_reader(context, context.observer, nil)
+      assert {503, "reader_key_unavailable"} = finish(upload)
+      assert staged(context) == 0
+      context = ended(context, 1, 503)
+
+      {public, _} = SealReader.keypair()
+      put_reader(context, context.observer, public)
+      upload = almost(context, 2)
+      fill(context, 3)
+      assert {503, "storage_low"} = finish(upload)
+      assert staged(context) == 0
+      refute_received :started
+
+      # Both outcomes are in the gap, and then uploads go on.
+      change(context, "DROP TRIGGER full")
+      assert {200, _} = upload(context, :crypto.strong_rand_bytes(100_000))
+      {gap, _} = acknowledge_frame(context.observer)
+      assert %{"type" => "gap", "first_sequence" => 2, "last_sequence" => 3, "count" => 2} = gap
+    end
+  end
+
+  test "a large upload needs no room for sealed content, and a short one is served without",
+       context do
+    # Not even one byte fits when it is sealed.
+    opts = [routed: {CowboyBackend, self()}, streamed_bodies: 300_000, content_limit: 1_000]
+    context = Map.merge(context, with_key(provider([], opts)))
+    large = :crypto.strong_rand_bytes(65_537)
+    sha256 = Base.encode16(:crypto.hash(:sha256, large), case: :lower)
+
+    cases = [
+      {"body", %{"length" => 4, "omitted" => "over_limit"}},
+      {large, %{"length" => 65_537, "sha256" => sha256}}
+    ]
+
+    for {{body, request}, sequence} <- Enum.with_index(cases, 1), reduce: context do
+      context ->
+        assert "HTTP/1.1 200" <> _ = exchange(context, sequence, body, [])
+        assert_received {:committed, ^body, _}
+        {record, observer} = acknowledge_frame(context.observer)
+        assert %{"sequence" => ^sequence, "status" => 200, "request" => ^request} = record
+        assert record["response"] == %{"length" => 0}
+        %{context | observer: observer}
+    end
   end
 
   test "a refusal is still sent when its outcome cannot be reported, and no body is logged",
        context do
+    name = make_ref()
     provider = [outcomes: :no_such_store]
-    socket = listener(routed: {CowboyBackend, self()}, provider: provider)
+    socket = listener(name: name, routed: {CowboyBackend, self()}, provider: provider)
     context = Map.put(context, :socket, socket)
     # Without a store no change gets this far.
     opts = [method: "GET"] ++ inline(context, "secreT")
@@ -487,6 +641,8 @@ defmodule ExOS.Provider.UploadTest do
         :ok = :gen_tcp.send(client, binary_part(wire, 0, byte_size(wire) - 1))
         :ok = :gen_tcp.shutdown(client, :write)
         assert read_to_end(client) == ""
+        # This client ended its connection itself, and the SDK reports only after that.
+        eventually(fn -> :ranch.procs(name, :connections) == [] end)
       end)
 
     assert [_, _, _] = String.split(log, "The outcome of request 4211 could not be reported.")
@@ -530,6 +686,68 @@ defmodule ExOS.Provider.UploadTest do
     end
   end
 
+  # A provider with room for one upload of `@size`, whose handler is `run`.
+  defp stepping(context, run) do
+    opts = [routed: {StepBackend, run}, streamed_bodies: @size]
+    Map.merge(context, with_key(provider([], opts)))
+  end
+
+  defp all_rest, do: &({:ok, _, _} = :cowboy_req.read_body(&1, %{length: :infinity}))
+
+  # What all uploads together have on the disk.
+  defp staged(provider) do
+    options = :ranch.get_protocol_options(Module.concat(provider.name, Listener))
+    :atomics.get(options.cowboy.exos_uploads.staged, 1)
+  end
+
+  # Sends the head of an upload that waits for permission, and reads the refusal.
+  defp ask(context, sequence) do
+    admission = if sequence, do: [{"exos-journal-sequence", "#{sequence}"}], else: []
+    [head | _] = wire(context, "body", headers: [{"expect", "100-continue"} | admission])
+    client = connect(context.socket)
+    :ok = :gen_tcp.send(client, head)
+    refusal(client)
+  end
+
+  # An upload on the disk of which only the last byte is missing.
+  defp almost(context, sequence) do
+    wire = context |> routed(sequence, :crypto.strong_rand_bytes(100_000), [])
+    wire = IO.iodata_to_binary(wire)
+    client = connect(context.socket)
+    :ok = :gen_tcp.send(client, binary_part(wire, 0, byte_size(wire) - 1))
+    eventually(fn -> staged(context) > 65_536 end)
+    {client, binary_part(wire, byte_size(wire), -1)}
+  end
+
+  # The outcome is reported before the SDK ends the connection.
+  defp finish({client, last}) do
+    :ok = :gen_tcp.send(client, last)
+    {status, error} = open_answer(client)
+    assert read_to_end(client) == ""
+    {status, error["code"]}
+  end
+
+  defp refusal(client) do
+    {status, error} = answer(client)
+    {status, error["code"]}
+  end
+
+  # Writes to the store fail as they do on a full disk. The outcome of `sequence` shows it.
+  defp fill(provider, sequence) do
+    change(
+      provider,
+      "CREATE TRIGGER full BEFORE INSERT ON outcomes BEGIN SELECT RAISE(ABORT, 'full'); END"
+    )
+
+    assert {:error, :not_stored} = Outcomes.report(Server.outcomes(provider.name), sequence, 200)
+  end
+
+  defp change(provider, sql) do
+    {:ok, db} = Exqlite.Sqlite3.open(Path.join(provider.directory, "outcomes.sqlite3"))
+    :ok = Exqlite.Sqlite3.execute(db, sql)
+    :ok = Exqlite.Sqlite3.close(db)
+  end
+
   # Refused with core's form of the error, before any handler started.
   defp refused(context, body, opts) do
     {403, error} = upload(context, body, opts)
@@ -553,10 +771,20 @@ defmodule ExOS.Provider.UploadTest do
         else: opts
 
     :ok = :gen_tcp.send(client, wire(context, body, opts))
+    answer(client)
+  end
+
+  defp answer(client) do
+    answer = open_answer(client)
+    :gen_tcp.close(client)
+    answer
+  end
+
+  # The connection stays open.
+  defp open_answer(client) do
     {"HTTP/1.1 " <> <<status::binary-size(3), _::binary>> = head, rest} = read_head(client)
     [size] = Regex.run(~r/content-length: (\d+)/, head, capture: :all_but_first)
     answer = read(client, rest, String.to_integer(size))
-    :gen_tcp.close(client)
     {String.to_integer(status), answer != "" && Jason.decode!(answer)["error"]}
   end
 

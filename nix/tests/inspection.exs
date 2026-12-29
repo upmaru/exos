@@ -8,5 +8,10 @@ Application.put_env(:exos, ExOS.Executions, %{
   {"macus", "owner", "exos-test"} => %{read_own: true, submit: [{"system.sample", "2", %{}}]}
 })
 
+# The owner may also read a checkpoint.
+Application.put_env(:exos, ExOS.Capability.Audit, %{
+  {"macus", "owner", "exos-test"} => ["journal.read"]
+})
+
 :ok = ExOS.Capability.Registry.register(ExOS.Inspection.Host)
 IO.puts("ExOS test inspection ready")

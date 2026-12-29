@@ -344,9 +344,11 @@ defmodule ExOS.Provider.Operations do
   defp admitted(config, envelope, body) do
     digest = fn -> config.handler.digest(body["operation_id"], body["plan"]) end
 
-    if Work.within(Envelope.remaining(envelope), digest) == {:ok, envelope.plan_digest},
-      do: :ok,
-      else: {:error, :plan_not_admitted}
+    case Work.within(Envelope.remaining(envelope), digest) do
+      {:ok, digest} when digest == envelope.plan_digest -> :ok
+      {:error, :timeout} -> {:error, :deadline_exceeded}
+      _ -> {:error, :plan_not_admitted}
+    end
   end
 
   defp restricted(items) when is_list(items) and length(items) <= @max_restricted do

@@ -233,7 +233,7 @@ defmodule ExOS.GovernedWriteCase do
     case Elixir.Registry.lookup(Pending.Names, id) do
       [{pid, _}] ->
         ref = Process.monitor(pid)
-        assert_receive {:DOWN, ^ref, _, _, _}, 2_000
+        assert_receive {:DOWN, ^ref, _, _, _}, 15_000
 
       [] ->
         :ok

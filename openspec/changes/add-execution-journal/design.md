@@ -118,9 +118,18 @@ Incus doesn't replay events. If the follower disconnects, ExOS appends a `journa
 | --- | --- |
 | `GET /journal?after={sequence}` | Return journal entries the caller may read, metadata only, in sequence order. |
 | `GET /journal/{sequence}/content` | Return the sealed content of one entry to a caller with a content-read grant for it. |
-| `GET /journal/checkpoint` | Return the latest signed checkpoint. |
+| `GET /journal/checkpoint` | Sign and return a checkpoint for an operator on the host. |
 
 Metadata visibility follows `add-governed-incus-providers`: a submitter reads entries for their own executions, an assigned approver reads the approval request, and an operator read grant reads every entry on the target, including `ungoverned_change`, `policy` and `journal` entries. Content needs a separate `journal.content.read` grant, except for the preview of a governed write that an approver can decide now. A submitter holds it for their own requests and results by default. Owner grants can give it to the owner's principals, and agents can't give it to themselves or to each other. ExOS returns sealed bytes only. The gateway decrypts them after ExOS has authorized the read, and returns plaintext only to that caller.
+
+**A reader for the host ID gets the whole chain.** A gateway that keeps checkpoints must read every entry, because a chain with gaps cannot be verified. So an operator reader whom the policy names for the host ID may get a checkpoint and read the metadata of every entry: those of every target and those that belong to none.
+
+- Every document of the policy has to name the reader, like for any other right. The right ends when one of them stops, and while the policy is not in force.
+- It adds no sealed content. Where the caller also has the content grant, that grant covers what it covered without this name.
+- A reader named only for a target keeps that view. It gets no checkpoint and no entry without a target. If a target has the host's ID, the name covers both.
+- If the policy cannot be read, ExOS answers a caller on the host ID with an error, also one whom host configuration names. A page with fewer entries would look like an altered chain.
+
+*Rejected: the same view for an operator whom only host configuration names.* That would widen existing grants. The policy can name the same caller.
 
 A gateway may open less than ExOS allows. Macus [opens only the preview of a request that waits for the owner's decision](https://github.com/upmaru/macus/blob/ac2d7a1bec78b1199ec5bf393d5dc3425ffb8528/openspec/changes/route-workloads-through-exos/design.md#15-opening-sealed-content). It does so on its server, for the owner's command line, and never for an agent or in its app. It does not sign `journal.content.read`. Opening inputs and results for the owner needs a later change in Macus.
 

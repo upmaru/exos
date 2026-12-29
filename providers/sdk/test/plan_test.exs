@@ -8,8 +8,6 @@ defmodule ExOS.Provider.PlanTest do
     do:
       request(provider.socket, "POST", "/provider/plans", envelope(headers), plan_body(overrides))
 
-  defp soon(ms), do: [{"exos-deadline", "#{System.system_time(:millisecond) + ms}"}]
-
   test "a plan is returned with its digest, effects and the guard to submit under" do
     provider = provider()
     assert {200, _, body} = plan(provider)
@@ -113,11 +111,16 @@ defmodule ExOS.Provider.PlanTest do
       Process.sleep(:infinity)
     end
 
-    assert {504, _, %{"error" => %{"kind" => "deadline_exceeded"}}} =
-             plan(provider(prepare: slow), %{}, soon(200))
+    provider = provider(prepare: slow)
 
-    assert_received {:planner, pid}
-    refute Process.alive?(pid)
+    {_, planner} =
+      past_deadline(:planner, fn soon ->
+        # The same answer if planning has not even started.
+        assert {504, _, %{"error" => %{"kind" => "deadline_exceeded"}}} =
+                 plan(provider, %{}, soon)
+      end)
+
+    refute Process.alive?(planner)
   end
 
   test "a crash is answered and logged without the request's contents" do

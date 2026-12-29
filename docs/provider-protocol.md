@@ -75,7 +75,7 @@ The provider writes a receipt to disk before it calls the backend. The receipt I
 | `indeterminate` | The backend may have taken effect. |
 
 - **A repeat gets the receipt.** The same step with other content is a conflict.
-- **A passed deadline** ends the call and leaves `indeterminate`. A caller that disconnects ends nothing.
+- **A passed deadline** ends the call and leaves `indeterminate`. If it passes while the request is still being checked, the answer is `504 deadline_exceeded` and nothing is claimed. A caller that disconnects ends nothing.
 - **The provider follows an `accepted` receipt itself** and stores the end, also if nobody reads the receipt. It asks the backend again until the end is known, and it goes on after its own restart. This only reads from the backend, and does not count against the limit on work.
 - **After a restart** a `claimed` receipt is `indeterminate`. Reading a receipt that has a native reference asks the backend about it and can still resolve it. Nothing is submitted again.
 - **A new target, generation or contract version** does not resolve older receipts, and the provider does not follow them. They can still be read, and stay as they were. Resolve open ones before changing the binding.
@@ -145,6 +145,7 @@ What someone types at a password prompt is part of a terminal, and therefore in 
 | Reason | When |
 | --- | --- |
 | `client_closed` | The client ended first, and there was nothing more for it after that |
+| `output_lost` | The client did not take all that the provider had for it. It was gone, or it did not read the last bytes in time |
 | `backend_closed` | Any other connection that ended by itself |
 | `reader_key_withdrawn` | The reader key was withdrawn. A connection that only reports stays open |
 | `provider_stopped` | The provider was stopped |
@@ -152,6 +153,8 @@ What someone types at a password prompt is part of a terminal, and therefore in 
 | Another one | The provider closed it with `ExOS.Provider.Server.close(name, sequence, "certificate_revoked")` |
 
 **`client_closed` and `backend_closed` are a best guess.** A client can end its input and still wait for output. With `echo x | docker run -i`, the client ends its input first, and the container answers and ends later, so the reason is `backend_closed`. If the command prints nothing after its input ended, the reason is `client_closed`, although nobody left. On a WebSocket a close frame counts as the end.
+
+**What a side wrote before it closed still reaches the other side**, also if the other side sends something meanwhile. For this the connection stays open for up to 30 seconds (`:flush_ms`) after one side is gone. If the client has not taken everything by then, or is gone itself, the reason is `output_lost`. `sent` then counts the last bytes that could not be delivered, but not what the SDK had not read yet. Nobody can see whether a client that took the bytes also used them.
 
 **A part ends** at 64 KiB, one minute after its first byte (`:part_ms`), or with the connection. Until then its bytes are only in the provider's memory, so a kill loses up to a minute. Opened, it is a list of pieces, each with 1 byte for the direction (0 from the client, 1 to the client), the Unix time in milliseconds as 8 bytes, the length as 4 bytes, both big-endian, and the bytes. Bytes of one direction within a second are one piece.
 
@@ -241,7 +244,17 @@ The assertion of a routed request [binds its body](../openspec/changes/define-ga
 
 Anything else is refused with `403 body_integrity`, also a body without an assertion. An upload that cannot be stored is refused with `503 storage_low`. Both have the form of core's own errors. The handler does not run.
 
-**Streamed bodies are refused by default**, by core and by the SDK, until upmaru/exos#71 has passed. The SDK then takes them with the option `:streamed_bodies`, for example `streamed_bodies: 20_000_000_000`. This is the most bytes that all uploads together may have in the state directory, so it is also the largest upload. The receipts and outcomes are in the same directory. Choose a value that leaves the disk room for them.
+**Streamed bodies are refused by default**, by core and by the SDK. The operator turns them on for one provider:
+
+```nix
+services.exos.providers.exos-example.uploadMiB = 20480;
+```
+
+This is the most that all uploads together may have in the state directory, so it is also the largest upload. The receipts and outcomes are in the same directory, and the outcomes can have [64 MiB of sealed bodies](#sealed-bodies) and parts of terminals. Choose a value that leaves the disk room for them, because nothing reserves it. A body of at most 64 KiB waits in memory and does not count. An upload counts until its handler has read it to the end, or until its request ends.
+
+The provider reads the limit from `EXOS_PROVIDER_UPLOAD_MIB` and passes it to the SDK in bytes, with the option `:streamed_bodies`. Its package says so with `passthru.exosUploads = true`. NixOS refuses `uploadMiB` for an enabled provider with any other package, because core would then admit uploads that the provider refuses. The Incus provider does not take uploads yet.
+
+Core admits streamed bodies as soon as one enabled provider has a limit, and a provider without one refuses them itself. Turn them on only for a provider that has passed a check like [the one for the SDK](#checks), with uploads that the gateway wrote.
 
 Core's own requests under `/provider/` have no assertion. Their body needs a `content-length` and is not checked.
 
@@ -286,6 +299,7 @@ The unit runs `<package>/bin/exos_example start` with this environment:
 | `EXOS_PROVIDER_PEERS` | The user IDs of the clients, separated by commas |
 | `EXOS_PROVIDER_TARGET`, `EXOS_PROVIDER_GENERATION` | The binding |
 | `EXOS_PROVIDER_BUNDLE` | The directory of the manifest and the cassette. Not set for a provider without operations. |
+| `EXOS_PROVIDER_UPLOAD_MIB` | [`uploadMiB`](#bodies-of-routed-requests). Not set without a limit. |
 | `STATE_DIRECTORY`, `CREDENTIALS_DIRECTORY` | Set by systemd |
 
 The [test provider](../nix/tests/provider/lib/test_provider.ex) shows how to pass these to the SDK.
@@ -339,3 +353,5 @@ A provider keeps its operation contracts in code as one Tama operations profile 
 `mise run check` covers the SDK too. `mise run check:sdk` runs only its part. The tests use temporary sockets and scripted backends.
 
 The [VM test](../nix/tests/providers.nix) starts two providers on NixOS and checks from other users that they cannot connect. It also runs [activation](#activation-in-core) with the real core and test provider: a provider that hangs, stops, starts late or runs with another binding, two providers in conflict, disable and upgrade. It needs Linux with KVM: `nix build .#checks.x86_64-linux.providers`.
+
+[Another VM test](../nix/tests/upload-provider.nix) sends uploads that Macus wrote through the router and core to the test provider: `nix build .#checks.x86_64-linux.upload-provider`.

@@ -29,7 +29,7 @@ config :exos, ExOS.Web.Endpoint,
 config :exos, ExOS.Admission,
   max_lifetime_ms: 300_000,
   skew_ms: 30_000,
-  # Not before the packaged router and a provider passed upmaru/exos#71 together.
+  # The host turns this on when one of its providers takes uploads.
   streamed_bodies: false
 
 config :logger, :default_formatter,

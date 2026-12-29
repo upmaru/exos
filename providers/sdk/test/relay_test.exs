@@ -8,7 +8,8 @@ defmodule ExOS.Provider.RelayTest do
   import ExOS.Provider.Fixture
   import ExOS.Provider.UploadFixture, only: [inline: 2, key: 0, wire: 3]
   import ExUnit.CaptureLog
-  alias ExOS.Provider.{Body, Bundle, Frames, Outcomes, Routed, Server, Terminal}
+  alias ExOS.Provider.{Body, Bundle, Frames, Listener, Outcomes, Relay, Routed, Server}
+  alias ExOS.Provider.Terminal
   alias ExOS.SealReader
 
   @kept 65_536
@@ -183,6 +184,48 @@ defmodule ExOS.Provider.RelayTest do
       finish(connection)
       assert {%{"received" => %{"length" => 0}}, _} = closed(context, 1)
     end
+
+    # The connection may stay open for days.
+    test "does not keep the room of the upload that its request had", context do
+      context = start(context, streamed_bodies: 300_000)
+      body = :crypto.strong_rand_bytes(200_000)
+      {client, last} = upload(context, "/exec", 1, body)
+      :ok = :gen_tcp.send(client, last)
+      assert {"HTTP/1.1 101" <> _, ""} = read_head(client)
+      connection = Map.put(taken(), :client, client)
+      assert staged(context) == 0
+
+      {opened, context} = opened(context, 1, "transfer")
+      assert opened["request"] == %{"length" => 200_000, "sha256" => sha256(body)}
+      type(connection, "input")
+      print(connection, "output")
+      finish(connection)
+      {closed, _} = closed(context, 1)
+      # Nothing of the upload or its record counts as input of the connection.
+      assert closed["received"] == %{"length" => 5}
+      assert closed["sent"] == %{"length" => 6}
+    end
+  end
+
+  # An upload that asks for an upgrade and is on the disk, and its last byte.
+  defp upload(context, path, sequence, body) do
+    headers = [
+      {"connection", "Upgrade"},
+      {"upgrade", "tcp"},
+      {"exos-journal-sequence", "#{sequence}"}
+    ]
+
+    wire = context |> wire(body, path: path, headers: headers) |> IO.iodata_to_binary()
+    client = connect(context.socket)
+    :ok = :gen_tcp.send(client, binary_part(wire, 0, byte_size(wire) - 1))
+    eventually(fn -> staged(context) > @kept end)
+    {client, binary_part(wire, byte_size(wire), -1)}
+  end
+
+  # What all uploads together have on the disk.
+  defp staged(context) do
+    options = :ranch.get_protocol_options(Module.concat(context.name, Listener))
+    :atomics.get(options.cowboy.exos_uploads.staged, 1)
   end
 
   describe "the closing says" do
@@ -215,13 +258,45 @@ defmodule ExOS.Provider.RelayTest do
       assert {%{"reason" => "backend_closed"}, _} = closed(context.context, 1)
     end
 
-    test "client_closed if the client could not get it any more", context do
+    # Erlang has already closed the socket, for example because the 101 could not be written.
+    test "client_closed if the client was gone before the relay began", context do
+      name = context.context.name
+      client = connect(context.context.socket)
+      :gen_tcp.close(client)
+
+      info = %{
+        outcomes: Server.outcomes(name),
+        open: Module.concat(name, Open),
+        id: make_ref(),
+        sequence: 2,
+        kind: :transfer,
+        request: Body.counter(),
+        websocket: false,
+        directory: context.context.directory,
+        part_ms: 60_000,
+        flush_ms: 30_000
+      }
+
+      test = self()
+
+      spawn(fn ->
+        Relay.takeover(test, nil, client, :ranch_tcp, %{}, "", {Library, test, info})
+      end)
+
+      %{library: library} = taken()
+      {_, context} = opened(context.context, 2, "transfer")
+      assert read_to_end(library) == ""
+      :gen_tcp.close(library)
+      assert {%{"reason" => "client_closed"}, _} = closed(context, 2)
+    end
+
+    test "output_lost if the client was gone before it had everything", context do
       %{client: client, library: library} = context.connection
       :gen_tcp.close(client)
       assert read_to_end(library) == ""
       :ok = :gen_tcp.send(library, "output")
       assert read_to_end(library) == ""
-      assert {%{"reason" => "client_closed"}, _} = closed(context.context, 1)
+      assert {%{"reason" => "output_lost"}, _} = closed(context.context, 1)
     end
 
     test "backend_closed if the library is gone, with all that it wrote", context do
@@ -260,6 +335,167 @@ defmodule ExOS.Provider.RelayTest do
       assert {%{"reason" => "certificate_revoked"}, _} = closed(context.context, 1)
       assert_raise ArgumentError, fn -> Server.close(name, 1, "Not a reason") end
     end
+  end
+
+  # A write to a side that is gone fails, while the last bytes of that side still wait. The
+  # tests hold the relay's processes, so that it always comes to this order.
+  describe "what a side wrote before it closed" do
+    # Without the tag, the listener's own limit applies.
+    setup context,
+      do: {:ok, context: start(context, context |> Map.take([:flush_ms]) |> Map.to_list())}
+
+    for {path, kind} <- [{"/terminal", "terminal"}, {"/exec", "transfer"}, {"/events", "reports"}] do
+      test "reaches the client, although it types something more, on #{path}", context do
+        context = context.context
+        connection = connect_to(context, unquote(path), 1)
+        %{client: client, library: library, pid: pid} = connection
+        {_, context} = opened(context, 1, unquote(kind))
+        output = :crypto.strong_rand_bytes(300_000)
+        print(connection, output)
+
+        relay = relay(context, 1)
+        {to_client, last} = close_with_waiting(relay, library, 1)
+        send(pid, {:end, :normal})
+        :ok = :gen_tcp.send(client, "typed too late")
+        let_fail(relay, 0)
+        :erlang.resume_process(to_client)
+
+        assert read_to_end(client) == last
+        # A terminal has its parts first.
+        closed = context |> until(&(&1["event"] == "closed")) |> List.last()
+        assert closed["reason"] == "backend_closed"
+        assert closed["sent"]["length"] == 300_000 + byte_size(last)
+
+        if unquote(kind) != "terminal",
+          do: assert(closed["sent"]["sha256"] == sha256(output <> last))
+      end
+    end
+
+    test "reaches the library, although it has something more for the client", context do
+      context = context.context
+      connection = connect_to(context, "/exec", 1)
+      %{client: client, library: library} = connection
+      {_, context} = opened(context, 1, "transfer")
+      # So the relay copies already.
+      type(connection, "input")
+
+      relay = relay(context, 1)
+      {to_library, last} = close_with_waiting(relay, client, 0)
+      :ok = :gen_tcp.send(library, "output")
+      let_fail(relay, 1)
+      :erlang.resume_process(to_library)
+
+      assert read_to_end(library) == last
+      {closed, _} = closed(context, 1)
+      assert closed["received"]["length"] == byte_size("input" <> last)
+      assert closed["received"]["sha256"] == sha256("input" <> last)
+      # The output did not reach the client, and the closing does not hide it.
+      assert closed["reason"] == "output_lost"
+      # The library may finish what it got.
+      monitor = Process.monitor(connection.pid)
+      send(connection.pid, {:end, :normal})
+      assert_receive {:DOWN, ^monitor, _, _, :normal}, 5_000
+    end
+
+    @tag flush_ms: 50
+    test "does not keep the connection open for a client that never reads", context do
+      context = context.context
+      connection = connect_to(context, "/exec", 1)
+      {_, context} = opened(context, 1, "transfer")
+      # The client's side is full long before this has passed.
+      :ok = :gen_tcp.send(connection.library, String.duplicate("x", 20 * @mib))
+      send(connection.pid, {:end, :normal})
+      assert {%{"reason" => "output_lost"}, _} = closed(context, 1)
+      assert byte_size(read_to_end(connection.client)) < 20 * @mib
+    end
+
+    # The library's process stays, so only the failed write says that nobody is there.
+    @tag flush_ms: 50
+    test "does not keep it open after a failed write either", context do
+      context = context.context
+      connection = connect_to(context, "/exec", 1)
+      {_, context} = opened(context, 1, "transfer")
+      print(connection, "output")
+      relay = relay(context, 1)
+      # Never let go again, like one whose client does not read.
+      {_, _} = close_with_waiting(relay, connection.library, 1)
+      :ok = :gen_tcp.send(connection.client, "typed too late")
+      let_fail(relay, 0)
+      assert {%{"reason" => "output_lost"}, _} = closed(context, 1)
+      assert read_to_end(connection.client) == ""
+    end
+
+    @tag flush_ms: 50
+    test "does not keep it open for a library that never reads", context do
+      context = context.context
+      connection = connect_to(context, "/exec", 1)
+      {_, context} = opened(context, 1, "transfer")
+      type(connection, "input")
+      relay = relay(context, 1)
+      # Never let go again, like one whose library does not read.
+      {_, _} = close_with_waiting(relay, connection.client, 0)
+      :ok = :gen_tcp.send(connection.library, "output")
+      let_fail(relay, 1)
+      assert {%{"reason" => "output_lost"}, _} = closed(context, 1)
+      assert read_to_end(connection.library) == ""
+    end
+
+    test "is not missed by a client that only did not get a WebSocket's goodbye", context do
+      context = context.context
+      headers = [{"upgrade", "websocket"}]
+
+      for {bytes, sequence, reason} <- [
+            {unmasked(0x88, <<1000::16>>), 1, "client_closed"},
+            {unmasked(0x82, "file"), 2, "output_lost"},
+            # Only the header of a message, whose payload is still to come.
+            {<<0x82, 4>>, 3, "output_lost"},
+            {<<0x82>>, 4, "output_lost"}
+          ],
+          reduce: context do
+        context ->
+          connection = connect_to(context, "/ws", sequence, headers)
+          {_, context} = opened(context, sequence, "transfer")
+          :gen_tcp.close(connection.client)
+          assert read_to_end(connection.library) == ""
+          :ok = :gen_tcp.send(connection.library, bytes)
+          assert {%{"reason" => ^reason}, context} = closed(context, sequence)
+          context
+      end
+    end
+  end
+
+  # Writes 100,005 bytes and closes `socket`, while the relay has read only the first 5 of
+  # them. Returns the process that has the others before it, held, and all the bytes.
+  defp close_with_waiting(relay, socket, direction) do
+    :erlang.suspend_process(relay)
+    :ok = :inet.setopts(socket, sndbuf: 200_000)
+    first = "first"
+    :ok = :gen_tcp.send(socket, first)
+    copy = copying(relay, direction)
+    :erlang.suspend_process(copy)
+    rest = :crypto.strong_rand_bytes(100_000)
+    # This returns when the relay's end has all of them.
+    :ok = :gen_tcp.send(socket, rest)
+    :ok = :gen_tcp.close(socket)
+    {copy, first <> rest}
+  end
+
+  # Lets the relay go on until the bytes of `direction` could not be written.
+  defp let_fail(relay, direction) do
+    monitor = Process.monitor(copying(relay, direction))
+    :erlang.resume_process(relay)
+    assert_receive {:DOWN, ^monitor, _, _, _}, 5_000
+  end
+
+  # The process that waits until the held relay has recorded its bytes.
+  defp copying(relay, direction) do
+    found = fn ->
+      {:messages, messages} = Process.info(relay, :messages)
+      Enum.find_value(messages, fn m -> match?({:bytes, _, ^direction, _}, m) && elem(m, 1) end)
+    end
+
+    eventually(fn -> found.() != nil end)
+    found.()
   end
 
   describe "a WebSocket" do
@@ -745,6 +981,65 @@ defmodule ExOS.Provider.RelayTest do
     assert Outcomes.pending(outcomes(context)) == []
   end
 
+  # Both processes that copy have read something and wait until the relay has recorded it.
+  describe "while bytes wait to be recorded," do
+    setup context do
+      context = start(context)
+      connection = connect_to(context, "/terminal", 1)
+      {_, context} = opened(context, 1, "terminal")
+      type(connection, "typed")
+      print(connection, "printed")
+      {:ok, context: context, connection: connection}
+    end
+
+    test "a relay that crashes takes both copies with it", context do
+      %{context: context, connection: connection} = context
+      library = Process.monitor(connection.pid)
+
+      log =
+        capture_log(fn ->
+          end_waiting(context, connection, {:bytes, self(), :no_direction, "hunter2"})
+        end)
+
+      assert_receive {:DOWN, ^library, _, _, :shutdown}, 5_000
+      assert log =~ "The connection of request 1 could not be recorded."
+      for bytes <- ["hunter2", "password", "secret"], do: refute(log =~ bytes)
+      # What had passed is not known any more, so there is no closing.
+      eventually(fn -> Outcomes.pending(outcomes(context)) == [] end)
+    end
+
+    test "a relay that is killed takes both copies with it", context do
+      %{context: context, connection: connection} = context
+      log = capture_log(fn -> end_waiting(context, connection, :kill) end)
+      for bytes <- ["password", "secret"], do: refute(log =~ bytes)
+      eventually(fn -> Outcomes.pending(outcomes(context)) == [] end)
+    end
+
+    test "a connection that the provider closes takes both copies with it", context do
+      %{context: context, connection: connection} = context
+      end_waiting(context, connection, {:exos_close, "certificate_revoked"})
+      closed = context |> until(&(&1["event"] == "closed")) |> List.last()
+      assert closed["reason"] == "certificate_revoked"
+      assert closed["received"]["length"] == byte_size("typed")
+      assert closed["sent"]["length"] == byte_size("printed")
+    end
+  end
+
+  # Ends the relay with the message `first`, which it gets before the bytes, or kills it.
+  defp end_waiting(context, connection, first) do
+    relay = relay(context, 1)
+    :erlang.suspend_process(relay)
+    if first != :kill, do: send(relay, first)
+    :ok = :gen_tcp.send(connection.client, "password")
+    :ok = :gen_tcp.send(connection.library, "secret")
+    monitors = for pid <- [relay, copying(relay, 0), copying(relay, 1)], do: Process.monitor(pid)
+    if first == :kill, do: Process.exit(relay, :kill), else: :erlang.resume_process(relay)
+    for monitor <- monitors, do: assert_receive({:DOWN, ^monitor, _, _, _}, 5_000)
+    # What was not recorded was not passed on either.
+    assert read_to_end(connection.client) == ""
+    assert read_to_end(connection.library) == ""
+  end
+
   defp relay(context, sequence) do
     [{pid, _}] = Registry.lookup(Module.concat(context.name, Open), {:connection, sequence})
     pid
@@ -872,6 +1167,40 @@ defmodule ExOS.Provider.RelayTest do
     # From now on it does not have to try before each request.
     assert :sys.get_state(store).failing == false
     # The refusal has its outcome in the gap, and finding out has left no record.
+    {%{"type" => "gap", "first_sequence" => 2, "count" => 1}, context} = record(context)
+    {_, context} = opened(context, 3, "transfer")
+    finish(transfer)
+    {_, context} = closed(context, 3)
+    finish(connection)
+    assert {%{"sent" => %{"left_out" => %{"not_stored" => 4}}}, _} = closed(context, 1)
+  end
+
+  @tag :capture_log
+  test "a part that cannot be written also refuses an upload that was arriving", context do
+    context = start(context, part_ms: 20, streamed_bodies: 300_000)
+    connection = connect_to(context, "/terminal", 1)
+    {_, context} = opened(context, 1, "terminal")
+    {client, last} = upload(context, "/exec", 2, :crypto.strong_rand_bytes(200_000))
+
+    change(
+      context,
+      "CREATE TRIGGER broken BEFORE INSERT ON outcomes BEGIN SELECT RAISE(ABORT, 'full'); END"
+    )
+
+    print(connection, "lost")
+    store = outcomes(context)
+    eventually(fn -> :sys.get_state(store).failing end)
+    assert :sys.get_state(store).lost == nil
+    :ok = :gen_tcp.send(client, last)
+    assert read_to_end(client) =~ "storage_low"
+    refute_received {:called, "/exec"}
+    assert staged(context) == 0
+
+    change(context, "DROP TRIGGER broken")
+    {client, last} = upload(context, "/exec", 3, :crypto.strong_rand_bytes(200_000))
+    :ok = :gen_tcp.send(client, last)
+    assert {"HTTP/1.1 101" <> _, ""} = read_head(client)
+    transfer = Map.put(taken(), :client, client)
     {%{"type" => "gap", "first_sequence" => 2, "count" => 1}, context} = record(context)
     {_, context} = opened(context, 3, "transfer")
     finish(transfer)
