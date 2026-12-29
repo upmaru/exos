@@ -75,7 +75,7 @@ The provider writes a receipt to disk before it calls the backend. The receipt I
 | `indeterminate` | The backend may have taken effect. |
 
 - **A repeat gets the receipt.** The same step with other content is a conflict.
-- **A passed deadline** ends the call and leaves `indeterminate`. A caller that disconnects ends nothing.
+- **A passed deadline** ends the call and leaves `indeterminate`. If it passes while the request is still being checked, the answer is `504 deadline_exceeded` and nothing is claimed. A caller that disconnects ends nothing.
 - **The provider follows an `accepted` receipt itself** and stores the end, also if nobody reads the receipt. It asks the backend again until the end is known, and it goes on after its own restart. This only reads from the backend, and does not count against the limit on work.
 - **After a restart** a `claimed` receipt is `indeterminate`. Reading a receipt that has a native reference asks the backend about it and can still resolve it. Nothing is submitted again.
 - **A new target, generation or contract version** does not resolve older receipts, and the provider does not follow them. They can still be read, and stay as they were. Resolve open ones before changing the binding.
@@ -250,7 +250,7 @@ Anything else is refused with `403 body_integrity`, also a body without an asser
 services.exos.providers.exos-example.uploadMiB = 20480;
 ```
 
-This is the most that all uploads together may have in the state directory, so it is also the largest upload. The receipts and outcomes are in the same directory, and the outcomes can have [64 MiB of sealed bodies](#sealed-bodies) and parts of terminals. Choose a value that leaves the disk room for them, because nothing reserves it. A body of at most 64 KiB waits in memory and does not count.
+This is the most that all uploads together may have in the state directory, so it is also the largest upload. The receipts and outcomes are in the same directory, and the outcomes can have [64 MiB of sealed bodies](#sealed-bodies) and parts of terminals. Choose a value that leaves the disk room for them, because nothing reserves it. A body of at most 64 KiB waits in memory and does not count. An upload counts until its handler has read it to the end, or until its request ends.
 
 The provider reads the limit from `EXOS_PROVIDER_UPLOAD_MIB` and passes it to the SDK in bytes, with the option `:streamed_bodies`. Its package says so with `passthru.exosUploads = true`. NixOS refuses `uploadMiB` for an enabled provider with any other package, because core would then admit uploads that the provider refuses. The Incus provider does not take uploads yet.
 

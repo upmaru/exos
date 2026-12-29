@@ -5,7 +5,6 @@ defmodule ExOS.Provider.ReadTest do
   alias ExOS.Provider.{Digest, Receipts}
 
   defp error({status, _, %{"error" => %{"kind" => kind}}}), do: {status, kind}
-  defp soon(ms), do: [{"exos-deadline", "#{System.system_time(:millisecond) + ms}"}]
 
   # A read that tells the test where it runs and waits for its answer.
   defp waiting(test) do
@@ -38,12 +37,14 @@ defmodule ExOS.Provider.ReadTest do
   end
 
   test "reads leave the state directory as it was" do
+    slow = waiting(self())
+
     provider =
       provider(
         read: fn
           %{"name" => "refused"}, _ -> {:error, %{kind: "not_found", message: "none"}}
           %{"name" => "large"}, _ -> {:ok, %{"data" => String.duplicate("a", 60)}}
-          %{"name" => "slow"}, _ -> Process.sleep(:infinity)
+          %{"name" => "slow"} = input, context -> slow.(input, context)
           _, _ -> {:ok, %{"data" => "stored"}}
         end
       )
@@ -54,7 +55,8 @@ defmodule ExOS.Provider.ReadTest do
     assert {200, _, _} = read_thing(provider)
     assert error(read_thing(provider, input("refused"))) == {422, "read_refused"}
     assert error(read_thing(provider, input("large"))) == {422, "result_too_large"}
-    assert error(read_thing(provider, input("slow"), soon(100))) == {504, "deadline_exceeded"}
+    {answer, _} = past_deadline(:reader, &read_thing(provider, input("slow"), &1))
+    assert error(answer) == {504, "deadline_exceeded"}
     assert error(read_thing(provider, input(1))) == {422, "invalid_input"}
     assert state(provider) == before
 
@@ -144,8 +146,8 @@ defmodule ExOS.Provider.ReadTest do
 
   test "a read is stopped at its deadline" do
     provider = provider(read: waiting(self()))
-    assert error(read_thing(provider, %{}, soon(1_000))) == {504, "deadline_exceeded"}
-    assert_received {:reader, reader}
+    {answer, reader} = past_deadline(:reader, &read_thing(provider, %{}, &1))
+    assert error(answer) == {504, "deadline_exceeded"}
     refute Process.alive?(reader)
   end
 
