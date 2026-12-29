@@ -24,6 +24,9 @@ beamPackages.mixRelease rec {
     hash = "sha256-5LA63Mv59eN2ZIZCrzvrguknYzUe/BbA0IwSKwLXxFk=";
   };
 
+  # The release reads EXOS_PROVIDER_UPLOAD_MIB.
+  passthru.exosUploads = true;
+
   # The cassette and manifest come from the contracts in the release itself.
   postInstall = ''
     RELEASE_COOKIE=build RELEASE_DISTRIBUTION=none RELEASE_TMP="$TMPDIR" \

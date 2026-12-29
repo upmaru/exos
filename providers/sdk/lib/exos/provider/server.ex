@@ -14,7 +14,7 @@ defmodule ExOS.Provider.Server do
       signed record, and names the most bytes that all of them together may have in the
       state directory. The disk must have that much room besides the receipts and outcomes.
       One that does not fit is refused with `storage_low`. Without this option all are
-      refused, because no provider may take one before it passed upmaru/exos#71.
+      refused.
     * `:reports_only` - a function that gets the `:cowboy_req` of a routed request that asks
       for an upgrade, and says whether the client can only listen on that connection, as on
       `GET /1.0/events` of Incus. Such an upgrade is served without a reader key. Without

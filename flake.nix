@@ -33,6 +33,10 @@
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
           nixpkgsRevision = nixpkgs.rev;
         };
+        upload-provider = import ./nix/tests/upload-provider.nix {
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+          nixpkgsRevision = nixpkgs.rev;
+        };
         vz-image = import ./nix/tests/vz-image.nix {
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };

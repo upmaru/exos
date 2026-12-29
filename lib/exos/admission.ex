@@ -28,10 +28,11 @@ defmodule ExOS.Admission do
   Without a reader key a provider request that changes something is refused, because its
   query and bodies could not be recorded. Its assertion stays unused.
 
-  A streamed body is refused with `body_integrity` unless `:streamed_bodies` is set, which
-  waits for upmaru/exos#71. A context never takes one. If a provider may get one, the
-  answer has the public key that verified the assertion, because only the provider sees the
-  end record. A key that is withdrawn here is therefore withdrawn for every provider.
+  A streamed body is refused with `body_integrity` unless `:streamed_bodies` is set. The
+  host sets it if one of its providers takes uploads, and the others refuse them
+  themselves. A context never takes one. If a provider may get one, the answer has the
+  public key that verified the assertion, because only the provider sees the end record.
+  A key that is withdrawn here is therefore withdrawn for every provider.
   """
 
   alias ExOS.Admission.{Error, Routes}
