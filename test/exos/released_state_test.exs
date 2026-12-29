@@ -39,7 +39,10 @@ defmodule ExOS.ReleasedStateTest do
   end
 
   test "a version may be added, and changed until it is released", %{tmp_dir: tmp} do
+    # Not a record, so it may change.
+    write(tmp, "every-state.json", %{"1" => "a"})
     release(tmp, "v0.1.0")
+    write(tmp, "every-state.json", %{"1" => "b"})
     write(tmp, @core, %{"1" => "a", "2" => "b"})
     assert check(tmp) == {"The state versions of v0.1.0 are unchanged in 3 files.\n", 0}
     write(tmp, @core, %{"1" => "a", "2" => "c"})

@@ -23,7 +23,8 @@ case String.split(git.(newest), "\n", trim: true) do
   [tag | _] ->
     files =
       for file <- String.split(git.(["ls-tree", "-r", "--name-only", "--full-tree", tag]), "\n"),
-          file |> Path.basename() |> String.ends_with?("state.json"),
+          # `state.json` or `<name>.state.json`, and no other file that ends like it.
+          String.ends_with?("." <> Path.basename(file), ".state.json"),
           do: file
 
     problems =
