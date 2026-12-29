@@ -78,9 +78,9 @@ let
           The most that all uploads over 4 MiB or of unknown length may have together in the
           provider's state directory, in MiB. It is also the largest single one. The disk
           must have that much room besides the provider's receipts and outcomes, because
-          nothing reserves it. The outcomes can have 64 MiB of sealed bodies. With null the
-          provider refuses such uploads, and ExOS admits none if no enabled provider has a
-          limit.
+          nothing reserves it. The outcomes can have 64 MiB of sealed bodies and parts of
+          terminals. With null the provider refuses such uploads, and ExOS admits none if no
+          enabled provider has a limit.
 
           The provider has to read the limit. Its package says that it does with
           `passthru.exosUploads = true`. With another package, an enabled provider that has
