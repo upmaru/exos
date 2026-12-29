@@ -110,6 +110,7 @@ defmodule ExOS.Capability.Audit do
       "correlation_id" => context.correlation_id,
       "decision" => "allow"
     }
+    |> Map.merge(Map.get(context, :provider, %{}))
     |> link(context[:execution_id])
   end
 
@@ -156,28 +157,43 @@ defmodule ExOS.Capability.Audit do
 
   def finish_read(intent, outcome, _), do: finish(intent, outcome, :failed)
 
+  @doc false
+  # What became of a write after its intent, inside a write of the journal writer.
+  def progress(%Entry{kind: "capability_intent"} = intent, kind, fields, content) do
+    metadata = intent |> follow_up() |> Map.merge(fields)
+
+    intent
+    |> attrs(kind, metadata)
+    |> Map.put(:content, content)
+    |> append_and_project()
+  end
+
   defp outcome_attrs(intent, outcome) do
     metadata =
-      intent
-      |> Journal.metadata()
-      |> Map.take([
-        "operation_id",
-        "contract_version",
-        "correlation_id",
-        "approval_id",
-        "execution_id",
-        "policy"
-      ])
-      |> Map.put("intent_sequence", intent.sequence)
-      |> Map.put("code", code(outcome))
-      |> Map.merge(unsent(outcome))
+      intent |> follow_up() |> Map.put("code", code(outcome)) |> Map.merge(unsent(outcome))
 
     attrs(intent, "capability_outcome", metadata)
   end
 
+  # What every entry after an intent repeats of it.
+  defp follow_up(intent) do
+    intent
+    |> Journal.metadata()
+    |> Map.take([
+      "operation_id",
+      "contract_version",
+      "correlation_id",
+      "approval_id",
+      "execution_id",
+      "policy"
+    ])
+    |> Map.put("intent_sequence", intent.sequence)
+  end
+
   # Startup only. No registered handler exists yet and a journal intent alone
   # cannot prove whether its effect happened. Never replay the operation. An execution
-  # in `collecting` still gets its outcome from the output that is being collected.
+  # in `collecting` still gets its outcome from the output that is being collected, and a
+  # write that a provider may have got from the provider's receipt.
   @doc false
   def reconcile(collecting \\ []) do
     if Process.whereis(ExOS.DispatchWorkers) do
@@ -211,6 +227,7 @@ defmodule ExOS.Capability.Audit do
         where:
           intent.kind == "capability_intent" and intent.sequence > ^cursor and
             is_nil(outcome.sequence),
+        where: fragment("json_extract(?, '$.provider') IS NULL", intent.metadata),
         where:
           coalesce(fragment("json_extract(?, '$.execution_id')", intent.metadata), "") not in ^collecting,
         order_by: intent.sequence,
@@ -331,7 +348,7 @@ defmodule ExOS.Capability.Audit do
       entry
       |> Journal.metadata()
       |> Map.take(
-        ~w(correlation_id operation_id contract_version decision intent_sequence outcome_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery withheld execution_id policy policy_reason policy_layer project result submitted reason native_operation_id)
+        ~w(correlation_id operation_id contract_version decision intent_sequence outcome_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery withheld execution_id policy policy_reason policy_layer project result submitted reason provider native_operation_id)
       )
 
     entry

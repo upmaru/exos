@@ -3,6 +3,7 @@ defmodule ExOS.GovernedWriteCase do
   Governed writes through the signed routes, with the scripted provider of
   `ExOS.GovernedFixture`. `{:planned, _}` and `{:called, _, _}` count every contact with it.
   """
+  import ExOS.DataCase, only: [between_queries: 1]
   import ExOS.GatewayFixtures
   import ExUnit.Assertions
   import ExUnit.Callbacks
@@ -265,7 +266,8 @@ defmodule ExOS.GovernedWriteCase do
 
   @doc "What a start of ExOS does to the waiting writes, with a new key for the digests."
   def restart do
-    :ok = Elixir.Supervisor.terminate_child(ExOS.Supervisor, ExOS.Capability.Runtime)
+    stop = fn -> Elixir.Supervisor.terminate_child(ExOS.Supervisor, ExOS.Capability.Runtime) end
+    :ok = between_queries(stop)
     Approvals.create_plan_key()
     {:ok, _} = Elixir.Supervisor.restart_child(ExOS.Supervisor, ExOS.Capability.Runtime)
     :ok
