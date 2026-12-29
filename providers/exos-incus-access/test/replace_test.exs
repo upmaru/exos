@@ -87,6 +87,7 @@ defmodule ExOS.IncusAccess.ReplaceTest do
   describe "a stop after each step of" do
     # Right after the stop, and after the next start with the same list.
     defp survives(m, list, generation) do
+      has = follow(m, nil)
       saved = save(m)
       names = interrupted(m, 0, &put(&1, list))
 
@@ -107,13 +108,97 @@ defmodule ExOS.IncusAccess.ReplaceTest do
         assert given == nil or
                  given["client"] in for(entry <- entries(m), do: entry["fingerprint"])
 
+        # The host acts on what was announced so far. Its provider stops with the machine.
+        has = if what == :program, do: follow(m, has)
         m = restart(m, what)
+        has = follow(m, has)
+        assert has == handover(m)
         assert {:ok, %{state: "ready"}} = put(m, list)
         whole!(m, generation)
+        assert follow(m, has) == handover(m)
         stop(m)
       end
 
       names
+    end
+
+    # What the provider runs with, after the host has looked for an announcement.
+    defp follow(m, has),
+      do: if(File.rm(Path.join(m.options.runtime, "changed")) == :ok, do: handover(m), else: has)
+
+    # Without Incus the program can not go on with the comparison. The announcement is all.
+    for {what, list, first} <- [
+          {"for the provider", %{}, "give the provider its file"},
+          {"away from the provider", @next, "take the file of the provider"}
+        ] do
+      test "a change #{what} is announced at the next start, also without Incus", %{m: m} do
+        first = unquote(first)
+        list = unquote(Macro.escape(list))
+        m = if list == %{}, do: m, else: m |> ready() |> stop()
+        has = follow(m, nil)
+        saved = save(m)
+        names = interrupted(m, 0, &put(&1, list))
+        assert first in names and "announce the change" in names
+
+        for {name, count} <- Enum.with_index(names, 1) do
+          restore(m, saved)
+          assert List.last(interrupted(m, count, &put(&1, list))) == name
+          has = follow(m, has)
+          if name == first, do: assert(has != handover(m))
+          Incus.hook(m.incus, fn _, _ -> 500 end)
+          m = restart(m)
+          has = follow(m, has)
+          assert has == handover(m)
+
+          # And only once.
+          m = restart(m)
+          compare(m)
+          refute File.exists?(Path.join(m.options.runtime, "changed"))
+          stop(m)
+          Incus.hook(m.incus, fn _, _ -> :ok end)
+        end
+      end
+    end
+
+    test "a refusal takes the certificate from the provider", %{m: m} do
+      m = ready(m)
+      has = follow(m, nil)
+      assert has == handover(m) and has
+      Incus.edit(m.incus, own(m)["fingerprint"], nil)
+      stop(m)
+      saved = save(m)
+      look = &(&1 |> compare() |> Map.fetch!(:reason))
+      # The first comparison is already the one at the start.
+      m = start(m)
+      assert look.(m) == :entry_removed
+      stop(m)
+
+      for step <- ["prepare the announcement", "take the file of the provider"] do
+        restore(m, saved)
+        stopped_at_start(m, step)
+        has = follow(m, has)
+        m = start(m)
+        assert follow(m, has) == nil
+        stop(m)
+      end
+    end
+
+    # Kills the program at this step of its first comparison.
+    defp stopped_at_start(m, step) do
+      test = self()
+
+      done = fn name ->
+        if name == step do
+          send(test, :stopped)
+          Process.exit(List.last(Process.get(:"$callers", [self()])), :kill)
+          Process.exit(self(), :kill)
+        end
+      end
+
+      options = m.options |> Map.delete(:control) |> Map.put(:done, done) |> Map.to_list()
+      start_supervised!({Keeper, options}, id: Keeper, restart: :temporary)
+      assert_receive :stopped, 30_000
+      stop(m)
     end
 
     defp new(m, generation),
@@ -139,6 +224,7 @@ defmodule ExOS.IncusAccess.ReplaceTest do
 
     test "a removal leads to nothing after the next one", %{m: m} do
       m = m |> ready() |> stop()
+      follow(m, nil)
       saved = save(m)
       {:ok, names} = Agent.start_link(fn -> [] end)
       remove = fn done -> m.options |> Map.put(:done, done) |> Removal.run() end
@@ -149,6 +235,8 @@ defmodule ExOS.IncusAccess.ReplaceTest do
         Disk.stopped(count, remove)
         assert remove.(fn _ -> :ok end) == :ok
         assert entries(m) == [] and File.ls!(m.options.directory) == []
+        assert File.exists?(Path.join(m.options.runtime, "changed"))
+        refute File.exists?(Path.join(m.options.runtime, "changing"))
         others!(m)
       end
     end
@@ -552,7 +640,8 @@ defmodule ExOS.IncusAccess.ReplaceTest do
     test = self()
     done = fn name -> send(test, {name, File.exists?(file)}) end
     assert Handover.give(runtime, m.options.url, "f", "/somewhere", done) == :ok
-    assert_received {"withdraw what the provider has", false}
+    assert_received {"prepare the announcement", true}
+    assert_received {"take the file of the provider", false}
     assert_received {"link the pair for the provider", false}
     assert_received {"give the provider its file", true}
     assert Handover.given(runtime) == "/somewhere"
@@ -576,6 +665,30 @@ defmodule ExOS.IncusAccess.ReplaceTest do
     assert seen.()
     compare(m)
     refute seen.()
+  end
+
+  test "an announcement that fails is made by the next comparison", %{m: m} do
+    m = start(m)
+    changed = Path.join(m.options.runtime, "changed")
+
+    for {change, reason} <- [
+          {fn -> put(m) end, nil},
+          {fn -> Incus.edit(m.incus, own(m)["fingerprint"], nil) end, :entry_removed}
+        ] do
+      # A directory in the place of the file.
+      File.mkdir!(changed)
+
+      log =
+        capture_log(fn ->
+          change.()
+          assert %{state: "refused", reason: :state_damaged} = compare(m)
+        end)
+
+      assert log =~ "Could not write below the runtime directory"
+      File.rmdir!(changed)
+      assert Map.get(compare(m), :reason) == reason
+      assert File.rm(changed) == :ok
+    end
   end
 
   test "a list is answered in time with the state so far", %{m: m} do

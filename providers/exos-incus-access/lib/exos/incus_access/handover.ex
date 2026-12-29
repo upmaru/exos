@@ -10,6 +10,10 @@ defmodule ExOS.IncusAccess.Handover do
   After each change of it there is an empty file `changed`. Whoever looks after the
   provider removes that first and then starts, restarts or stops it. So a change that
   arrives during a restart is not missed.
+
+  The file is there as `changing` before the change and then gets its name. So a program
+  that was stopped in between knows that it still has to announce something. The provider may
+  then restart once without a change, but it never goes on with what is gone.
   """
 
   alias ExOS.CanonicalJSON
@@ -17,6 +21,7 @@ defmodule ExOS.IncusAccess.Handover do
 
   @file_name "provider.json"
   @link "pair"
+  @changing "changing"
   @changed "changed"
 
   @doc "Gives the provider this pair and address. If it has them already, nothing is written."
@@ -26,39 +31,65 @@ defmodule ExOS.IncusAccess.Handover do
     content = CanonicalJSON.encode!(%{"url" => url, "fingerprint" => fingerprint})
 
     if File.read(file) == {:ok, content} and given(runtime) == pair do
-      :ok
+      announce(runtime, done)
     else
       link = Path.join(runtime, @link)
 
-      with :ok <- withdraw(runtime),
-           done.("withdraw what the provider has"),
+      with :ok <- withdraw(runtime, done),
            :ok <- Files.discard(link),
            :ok <- File.ln_s(pair, link),
            done.("link the pair for the provider"),
-           :ok <- Files.replace(file, content),
-           :ok <- changed(runtime) do
+           :ok <- prepare(runtime, done),
+           :ok <- Files.replace(file, content) do
         done.("give the provider its file")
-        :ok
+        announce(runtime, done)
       end
     end
   end
 
   @doc "The provider may not start any more."
-  @spec withdraw(Path.t()) :: :ok | {:error, atom()}
-  def withdraw(runtime) do
-    case File.rm(Path.join(runtime, @file_name)) do
-      :ok -> changed(runtime)
-      {:error, :enoent} -> :ok
-      error -> error
+  @spec withdraw(Path.t(), Files.done()) :: :ok | {:error, atom()}
+  def withdraw(runtime, done) do
+    file = Path.join(runtime, @file_name)
+
+    if File.exists?(file) do
+      with :ok <- prepare(runtime, done),
+           :ok <- Files.discard(file) do
+        done.("take the file of the provider")
+        announce(runtime, done)
+      end
+    else
+      announce(runtime, done)
     end
   end
 
-  defp changed(runtime), do: File.touch(Path.join(runtime, @changed))
+  defp prepare(runtime, done) do
+    with :ok <- File.touch(Path.join(runtime, @changing)) do
+      done.("prepare the announcement")
+      :ok
+    end
+  end
+
+  @doc "Announces a change after which the program was stopped, if there is one."
+  @spec announce(Path.t(), Files.done()) :: :ok | {:error, atom()}
+  def announce(runtime, done) do
+    case File.rename(Path.join(runtime, @changing), Path.join(runtime, @changed)) do
+      :ok ->
+        done.("announce the change")
+        :ok
+
+      {:error, :enoent} ->
+        :ok
+
+      error ->
+        error
+    end
+  end
 
   @doc "Removes all of it, when ExOS leaves the machine."
-  @spec clear(Path.t()) :: :ok | {:error, atom()}
-  def clear(runtime) do
-    with :ok <- withdraw(runtime), do: Files.discard(Path.join(runtime, @link))
+  @spec clear(Path.t(), Files.done()) :: :ok | {:error, atom()}
+  def clear(runtime, done) do
+    with :ok <- withdraw(runtime, done), do: Files.discard(Path.join(runtime, @link))
   end
 
   @doc "The directory of the pair that the provider gets, or nil."

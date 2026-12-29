@@ -331,7 +331,8 @@ defmodule ExOS.IncusAccess.Pass do
     end)
   end
 
-  defp withdraw(pass), do: written(Handover.withdraw(pass.options.runtime))
+  defp withdraw(pass),
+    do: written(Handover.withdraw(pass.options.runtime, pass.options.done))
 
   defp written(:ok), do: :ok
 

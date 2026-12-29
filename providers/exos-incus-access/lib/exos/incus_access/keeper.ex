@@ -22,7 +22,17 @@ defmodule ExOS.IncusAccess.Keeper do
   use GenServer
   require Logger
 
-  alias ExOS.IncusAccess.{AccessList, Authority, Files, Pair, Pass, Record, Start, State}
+  alias ExOS.IncusAccess.{
+    AccessList,
+    Authority,
+    Files,
+    Handover,
+    Pair,
+    Pass,
+    Record,
+    Start,
+    State
+  }
 
   @list "list"
   @defaults %{every: 50_000, retry: 5_000, answer: 20_000}
@@ -66,7 +76,13 @@ defmodule ExOS.IncusAccess.Keeper do
   end
 
   @impl true
-  def handle_continue(:start, state), do: {:noreply, state |> last_list() |> compare()}
+  def handle_continue(:start, state) do
+    # Before the first pass, which may have to wait for Incus.
+    with {:error, reason} <- Handover.announce(state.options.runtime, state.options.done),
+         do: Logger.error("Could not write below the runtime directory: #{reason}")
+
+    {:noreply, state |> last_list() |> compare()}
+  end
 
   # A restart of the program alone goes on with the last list of this start of the machine.
   # It is checked like any other one.
