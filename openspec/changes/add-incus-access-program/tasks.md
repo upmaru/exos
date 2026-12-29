@@ -1,0 +1,43 @@
+# Tasks
+
+Portable checks are Elixir tests against a scripted Incus and the evaluation of the Nix modules. The NixOS test in CI has a real Incus. The appliance and its hardware test belong to upmaru/macus-appliance and upmaru/macus, and count for neither.
+
+Tests make their own keys in temporary directories.
+
+## 0. Decision
+
+- [ ] 0.1 **Owner decision:** the eight choices at the start of the design. Verification: strict validation after the answers are recorded.
+
+## 1. The program
+
+- [ ] 1.1 Add `providers/exos-incus-access` with the format of the list and its checks. Verification: a test vector that upmaru/macus can use too, and a refusal without any request to Incus for each case in “Signed access list”: signature, issuer, target, start, missing and unknown field, lower and repeated numbers, a signed assertion and a signed policy instead of a list, and a list that is too long. The same revision signed for a new start of the machine is accepted.
+- [ ] 1.2 Record and pair. Requires 1.1. Verification: a test for each row of the table in design decision 5; a stop after each operation, followed by a start; and a search for the private key in the log, the answers and every file but its own.
+- [ ] 1.3 The entry and its projects. Requires 1.2. Verification: against a scripted Incus that records every request, each row of the table in design decision 6. Entries of others stay byte for byte the same in all of them, among them one with a similar name, one with a copied description, and one of another machine. A start of the machine empties the list before the file for the provider exists. An ETag that no longer fits is read again.
+- [ ] 1.4 Replace, `revoked` and `remove`. Requires 1.3. Verification: a stop after each step of design decision 7, the same list twice, each refusal as the start of a replacement, and a `revoked` fingerprint that belongs to a person, to an unrestricted client, to the program itself and to nobody.
+- [ ] 1.5 The control socket, the listener check and the status. Requires 1.3. Verification: a test for each state and reason, a caller who is not root, a seed without the gateway, another program on the address, and a changed certificate of Incus.
+
+## 2. NixOS
+
+- [ ] 2.1 Package `exos-incus` with its bundle, and let it read address and fingerprint from a file. Package the program and add `services.exos.incusAccess`. Requires 1.5. Verification: the evaluation refuses a missing seed, a gateway without an ID and a state directory in the Nix store. The NixOS test shows the order of the units, a provider that does not start before the file exists and reads it only as a credential, and one that gets the new key after a replacement. The users `exos` and `exos-incus` can open neither the control socket, the state directory nor the socket of Incus.
+- [ ] 2.2 Describe the format, the options, each reason with what to do, and the table of design decision 3 in a guide of its own. Correct the status in `docs/incus-provider.md`.
+
+## 3. Together
+
+- [ ] 3.1 Show that a create which Incus has accepted is followed to its end after its project was taken off the certificate, and that one before that ends as `not_submitted`. Verification: a provider test against the scripted Incus.
+- [ ] 3.2 A NixOS test with a real Incus. Requires 2.1. Verification:
+  - a restricted certificate without a project reads and changes nothing in any project, and a project taken off is refused at the next request;
+  - with the provider's own certificate, changing its projects, its name or its restriction is refused, an exchanged certificate is removed, and a deleted entry is not added again;
+  - deleted and renamed projects behave as in the design;
+  - 3.1 again, with a real create;
+  - an unrelated certificate and `core.https_address` are the same at the end.
+
+  If one of these is different, correct the design first.
+- [ ] 3.3 For each check in 1.1, 1.3 and 1.4, break it once and confirm that a test fails.
+
+## 4. Later, in changes of their own
+
+These are listed so that they are not forgotten. They are not part of this change. [Design decision 11](design.md#11-later-work) says what is known about each.
+
+- Lists of a central authority with an end, and keys from the settings.
+- A release for Linux without NixOS, and signing by a local owner.
+- Several machines in one cluster, blocking one of them, and a copied state directory.
