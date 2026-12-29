@@ -103,9 +103,11 @@ defmodule ExOS.Provider.RelayTest do
     :gen_tcp.close(connection.client)
   end
 
+  # The provider has forgotten the opening by then, so it is in no later look at the store.
   defp opened(context, sequence, kind) do
-    {record, context} = record(context)
+    {%{"id" => id} = record, context} = record(context)
     assert %{"event" => "opened", "sequence" => ^sequence, "kind" => ^kind} = record
+    eventually(fn -> Enum.all?(Outcomes.pending(outcomes(context)), &(&1["id"] > id)) end)
     {record, context}
   end
 
