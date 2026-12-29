@@ -30,6 +30,10 @@ jobs:
           elixir-version: '1.19.7'
       - name: Check the BEAM crypto runtime before installing dependencies
         run: elixir -r lib/exos/crypto.ex -e ':ok = ExOS.Crypto.check()'
+      - name: Compare the state versions with those of the latest release
+        run: |
+          git fetch --quiet --depth 1 origin '+refs/tags/v*:refs/tags/v*'
+          elixir scripts/released_state.exs
       - run: mix deps.get
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors

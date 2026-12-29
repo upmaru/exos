@@ -10,6 +10,7 @@ See the [Linux bootstrap guide](docs/linux-bootstrap.md) for build, launch and r
 - [Architecture](docs/architecture.md) describes ownership of system state, capability domains and trust boundaries.
 - [Runtime and gateway cryptography](docs/security.md) lists the OTP and OpenSSL requirements, compatibility checks and certificate exceptions.
 - [Gateway access](docs/gateway-access.md) covers the private transport, key provisioning, rotation and assertion verification.
+- [State versions](docs/state-versions.md) covers what a host has to keep when its root is replaced, and when a change raises the version of that state.
 - [Gateway catalog](docs/catalog.md) explains version negotiation, permission-filtered search and the Dex index comparison.
 - [Execution intake](docs/execution-intake.md) covers signed submissions, receipt recovery and live progress over Phoenix Channels.
 - [Deployment policy](docs/deployment-policy.md) defines the policy modes, the document format and how a governed request is decided. Reads of a provider use it.
