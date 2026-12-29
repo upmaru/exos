@@ -409,10 +409,18 @@ defmodule ExOS.Web.ProviderWriteTest do
   end
 
   describe "nothing is submitted" do
-    # Holds the write between its approval and its admission.
+    # Holds the write between its approval and its admission. It has passed its first checks
+    # when it asks for its slot, so `change` cannot come before them.
     defp approved_while(key, id, change) do
-      :ok = :sys.suspend(Budget)
+      budget = Process.whereis(Budget)
+      :ok = :sys.suspend(budget)
       approve(key, id)
+
+      until(fn ->
+        {:messages, messages} = Process.info(budget, :messages)
+        Enum.any?(messages, &match?({:"$gen_call", _, {:reserve, _, _}}, &1))
+      end)
+
       change.()
       :ok = :sys.resume(Budget)
       ended(id)
