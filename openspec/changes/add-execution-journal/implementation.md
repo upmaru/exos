@@ -16,7 +16,7 @@ A receipt's entry hashes the dispatch ID and request digest, and an approval req
 
 Provision a distinct ML-DSA-65 host key in Teals seed-form DER via `services.exos.checkpointKeyFile` or `EXOS_CHECKPOINT_KEY_FILE`. Keep the private file outside the Nix store. Pin its public key and host ID separately at the reader. Without a key the checkpoint route is unavailable. With a key, the signer issues every five minutes and on request, appending a maintenance event and caching the signed tip atomically.
 
-Use admitted API version 1 requests. `GET /journal?after=0` scans at most 64 sequences, returns visible entries, an exclusive `after` cursor and `more`. [Journal reads](#journal-reads-51) describes who sees what. Only the operator on the host target can request `GET /journal/checkpoint`.
+Use admitted API version 1 requests. `GET /journal?after=0` scans at most 64 sequences, returns visible entries, an exclusive `after` cursor and `more`. [Journal reads](#journal-reads-51) describes who sees what. Only an operator on the host target can request `GET /journal/checkpoint`: one whom host configuration names, or whom the policy names for the host ID.
 
 The signer verifies new entries after its prior signed tip in a deferred read transaction. It starts at genesis after restart. The writer rechecks the verified tip and up to 64 concurrent appends before committing. A larger backlog returns a retryable error. This bounds the writer work independently of the journal length. Stream joins and pages also use deferred snapshots so a concurrent commit cannot split a receipt from its history.
 
@@ -60,7 +60,8 @@ A reader whose checkpoint is older than a cut, and that did not accept its manif
 
 - **Submitter.** Content of their own `request`, `execution_output` and `capability_outcome` entries needs no grant. An approved mutation's outcome names the approval, so the submitter's page leaves it out while its content stays readable.
 - **Approver.** `approval_requested` now carries `resources_sha256`, an HMAC under the in-memory plan key, so that ExOS can match a request to an approver's binding without storing the resources. After a restart the key is new. Requests from before it can no longer be decided and are no longer shown.
-- **Operator.** An operator on the host also gets entries without a target, such as a local call denied for an invalid identity. Without them the complete chain view would have a hole that no proof could bridge. A host with several targets still needs a grant on each to assemble that view.
+- **Operator.** An operator on the host also gets entries without a target, such as a local call denied for an invalid identity. On a host with several targets, host configuration alone still needs a grant on each to assemble the complete chain view.
+- **Operator reader for the host ID (5.5).** Whom the policy names for the host ID gets every entry and checkpoints, and no content through that name. [Policy route tests](../../../test/exos/web/policy_controller_test.exs) verify two checkpoints over several pages with entries of four kinds of target.
 
 [Route tests](../../../test/exos/web/journal_controller_test.exs) open what a submitter, an operator and an approver receive with the reader key. Another agent with every scope, and then with a content grant too, gets the same 404 for each entry as for a missing one. The tests also read with grants or scopes missing and withdrawn, after removal, and with altered content or an altered entry.
 

@@ -187,6 +187,8 @@ ExOS SHALL follow the Incus lifecycle and operation events for the governed proj
 
 ExOS SHALL serve journal metadata, sealed content and checkpoints on private routes under the visibility rules of the governed execution API: a submitter reads entries for their own executions, an assigned approver reads the approval request, and an operator read grant reads every entry on the target. Content SHALL require a `journal.content.read` grant, which a submitter holds for their own requests and results and which owner grants MAY give to the owner's principals. An approver whom the policy names SHALL need no such grant for the preview of a governed write while they can decide it. Agents SHALL NOT grant it. ExOS SHALL return content only sealed. Content SHALL NOT appear in feed events, logs or telemetry.
 
+An operator reader whom the active policy names for the host ID SHALL be able to get a checkpoint and to read the metadata of every entry of the journal, whatever its target, under the signed scope `journal.read` with the host ID as the target. This name SHALL give no access to content. The right SHALL end when the policy no longer names the reader or is not in force. It SHALL NOT follow from a name for another target. When ExOS cannot read the policy, it SHALL refuse such a reader instead of leaving entries out.
+
 #### Scenario: Owner reads an agent's output
 
 - **WHEN** the owner, holding operator read and `journal.content.read`, opens a command result through a gateway that opens results for the owner
@@ -201,6 +203,21 @@ ExOS SHALL serve journal metadata, sealed content and checkpoints on private rou
 
 - **WHEN** a command that printed a token finishes and the owner follows the activity feed
 - **THEN** the feed event carries the exit status and byte counts and not the token
+
+#### Scenario: Gateway verifies the whole journal
+
+- **WHEN** a gateway reads as a principal whom the policy names for the host ID, and the journal has entries of two targets and entries without one
+- **THEN** it gets a checkpoint and every entry up to it without a gap, the chain verifies, and the content of these entries is refused
+
+#### Scenario: Reader named only for the target
+
+- **WHEN** the policy names an operator reader for a target whose ID is not the host ID
+- **THEN** the reader gets the entries of that target only, and a checkpoint is refused
+
+#### Scenario: Name for the host ID withdrawn
+
+- **WHEN** new owner grants no longer name the reader for the host ID
+- **THEN** the next request for a page or a checkpoint is refused
 
 ### Requirement: Retention
 

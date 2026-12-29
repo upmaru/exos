@@ -9,9 +9,11 @@ defmodule ExOS.Journal.Visibility do
   | Approver of ExOS core, from the host | An approval request they can decide now | With `journal.content.read` |
   | Approver of governed writes, from the policy | The same | The preview of that request |
   | Operator | Every entry on the target | With `journal.content.read` |
+  | Operator whom the policy names for the host ID | Every entry of the journal | The same as without that name |
 
-  Host configuration or the active deployment policy names an operator. One that only
-  the policy names reads the target, not the entries of the host itself.
+  Host configuration or the active deployment policy names an operator. One that host
+  configuration names for the host ID also reads the entries that have no target. Only the
+  policy can show a caller the entries of every target, and so a chain without gaps.
 
   `journal.content.read` never widens the first column. Like `journal.read`, it needs
   both the signed scope and a permission in the host's `ExOS.Capability.Audit`
@@ -26,7 +28,7 @@ defmodule ExOS.Journal.Visibility do
   alias ExOS.Gateway.Keys
   alias ExOS.Journal.{Entry, Projection}
 
-  @enforce_keys [:caller, :operator, :own, :approver, :content, :host]
+  @enforce_keys [:caller, :operator, :own, :approver, :content, :host, :journal]
   # `approver` is false or has what the host and the policy let the caller decide.
   defstruct @enforce_keys
 
@@ -36,20 +38,38 @@ defmodule ExOS.Journal.Visibility do
   @spec new(ExOS.Assertion.t()) :: {:ok, t()} | {:error, :forbidden}
   def new(a) do
     configured = Policy.audit_reader?(a)
+    host = host?(a)
+    # On the host ID the policy adds entries, so also ask it about a configured operator.
+    # If it cannot be read, this raises. A page with gaps would look like an altered chain.
+    named = (host or not configured) and Governance.operator_reader?(a)
 
     access = %__MODULE__{
       caller: a,
-      operator: configured or Governance.operator_reader?(a),
+      operator: configured or named,
       own: own(a),
       approver: approver(a),
       content: content_granted?(a),
-      host: configured and match?({:ok, %{host_id: host}} when host == a.target, Keys.current())
+      host: configured and host,
+      journal: named and host
     }
 
     if access.operator or access.own != false or access.approver != false,
       do: {:ok, access},
       else: {:error, :forbidden}
   end
+
+  @doc """
+  Whether the caller may ask for a checkpoint: an operator whom host configuration names, or
+  whom the policy names for the host ID. Like `new/1`, it asks the policy about both on the
+  host ID and raises if it cannot be read.
+  """
+  @spec checkpoint?(ExOS.Assertion.t()) :: boolean()
+  def checkpoint?(a) do
+    named = host?(a) and Governance.operator_reader?(a)
+    named or Policy.audit_reader?(a)
+  end
+
+  defp host?(%{target: target}), do: match?({:ok, %{host_id: ^target}}, Keys.current())
 
   @doc """
   What a caller could read when this was taken, to notice a later change of grants. It
@@ -108,6 +128,7 @@ defmodule ExOS.Journal.Visibility do
 
   @doc "Whether the caller may read the entry's metadata."
   @spec entry?(t(), Entry.t()) :: boolean()
+  def entry?(%__MODULE__{journal: true}, _), do: true
   def entry?(%__MODULE__{operator: true} = access, entry), do: on_target?(access, entry)
 
   def entry?(access, entry) do
@@ -121,7 +142,8 @@ defmodule ExOS.Journal.Visibility do
   @doc """
   Whether the caller may read the entry's content. A submitter needs no grant for
   their own requests and results, including the result of an approved mutation, whose
-  entry they do not see because it names the approval.
+  entry they do not see because it names the approval. An entry that the caller sees only
+  because the policy names them for the host ID never shows its content.
   """
   @spec content(t(), Entry.t()) :: :ok | {:error, :not_found | :content_forbidden}
   def content(access, entry) do
@@ -134,13 +156,12 @@ defmodule ExOS.Journal.Visibility do
       own -> :ok
       previews?(access, entry) -> :ok
       not entry?(access, entry) -> {:error, :not_found}
-      access.content -> :ok
+      access.content and entry?(%{access | journal: false}, entry) -> :ok
       true -> {:error, :content_forbidden}
     end
   end
 
-  # An entry without a target belongs to the host. Leaving it out would break the
-  # complete chain view that only an operator on the host can have.
+  # An entry without a target belongs to the host.
   defp on_target?(%{caller: %{target: target}}, %{target: target}), do: true
   defp on_target?(access, %{target: nil}), do: access.operator and access.host
   defp on_target?(_, _), do: false
