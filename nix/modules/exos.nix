@@ -19,6 +19,27 @@ let
     default = null;
     inherit description;
   };
+
+  # Each directory that has to outlive the root of the host.
+  state = lib.optionalAttrs cfg.enable ({
+    exos = {
+      path = "/var/lib/exos";
+      inherit (config.users.users.exos) uid;
+      inherit (package) stateVersion;
+    };
+    # Without a file the assertion below fails, and its message has to be the one to see.
+  } // lib.optionalAttrs (key.create && cfg.checkpointKeyFile != null) {
+    keys = {
+      path = dirOf cfg.checkpointKeyFile;
+      inherit (config.users.users.root) uid;
+      stateVersion = package.checkpointKeyStateVersion;
+    };
+  } // lib.mapAttrs (name: provider: {
+    path = "/var/lib/${name}";
+    inherit (provider) uid;
+    stateVersion = provider.package.stateVersion or null;
+    # A host may use this module without the one for providers.
+  }) (lib.filterAttrs (_: provider: provider.enable) (cfg.providers or { })));
 in
 {
   options.services.exos = {
@@ -68,6 +89,33 @@ in
         with LoadCredential=, so the exos account needs no access to its directory.
         The file must exist when the service starts. Without a seed, ExOS runs and
         admission answers keys_unavailable.
+      '';
+    };
+
+    state = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.submodule {
+        options = {
+          path = lib.mkOption {
+            type = lib.types.str;
+            description = "The directory.";
+          };
+          uid = lib.mkOption {
+            type = lib.types.nullOr lib.types.int;
+            description = "The user ID that the deployment set for its owner, or null.";
+          };
+          stateVersion = lib.mkOption {
+            type = lib.types.nullOr lib.types.int;
+            description = "The state version that the package states, or null.";
+          };
+        };
+      });
+      readOnly = true;
+      default = state;
+      defaultText = lib.literalMD "the directories of what is enabled";
+      description = ''
+        The directories whose content has to outlive the root of the host: `exos`, each
+        enabled provider by its ID, and `keys` if `checkpointKey.create` is on. A null means
+        that nobody has set the value. See docs/state-versions.md.
       '';
     };
 

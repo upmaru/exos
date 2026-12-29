@@ -48,6 +48,7 @@ run = [
   "mix compile --warnings-as-errors",
   "mix credo --strict",
   "MIX_ENV=test mix do compile --warnings-as-errors + test --warnings-as-errors",
+  "elixir scripts/released_state.exs",
   { task = "check:sdk" },
   { task = "check:create" },
   "openspec validate --all --strict --no-interactive",

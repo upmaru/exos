@@ -82,7 +82,7 @@ The highest number is the current version. The package reads it into `passthru.s
 
 **What the test cannot see.** Some formats have no schema: the metadata of journal entries, the files of the spool, a migration that only changes rows and is edited in place. The rule for those is in the guide beside `state.json`: raise the number if the last release could not use what this one writes. A reviewer has to apply it.
 
-The key file has a version of its own, because it is kept in another directory. It stays 1 as long as the form is the one in decision 1. A test compares its size and its fixed first bytes.
+The key file has a version of its own, because it is kept in another directory. Its record is `checkpoint-key.state.json` beside the `state.json` of core, and the package has it as `passthru.checkpointKeyStateVersion`. It stays 1 as long as the form is the one in decision 1. A test compares its size and its fixed first bytes.
 
 **Alternatives considered:**
 
@@ -96,7 +96,7 @@ The key file has a version of its own, because it is kept in another directory. 
 
 The module does not choose numbers itself, because only the deployment knows which ones earlier images used.
 
-`services.exos.state` can only be read. It has one entry for each directory: that of ExOS, that of each enabled provider, and that of the key if the step is on. An entry has the path, the user ID and the state version. The user ID is null if the deployment did not set it, and the state version is null if the provider's package does not state one. Such a deployment builds and runs as today. An appliance that needs these values refuses a null in its own build. The Macus appliance writes its `/etc/macus-exos-state` from this list. A new provider is then in it without anybody adding it.
+`services.exos.state` can only be read. It has one entry for each directory: that of ExOS as `exos`, that of each enabled provider under its ID, and that of the key as `keys` if the step is on. An entry has the path, the user ID and the state version. The user ID is null if the deployment did not set it, and the state version is null if the provider's package does not state one. Such a deployment builds and runs as today. An appliance that needs these values refuses a null in its own build. The Macus appliance writes its `/etc/macus-exos-state` from this list. A new provider is then in it without anybody adding it.
 
 ### 4. A database from a later version is refused
 

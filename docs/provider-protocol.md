@@ -290,6 +290,8 @@ An ID starts with `exos-`. For the ID `exos-example` the host gets:
 
 Each provider has a group of its own, so it cannot reach the socket of another one. The build fails if something else on the host defines that user or group. The unit does not start if a client is not a user of the host. Core does not check which user listens on a socket. It relies on the owner and mode of the directory, which only a NixOS generation sets. ExOS restarts when the enabled set changes, because it joins the groups at its start.
 
+`uid` sets the number of the user and the group, for a host whose state outlives its root. `passthru.stateVersion` of the package says which format that state has. See [state versions](state-versions.md).
+
 The unit runs `<package>/bin/exos_example start` with this environment:
 
 | Variable | Value |

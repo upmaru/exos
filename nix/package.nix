@@ -4,6 +4,7 @@ assert lib.versionAtLeast beamPackages.erlang.version "28.4";
 assert lib.versionAtLeast openssl.version "3.5";
 
 let
+  stateVersion = import ./state-version.nix lib;
   # Match the Teals Hex package's checksum-Elixir.Teals.Native.exs.
   tealsVersion = "0.3.0";
   cpu = stdenv.hostPlatform.parsed.cpu.name;
@@ -30,6 +31,12 @@ beamPackages.mixRelease rec {
     pname = "${pname}-mix-deps";
     inherit src version elixir;
     hash = "sha256-sUyHp6gZZcUzZFpNbC0rqTIn36AVz/ArH7a20YUIFx0=";
+  };
+
+  # The versions of what ExOS stores in its state directory and of the key file.
+  passthru = {
+    stateVersion = stateVersion (lib.importJSON ../state.json);
+    checkpointKeyStateVersion = stateVersion (lib.importJSON ../checkpoint-key.state.json);
   };
 
   # Rustler checks the pinned archive again during offline compilation.

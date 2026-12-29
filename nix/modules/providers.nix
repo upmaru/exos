@@ -88,6 +88,18 @@ let
         '';
       };
 
+      uid = mkOption {
+        type = types.nullOr types.ints.positive;
+        default = null;
+        example = 450;
+        description = ''
+          The number of the provider's user and of its group. Set it if the state directory
+          outlives the root of the host, because the files there carry only numbers. With
+          null, NixOS chooses. It does so when a root first starts, and keeps the number of
+          a user that the root already has, also if this option names another one.
+        '';
+      };
+
       credentials = mkOption {
         type = types.attrsOf types.externalPath;
         default = { };
@@ -212,8 +224,12 @@ in
 
     # A group for each provider: in a shared one, a provider could reach the sockets of
     # the others.
-    users.groups = lib.mapAttrs (_: provider: { members = provider.clients; }) enabled;
-    users.users = lib.mapAttrs (name: _: { isSystemUser = true; group = name; }) enabled;
+    users.groups = lib.mapAttrs (_: provider: { members = provider.clients; gid = provider.uid; }) enabled;
+    users.users = lib.mapAttrs (name: provider: {
+      isSystemUser = true;
+      group = name;
+      inherit (provider) uid;
+    }) enabled;
 
     environment.etc = lib.mapAttrs' (name: provider: lib.nameValuePair "exos/providers.d/${name}.json" {
       text = entry name provider;

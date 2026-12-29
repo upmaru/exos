@@ -33,20 +33,22 @@ let
     postPatch = "substituteInPlace mix.exs --replace-fail 0.1.0 0.2.0";
   };
 
+  configured = module: settings: (import (pkgs.path + "/nixos/lib/eval-config.nix") {
+    system = null;
+    modules = [
+      ../modules/exos.nix
+      ../modules/providers.nix
+      module
+      { nixpkgs.pkgs = pkgs; services.exos = { enable = lib.mkDefault true; } // settings; }
+    ];
+  }).config;
+
   # Whether NixOS accepts a set of providers beside another module. The first use is the
   # control.
   accepts = acceptsWith { };
   acceptsWith = module: settings:
     let
-      config = (import (pkgs.path + "/nixos/lib/eval-config.nix") {
-        system = null;
-        modules = [
-          ../modules/exos.nix
-          ../modules/providers.nix
-          module
-          { nixpkgs.pkgs = pkgs; services.exos = { enable = lib.mkDefault true; } // settings; }
-        ];
-      }).config;
+      config = configured module settings;
       refused = lib.filter (a: !a.assertion && lib.hasPrefix "services.exos." a.message) config.assertions;
       used = lib.mapAttrsToList (name: _: [
         config.environment.etc."exos/providers.d/${name}.json".text
@@ -55,6 +57,31 @@ let
       result = builtins.tryEval (builtins.deepSeq used (refused == [ ]));
     in
     result.success && result.value;
+
+  # What a host lists of the state of these providers, and of its own.
+  stateOf = module: providers: (configured module { inherit providers; }).services.exos.state;
+  core = {
+    path = "/var/lib/exos";
+    uid = null;
+    inherit (pkgs.callPackage ../package.nix { }) stateVersion;
+  };
+  versioned = number: provider: provider // {
+    package = provider.package.overrideAttrs (old: { passthru = old.passthru // { stateVersion = number; }; });
+  };
+
+  # NixOS itself refuses a number that two users or two groups have.
+  uniqueNumbers = module: providers: lib.all
+    (a: a.assertion || a.message != "UIDs and GIDs must be unique!")
+    (configured module { inherit providers; }).assertions;
+
+  # What the number of a provider may change: its user and group, and no unit.
+  hostOf = provider:
+    let config = configured { } { providers.exos-test = provider; };
+    in {
+      numbers = [ config.users.users.exos-test.uid config.users.groups.exos-test.gid ];
+      units = lib.mapAttrs (_: unit: unit.text)
+        (lib.filterAttrs (name: _: lib.hasPrefix "exos" name) config.systemd.units);
+    };
 in
 assert accepts { providers.exos-test = first; };
 assert !accepts { enable = false; providers.exos-test = first; };
@@ -69,6 +96,31 @@ assert !accepts { providers.exos-test = removeAttrs first [ "target" ]; };
 assert !accepts { providers.exos-test = first // { label = "Not.a.label"; }; };
 # A secret in the store, which every user can read.
 assert !accepts { providers.exos-test = first // { credentials."test.key" = "${package}/test.key"; }; };
+# The numbers are compared as numbers.
+assert import ../state-version.nix lib { "9" = ""; "10" = ""; "1" = ""; } == 10;
+assert lib.isInt core.stateVersion;
+assert (configured { } { enable = false; }).services.exos.state == { };
+assert stateOf { } { } == { exos = core; };
+# One without any of the values, beside one that is off.
+assert stateOf { } { exos-test = first; exos-other = second // { enable = false; }; } == {
+  exos = core;
+  exos-test = { path = "/var/lib/exos-test"; uid = null; stateVersion = null; };
+};
+assert stateOf { users.users.exos.uid = 449; } {
+  exos-test = versioned 3 first // { uid = 450; };
+  exos-other = second // { uid = 451; };
+} == {
+  exos = core // { uid = 449; };
+  exos-test = { path = "/var/lib/exos-test"; uid = 450; stateVersion = 3; };
+  exos-other = { path = "/var/lib/exos-other"; uid = 451; stateVersion = null; };
+};
+assert uniqueNumbers { users.users.exos.uid = 449; } { exos-test = first // { uid = 450; }; exos-other = second // { uid = 451; }; };
+assert !uniqueNumbers { } { exos-test = first // { uid = 450; }; exos-other = second // { uid = 450; }; };
+assert !uniqueNumbers { users.users.exos.uid = 450; } { exos-test = first // { uid = 450; }; };
+assert (hostOf first).numbers == [ null null ];
+assert (hostOf (first // { uid = 450; })).numbers == [ 450 450 ];
+assert (hostOf first).units ? "exos-test.service";
+assert (hostOf first).units == (hostOf (first // { uid = 450; })).units;
 
 pkgs.testers.runNixOSTest {
   name = "exos-providers";
@@ -78,7 +130,7 @@ pkgs.testers.runNixOSTest {
 
     services.exos.enable = true;
     services.exos.providers = {
-      exos-test = first;
+      exos-test = first // { uid = 450; };
       exos-other = second;
       # A client that is not a user of the host.
       exos-stray = second // { label = null; clients = [ "ghost" ]; };
@@ -167,6 +219,16 @@ pkgs.testers.runNixOSTest {
                 f"{directory}/http.sock {name}:{name} 660",
                 f"/var/lib/{name} {name}:{name} 700",
             ])
+
+    with subtest("The user, the group and the files have the number that the deployment set"):
+        numbers = [machine.succeed(f"id {option} exos-test").strip() for option in ["-u", "-g"]]
+        numbers.append(machine.succeed("getent group exos-test | cut -d: -f3").strip())
+        t.assertEqual(numbers, ["450"] * 3)
+        # The provider has made its files before it opened its socket.
+        machine.succeed("test -e /var/lib/exos-test/receipts.sqlite3")
+        owners = machine.succeed("find /var/lib/exos-test -printf '%U:%G\\n' | sort -u").split()
+        t.assertEqual(owners, ["450:450"])
+        t.assertNotEqual(machine.succeed("id -u exos-other").strip(), "450")
 
     with subtest("ExOS activates the provider from its entry, its package and its live manifest"):
         wait_for_report("exos-test", "is active")
