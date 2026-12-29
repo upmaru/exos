@@ -297,7 +297,9 @@ defmodule ExOS.Provider.RelayTest do
   # A write to a side that is gone fails, while the last bytes of that side still wait. The
   # tests hold the relay's processes, so that it always comes to this order.
   describe "what a side wrote before it closed" do
-    setup context, do: {:ok, context: start(context, flush_ms: context[:flush_ms] || 30_000)}
+    # Without the tag, the listener's own limit applies.
+    setup context,
+      do: {:ok, context: start(context, context |> Map.take([:flush_ms]) |> Map.to_list())}
 
     for {path, kind} <- [{"/terminal", "terminal"}, {"/exec", "transfer"}, {"/events", "reports"}] do
       test "reaches the client, although it types something more, on #{path}", context do

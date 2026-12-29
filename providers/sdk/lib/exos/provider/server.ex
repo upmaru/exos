@@ -84,12 +84,16 @@ defmodule ExOS.Provider.Server do
       opts
       |> Keyword.take([:socket, :peers, :routed, :mode])
       |> Keyword.merge(name: Module.concat(name, Listener), provider: config)
-      |> Keyword.put(:upgrades, %{
-        directory: directory,
-        reports_only: Keyword.get(opts, :reports_only, fn _ -> false end),
-        part_ms: Keyword.get(opts, :part_ms, 60_000),
-        flush_ms: Keyword.get(opts, :flush_ms, 30_000)
-      })
+      |> Keyword.put(
+        :upgrades,
+        opts
+        |> Keyword.take([:part_ms, :flush_ms])
+        |> Map.new()
+        |> Map.merge(%{
+          directory: directory,
+          reports_only: Keyword.get(opts, :reports_only, fn _ -> false end)
+        })
+      )
       |> Keyword.merge(
         if(limit = opts[:streamed_bodies], do: [uploads: {directory, limit}], else: [])
       )
