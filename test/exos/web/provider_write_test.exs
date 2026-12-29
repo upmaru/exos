@@ -119,7 +119,7 @@ defmodule ExOS.Web.ProviderWriteTest do
         ] do
       test "#{kind} ends the write as not_submitted", %{key: key} do
         provider = scripted()
-        script(provider, :submit, fn _ -> error(unquote(status), unquote(kind)) end)
+        script(provider, :refusal, error(unquote(status), unquote(kind)))
         id = waits(key)
         approve(key, id)
         ends(key, id, "not_submitted", unquote(reason))
