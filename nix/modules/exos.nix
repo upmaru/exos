@@ -4,6 +4,7 @@ let
   cfg = config.services.exos;
   key = cfg.checkpointKey;
   package = pkgs.callPackage ../package.nix {};
+  stop = import ./stop.nix { inherit pkgs; };
 
   publicDirectory = dirOf key.publicKeyFile;
   runtimeDirectory = lib.removePrefix "/run/" publicDirectory;
@@ -206,7 +207,7 @@ in
         EXOS_JOURNAL_METADATA_DAYS = cfg.journal.metadataDays;
         EXOS_JOURNAL_FREE_MIB = cfg.journal.freeMiB;
       });
-      serviceConfig = {
+      serviceConfig = stop // {
         ExecStart = "${package}/bin/exos start";
         User = "exos";
         Group = "exos";

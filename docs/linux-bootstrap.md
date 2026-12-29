@@ -74,6 +74,8 @@ docker inspect --format '{{.State.ExitCode}}' "$container"
 docker rm "$container"
 ```
 
+Wait for the socket before you stop the container, as above. Docker sends one SIGTERM, and Erlang drops it while the release still loads. Docker then kills the container when the timeout is over. On NixOS the unit repeats the signal.
+
 ## NixOS, LXC and virtual machines
 
 Use Nix with `nix-command` and `flakes` enabled. The flake exposes release, VM and LXC packages for `aarch64-linux` and `x86_64-linux`. From macOS, use a Linux builder for the desired architecture. Allow disk space for both unpacked closures and image assembly.

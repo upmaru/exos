@@ -1,4 +1,4 @@
-{ config, lib, options, ... }:
+{ config, lib, options, pkgs, ... }:
 
 # What every ExOS provider has in common on the host. The module of one provider sets
 # `services.exos.providers.<id>` and extends `systemd.services.<id>` where it needs more,
@@ -8,6 +8,7 @@ let
 
   cfg = config.services.exos;
   enabled = lib.filterAttrs (_: provider: provider.enable) cfg.providers;
+  stop = import ./stop.nix { inherit pkgs; };
 
   # Two definitions of one user or group merge silently, and the provider would share it.
   # A definition of the provider's own is the only one allowed.
@@ -170,7 +171,7 @@ let
       export EXOS_PROVIDER_PEERS="$peers"
       exec ${lib.escapeShellArg provider.executable} start
     '';
-    serviceConfig = {
+    serviceConfig = stop // {
       User = name;
       Group = name;
       Restart = "on-failure";
