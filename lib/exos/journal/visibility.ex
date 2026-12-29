@@ -60,11 +60,14 @@ defmodule ExOS.Journal.Visibility do
 
   @doc """
   Whether the caller may ask for a checkpoint: an operator whom host configuration names, or
-  whom the policy names for the host ID. Raises if the policy cannot be read.
+  whom the policy names for the host ID. Like `new/1`, it asks the policy about both on the
+  host ID and raises if it cannot be read.
   """
   @spec checkpoint?(ExOS.Assertion.t()) :: boolean()
-  def checkpoint?(a),
-    do: Policy.audit_reader?(a) or (host?(a) and Governance.operator_reader?(a))
+  def checkpoint?(a) do
+    named = host?(a) and Governance.operator_reader?(a)
+    named or Policy.audit_reader?(a)
+  end
 
   defp host?(%{target: target}), do: match?({:ok, %{host_id: ^target}}, Keys.current())
 

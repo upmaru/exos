@@ -578,6 +578,17 @@ defmodule ExOS.Web.PolicyControllerTest do
       Process.put(:host, "mac-1")
     end
 
+    # Starts the signer with a new key and returns the public one.
+    defp sign_checkpoints(dir) do
+      {:ok, handle, der} = MLDSA65.generate_key()
+      {:ok, public} = MLDSA65.public_key(handle)
+      file = Path.join(dir, "host.der")
+      on_exit(fn -> File.rm(file) end)
+      File.write!(file, der)
+      start_supervised!({Signer, file: file})
+      public
+    end
+
     # `people`, and `names` as operator readers for the host ID.
     defp with_host_readers(people, names) do
       reader = %{"principals" => names, "targets" => ["mac-1"]}
@@ -682,12 +693,7 @@ defmodule ExOS.Web.PolicyControllerTest do
     test "a reader named for the host ID can verify the whole journal until the name is gone",
          %{key: key, people: people, tmp_dir: dir} do
       own_host_id()
-      {:ok, handle, der} = MLDSA65.generate_key()
-      {:ok, public} = MLDSA65.public_key(handle)
-      file = Path.join(dir, "host.der")
-      on_exit(fn -> File.rm(file) end)
-      File.write!(file, der)
-      start_supervised!({Signer, file: file})
+      public = sign_checkpoints(dir)
 
       names = with_host_readers(people.(["owner", "deputy"], ["agents"]), ["deputy"])
       {:ok, :activated} = Store.activate(json("baseline", Map.put(names, "revision", 2)))
@@ -764,9 +770,11 @@ defmodule ExOS.Web.PolicyControllerTest do
       forbidden.(paths)
     end
 
-    test "a page with every entry is never narrowed because the policy cannot be read",
-         %{key: key, people: people} do
+    @tag :tmp_dir
+    test "nobody reads on the host ID while the policy cannot be read",
+         %{key: key, people: people, tmp_dir: dir} do
       own_host_id()
+      sign_checkpoints(dir)
       names = with_host_readers(people.(["owner", "deputy"], ["agents"]), ["deputy"])
       {:ok, :activated} = Store.activate(json("baseline", Map.put(names, "revision", 2)))
       assert json_response(put_grants(key, grants(1, names)), 200)
@@ -785,17 +793,23 @@ defmodule ExOS.Web.PolicyControllerTest do
       assert seen.("deputy") == Enum.sort([nil, "mac-1", "other", target()])
       assert seen.("owner") == Enum.sort([nil, "mac-1"])
 
-      unavailable = fn path ->
-        capture_log(fn ->
-          error = json_response(on_host(key, path), 503)["error"]
-          assert %{"code" => "journal_unavailable", "retryable" => true} = error
-        end)
+      unavailable = fn ->
+        for path <- ["/journal", "/journal/checkpoint"], name <- ["deputy", "owner"] do
+          capture_log(fn ->
+            error = json_response(on_host(key, path, name), 503)["error"]
+            assert %{"code" => "journal_unavailable", "retryable" => true} = error
+          end)
+        end
       end
 
+      # So the errors below do not come from the signer.
+      for name <- ["deputy", "owner"],
+          do: assert(json_response(on_host(key, "/journal/checkpoint", name), 200))
+
       Repo.query!("ALTER TABLE policy_revisions RENAME TO unreadable")
-      unavailable.("/journal")
+      unavailable.()
       Application.delete_env(:exos, Audit)
-      for path <- ["/journal", "/journal/checkpoint"], do: unavailable.(path)
+      unavailable.()
       Repo.query!("ALTER TABLE unreadable RENAME TO policy_revisions")
       assert seen.("deputy") == Enum.sort([nil, "mac-1", "other", target()])
     end
