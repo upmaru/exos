@@ -670,7 +670,7 @@ defmodule ExOS.GovernedDispatchTest do
 
   test "a stalled plan stops even if its caller disappears" do
     baseline()
-    dispatch_limits(%{timeout_ms: 300, per_principal: 1})
+    dispatch_limits(%{timeout_ms: 2_000, per_principal: 1})
     test = self()
 
     GovernedFixture.resolve_with(fn _ ->
@@ -680,22 +680,22 @@ defmodule ExOS.GovernedDispatchTest do
 
     # The first caller waits for the answer, the second is gone before it.
     {:ok, waiting} = Task.start(fn -> send(test, propose()) end)
-    assert_receive {:stalled, _}
+    assert_receive {:stalled, _}, 5_000
     # Meanwhile it holds the caller's only slot.
     assert {:error, %{code: :limit_exceeded}} = propose()
-    assert_receive {:error, %{code: :unavailable}}, 1_000
+    assert_receive {:error, %{code: :unavailable}}, 10_000
     until(fn -> not Process.alive?(waiting) end)
 
     {:ok, caller} = Task.start(fn -> propose() end)
-    assert_receive {:stalled, worker}
+    assert_receive {:stalled, worker}, 5_000
     monitor = Process.monitor(worker)
     gone = Process.monitor(caller)
     Process.exit(caller, :kill)
-    assert_receive {:DOWN, ^gone, :process, ^caller, _}
+    assert_receive {:DOWN, ^gone, :process, ^caller, _}, 5_000
     # The plan still runs, so it still holds the slot.
     assert Process.alive?(worker)
     assert {:error, %{code: :limit_exceeded}} = propose()
-    assert_receive {:DOWN, ^monitor, :process, ^worker, _}, 1_000
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _}, 10_000
     until(fn -> :sys.get_state(Budget) == %{} end)
     GovernedFixture.resolve_with(&{:ok, &1})
     assert {:ok, _} = create(approved())

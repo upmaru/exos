@@ -8,6 +8,7 @@ defmodule ExOS.Executions.Pending do
   that loses it never starts. `ExOS.Capability.Runtime` ends those at the next start.
   """
   use GenServer, restart: :temporary
+  require Logger
 
   alias ExOS.Capability.{Approval, Audit}
   alias ExOS.{Dispatcher, Executions, Repo}
@@ -70,7 +71,10 @@ defmodule ExOS.Executions.Pending do
       _ -> Decision.decide(a, id, decision, nil)
     end
   rescue
-    _ -> {:error, :journal_unavailable}
+    exception ->
+      # Only the type, because a message can quote statement parameters.
+      Logger.error("Decision failed with #{inspect(exception.__struct__)}")
+      {:error, :journal_unavailable}
   end
 
   # A process that still resolves its plan would only delay the refusal.
