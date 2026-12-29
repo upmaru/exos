@@ -31,10 +31,10 @@ defmodule ExOS.StateVersion do
   @spec check(Path.t(), String.t()) :: :ok
   def check(file, digest) do
     record = file |> File.read!() |> JSON.decode!()
-    current = map_size(record)
-    versions = Enum.sort_by(Map.keys(record), &String.to_integer/1)
+    versions = if is_map(record), do: Map.keys(record), else: []
+    current = length(versions)
 
-    if current == 0 or versions != Enum.map(1..current, &to_string/1),
+    if current == 0 or versions -- Enum.map(1..current, &to_string/1) != [],
       do: flunk("#{file} has to have the versions 1, 2 and so on, without a gap.")
 
     if record["#{current}"] != digest do

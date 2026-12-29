@@ -27,7 +27,8 @@ let
       inherit (config.users.users.exos) uid;
       inherit (package) stateVersion;
     };
-  } // lib.optionalAttrs key.create {
+    # Without a file the assertion below fails, and its message has to be the one to see.
+  } // lib.optionalAttrs (key.create && cfg.checkpointKeyFile != null) {
     keys = {
       path = dirOf cfg.checkpointKeyFile;
       inherit (config.users.users.root) uid;

@@ -13,6 +13,9 @@ git = fn arguments ->
   end
 end
 
+# Git names the files from here.
+File.cd!(String.trim_trailing(git.(~w(rev-parse --show-toplevel)), "\n"))
+
 # 1.0.0-rc.1 comes before 1.0.0.
 newest = ~w(-c versionsort.suffix=- tag --list v[0-9]* --sort=-version:refname)
 

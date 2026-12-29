@@ -45,6 +45,8 @@ defmodule ExOS.ReleasedStateTest do
     write(tmp, "every-state.json", %{"1" => "b"})
     write(tmp, @core, %{"1" => "a", "2" => "b"})
     assert check(tmp) == {"The state versions of v0.1.0 are unchanged in 3 files.\n", 0}
+    # From another directory too.
+    assert check(Path.join(tmp, "providers/exos-incus")) == check(tmp)
     write(tmp, @core, %{"1" => "a", "2" => "c"})
     assert {_, 0} = check(tmp)
   end

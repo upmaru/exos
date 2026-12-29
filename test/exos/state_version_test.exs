@@ -66,8 +66,12 @@ defmodule ExOS.StateVersionTest do
     end
 
     test "has every version from 1", %{tmp_dir: tmp} do
-      for versions <- [[], ["2"], ["1", "3"], ["01"]] do
-        path = record(tmp, Map.new(versions, &{&1, "digest"}))
+      records =
+        for versions <- [[], ["2"], ["1", "3"], ["01"], ["v1"]],
+            do: Map.new(versions, &{&1, "digest"})
+
+      for content <- [["digest"] | records] do
+        path = record(tmp, content)
 
         assert_raise ExUnit.AssertionError, ~r/without a gap/, fn ->
           StateVersion.check(path, "digest")
