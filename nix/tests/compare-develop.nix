@@ -1,7 +1,7 @@
 # Temporary: whether a host without the new options is the same system as with develop.
 { old, new }:
 let
-  pkgs = import (builtins.getFlake "git+file://${new}").inputs.nixpkgs { system = "x86_64-linux"; };
+  pkgs = import (builtins.getFlake "git+file://${new}?shallow=1").inputs.nixpkgs { system = "x86_64-linux"; };
   inherit (pkgs) lib;
   host = change: root:
     let
