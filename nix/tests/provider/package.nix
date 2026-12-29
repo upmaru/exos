@@ -21,7 +21,7 @@ beamPackages.mixRelease rec {
   mixFodDeps = beamPackages.fetchMixDeps {
     pname = "${pname}-mix-deps";
     inherit src version elixir sourceRoot;
-    hash = "sha256-5LA63Mv59eN2ZIZCrzvrguknYzUe/BbA0IwSKwLXxFk=";
+    hash = lib.fakeHash;
   };
 
   # The release reads EXOS_PROVIDER_UPLOAD_MIB.
