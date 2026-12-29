@@ -7,10 +7,11 @@ let
 
   publicDirectory = dirOf key.publicKeyFile;
   runtimeDirectory = lib.removePrefix "/run/" publicDirectory;
-  # Every directory below /run that another unit owns. systemd takes a list or words.
+  # Every directory below /run that another unit owns. systemd takes a list or words, and
+  # null for none. `toString` makes words of all of these.
   taken = lib.concatMap
-    (name: lib.concatMap (lib.splitString " ")
-      (lib.toList (config.systemd.services.${name}.serviceConfig.RuntimeDirectory or [ ])))
+    (name: lib.splitString " "
+      (toString (config.systemd.services.${name}.serviceConfig.RuntimeDirectory or null)))
     (lib.remove "exos-checkpoint-key" (lib.attrNames config.systemd.services));
 
   limit = type: description: lib.mkOption {
@@ -109,8 +110,9 @@ in
       environment = {
         RELEASE_DISTRIBUTION = "none";
         RELEASE_COOKIE = "unused";
-        # The release copies its configuration here, before the step starts.
-        RELEASE_TMP = "${publicDirectory}/release";
+        # The release copies its configuration here, before the step starts. No public key
+        # file can have this name, because of the dot.
+        RELEASE_TMP = "${publicDirectory}/.release";
         # A crash dump could have the key.
         ERL_CRASH_DUMP = "/dev/null";
         ERL_CRASH_DUMP_SECONDS = "0";

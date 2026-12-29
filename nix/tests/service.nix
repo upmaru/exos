@@ -35,20 +35,20 @@ let
       )'
   '';
 
+  configured = settings: (import (pkgs.path + "/nixos/lib/eval-config.nix") {
+    system = null;
+    modules = [
+      ../modules/exos.nix
+      { nixpkgs.pkgs = pkgs; services.exos = { enable = true; } // settings; }
+      # Other services with runtime directories, and one that says it has none.
+      { systemd.services.other.serviceConfig.RuntimeDirectory = "one exos-taken/deep"; }
+      { systemd.services.listed.serviceConfig.RuntimeDirectory = [ "two" "exos-listed" ]; }
+      { systemd.services.none.serviceConfig.RuntimeDirectory = null; }
+    ];
+  }).config;
   # The messages of the module's own assertions that fail for these settings.
-  refusals = settings:
-    let
-      config = (import (pkgs.path + "/nixos/lib/eval-config.nix") {
-        system = null;
-        modules = [
-          ../modules/exos.nix
-          { nixpkgs.pkgs = pkgs; services.exos = { enable = true; } // settings; }
-          # Another service with a runtime directory.
-          { systemd.services.other.serviceConfig.RuntimeDirectory = "one exos-taken/deep"; }
-        ];
-      }).config;
-    in
-    map (a: a.message) (lib.filter (a: !a.assertion && lib.hasPrefix "services.exos." a.message) config.assertions);
+  refusals = settings: map (a: a.message)
+    (lib.filter (a: !a.assertion && lib.hasPrefix "services.exos." a.message) (configured settings).assertions);
   made = publicKeyFile: {
     checkpointKeyFile = "/var/lib/exos-key/checkpoint.der";
     checkpointKey = { create = true; inherit publicKeyFile; };
@@ -72,6 +72,9 @@ assert refusals (made "/run/public.key") == [ notItsOwn ];
 assert refusals (made "/run/exos/public.key") == [ notItsOwn ];
 assert refusals (made "/run/exos-public/../systemd/public.key") == [ notItsOwn ];
 assert refusals (made "/run/exos-taken/public.key") == [ notItsOwn ];
+assert refusals (made "/run/exos-listed/public.key") == [ notItsOwn ];
+# The release needs a directory of its own beside the public key.
+assert refusals (made (configured (made "/run/exos-public/checkpoint")).systemd.services.exos-checkpoint-key.environment.RELEASE_TMP) == [ notItsOwn ];
 assert refusals (made "/run/exos-key/public.key" // { checkpointKeyFile = "/run/exos-key/checkpoint.der"; }) == [ notItsOwn ];
 
 pkgs.testers.runNixOSTest {
