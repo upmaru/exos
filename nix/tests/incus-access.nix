@@ -52,7 +52,7 @@ assert !accepts { incusAccess = removeAttrs enabled [ "url" ]; };
 assert !acceptsWith { url = "http://127.0.0.1:8443"; };
 assert !acceptsWith { url = "https://127.0.0.1:8443/1.0"; };
 # A key in the store, which every user can read.
-assert !acceptsWith { stateDirectory = "${builtins.storeDir}/exos-incus-access"; };
+assert !acceptsWith { stateDirectory = "${provider}/state"; };
 assert !acceptsWith { stateDirectory = "exos-incus-access"; };
 # systemd makes a directory only where a missing disk does not matter.
 assert (serviceWith { }).StateDirectory == "exos-incus-access";
