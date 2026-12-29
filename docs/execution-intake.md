@@ -355,7 +355,7 @@ The caller can read the receipt and events of these executions with `executions.
 
 A write of a provider is open under the same rules, with its own ID in the host's entry. Every operation of a provider that is not marked as a read is a governed write, if its contract has a `project`. It is there only while [its provider is active](provider-protocol.md#activation-in-core) for the target.
 
-ExOS sends the approved plan once, after the intent is in the journal. In between it checks again that the same provider is active with the same generation, and that the scopes, the host's entry, the policy and the approval still hold. The provider has 60 seconds to start the work and starts nothing later.
+ExOS sends the approved plan once, after the intent is in the journal. In between it checks again that the same provider is active with the same generation, and that the scopes, the host's entry and the approval still hold. The policy was checked for the last time [when the intent was recorded](deployment-policy.md#at-admission). One that activates after that does not stop this write. The provider has 60 seconds to start the work and starts nothing later.
 
 **ExOS never sends a plan a second time.** After a lost answer, a restart or a timeout it only reads the provider's [receipt](provider-protocol.md#receipts), every two seconds, until the end is known:
 

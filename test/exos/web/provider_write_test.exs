@@ -9,6 +9,8 @@ defmodule ExOS.Web.ProviderWriteTest do
   alias ExOS.{Dispatcher, Journal, ProviderFixture, Providers, Repo}
   alias ExOS.Executions.{Execution, Submitted}
   alias ExOS.Journal.{Entry, Replay}
+  alias ExOS.Policy
+  alias ExOS.Policy.Store
 
   defp waits(key, body \\ create()) do
     receipt = json_response(submit(key, body), 202)
@@ -365,6 +367,44 @@ defmodule ExOS.Web.ProviderWriteTest do
       send(pid, :expired)
       ends(key, id, "not_submitted", "expired")
       assert count(id) == 0
+    end
+
+    # The policy decides for the last time when the intent is recorded.
+    test "completes under its policy if another one activates before the call", %{key: key} do
+      provider = scripted()
+      id = waits(key)
+      first = policy()
+      test = self()
+
+      withdrawal =
+        Task.async(fn ->
+          until(fn -> entries("capability_intent") != [] end)
+          grant(%{}, %{"grants" => []})
+          send(test, :withdrawn)
+          :ok = :sys.resume(Budget)
+        end)
+
+      # Holds the worker that calls the provider.
+      assert admitted_while(key, id, fn -> :ok = :sys.suspend(Budget) end) == "running"
+      :ok = Task.await(withdrawal, 30_000)
+      assert policy() != first
+
+      {:messages, messages} = Process.info(self(), :messages)
+      order = for m <- messages, m == :withdrawn or elem(m, 0) == :submitted, do: m
+      assert [:withdrawn, {:submitted, %{"execution_id" => ^id}, _}] = order
+
+      progress(provider, id, completed())
+      ends(key, id, "succeeded")
+      assert count(id) == 1
+      assert [%{"policy" => ^first}] = entries("capability_intent")
+
+      # The next one falls under the new policy.
+      refused(submit(key, create()), 403, "execution_forbidden")
+    end
+
+    defp policy do
+      {:ok, policy} = Store.current()
+      Policy.evidence(policy)["policy"]
     end
   end
 
