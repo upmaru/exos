@@ -54,6 +54,14 @@ defmodule ExOS.Incus.AuthorityTest do
     end
   end
 
+  test "a project is restricted with every value that Incus takes for true" do
+    for value <- ["true", "1", "yes", "on", "True", "YES"] do
+      incus = Incus.start()
+      Incus.change(incus, [:projects, "agents", "config"], %{"restricted" => value})
+      assert {200, _, %{"plan" => %{"project" => "agents"}}} = plan(provider(incus))
+    end
+  end
+
   test "a plan without a project needs authority over the default project" do
     incus = Incus.start()
     input = Map.delete(input(), "project")
