@@ -116,6 +116,8 @@ On a Macus appliance the record on the data disk already stops most of these cas
 
 ### 5. Who makes the client certificate of `exos-incus`
 
+**Replaced by [`add-incus-access-program`](../add-incus-access-program/design.md).** There a program of ExOS makes the certificate on every host, and both open questions below are answered. The rest of this section is kept as history.
+
 **Proposal: the deployment does, in one step inside the guest, as root.** `add-governed-incus-providers` already says that the deployment provisions this pair, and nothing says how. The other candidates cannot do it:
 
 | Who | Why not |
