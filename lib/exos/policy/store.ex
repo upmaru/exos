@@ -12,6 +12,8 @@ defmodule ExOS.Policy.Store do
   before. It refuses while there is no usable policy:
 
     * `:policy_unconfigured`, `:policy_settings_invalid`: no valid mode is configured.
+    * `:policy_host_unknown`: the policy is for the host of the seed, and there is no
+      usable seed.
     * `:policy_incomplete`: a document of the mode is missing.
     * `:policy_unconfirmed`: an enrolled host restarted and has not proved that its
       policy is still the current one.
@@ -24,6 +26,11 @@ defmodule ExOS.Policy.Store do
       the database cannot be read, or this process is starting.
 
   Without a configured mode the process does not start.
+
+  Without a configured target the policy is for the host ID of the seed. Every read
+  compares the two, so a policy never counts for another host. When the seed names
+  another one, the installation ends. While there is no usable seed it is kept, and it is
+  in force again once the seed names its host.
   """
 
   use GenServer
@@ -31,6 +38,7 @@ defmodule ExOS.Policy.Store do
 
   import Ecto.Query
 
+  alias ExOS.Gateway.Keys
   alias ExOS.{Journal, Lifecycle, Policy, Repo}
   alias ExOS.Journal.{Content, Writer}
 
@@ -175,9 +183,29 @@ defmodule ExOS.Policy.Store do
 
   defp status do
     case lookup(:status) do
-      {:ready, settings, id} -> {:ok, settings, id}
+      {:ready, settings, id} -> with {:ok, _} <- located(settings), do: {:ok, settings, id}
       {:error, _} = error -> error
       nil -> if starting?(), do: @unavailable, else: {:error, :policy_unconfigured}
+    end
+  end
+
+  # The seed can change at any time, and this process learns of it a moment later.
+  defp located(settings) do
+    with true <- lookup(:follows_seed) == true,
+         {:ok, host} when host != settings.target <- seed_host() do
+      @unavailable
+    else
+      {:error, _} = error -> error
+      _ -> {:ok, settings}
+    end
+  end
+
+  defp seed_host do
+    case Keys.current() do
+      {:ok, %{host_id: host}} -> {:ok, host}
+      # The keys are there again in a moment.
+      {:error, :keys_unavailable} -> @unavailable
+      {:error, _} -> {:error, :policy_host_unknown}
     end
   end
 
@@ -305,6 +333,7 @@ defmodule ExOS.Policy.Store do
       {clock, options} ->
         :ets.new(__MODULE__, [:named_table, :protected, read_concurrency: true])
         put(:clock, clock)
+        :ok = Keys.subscribe()
         Process.send_after(self(), :tick, @tick)
         {:ok, open(%{options: options, settings: nil, installation: nil, challenge: nil})}
     end
@@ -317,6 +346,7 @@ defmodule ExOS.Policy.Store do
     put(:usable, false)
 
     with {:ok, settings} <- Settings.parse(state.options),
+         {:ok, settings} <- locate(settings),
          {:ok, %Installation{} = installation} <-
            write(fn -> {:ok, select_installation(settings, clock())} end),
          evidence when not is_tuple(evidence) or elem(evidence, 1) != :enrollment_lost <-
@@ -337,6 +367,13 @@ defmodule ExOS.Policy.Store do
   rescue
     _ -> refuse(state, :policy_unavailable)
   end
+
+  defp locate(%Settings{target: nil} = settings) do
+    put(:follows_seed, true)
+    with {:ok, host} <- seed_host(), do: {:ok, %{settings | target: host}}
+  end
+
+  defp locate(settings), do: {:ok, settings}
 
   defp refuse(state, reason) do
     Logger.error("No deployment policy can be used (#{reason})")
@@ -455,10 +492,24 @@ defmodule ExOS.Policy.Store do
   @impl true
   def handle_info(:tick, state) do
     Process.send_after(self(), :tick, @tick)
-    {:noreply, tick(state)}
+    {:noreply, state |> follow() |> tick()}
   end
 
+  def handle_info(:seed_changed, state), do: {:noreply, follow(state)}
+
   def handle_info(_, state), do: {:noreply, state}
+
+  # Opens the policy again if the seed names another host than before, or none, or one again.
+  defp follow(%{settings: settings} = state) do
+    if lookup(:follows_seed) == true and moved?(settings, seed_host()),
+      do: open(state),
+      else: state
+  end
+
+  defp moved?(_, @unavailable), do: false
+  defp moved?(nil, {:ok, _}), do: lookup(:status) == {:error, :policy_host_unknown}
+  defp moved?(nil, _), do: false
+  defp moved?(%{target: target}, host), do: host != {:ok, target}
 
   # The database may have been unavailable at start.
   defp tick(%{settings: nil} = state) do

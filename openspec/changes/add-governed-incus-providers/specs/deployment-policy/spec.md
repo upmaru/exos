@@ -35,6 +35,30 @@ ExOS SHALL select one policy mode, `baseline`, `enrolled` or `standalone`, from 
 - **WHEN** an operator reconfigures an enrolled host as standalone
 - **THEN** the previous central policy, enrollment and pending approvals no longer authorize any operation
 
+### Requirement: Policy belongs to the host
+
+In `baseline` and `standalone` mode, unless trusted deployment configuration names a target, ExOS SHALL take the host ID of the loaded seed as the target of the policy. It SHALL accept only policy documents, and signed requests to read or change the policy, that name this target. The grants in a document MAY name other targets. A stored policy SHALL count only while the loaded seed names its host. While there is no usable seed, ExOS SHALL refuse governed operations and keep the stored policy. When the seed names another host, ExOS SHALL end the policy of the earlier host with its approvals, and SHALL NOT revive it when the seed names that host again.
+
+#### Scenario: Hosts that share an image
+
+- **WHEN** two hosts run the same image with the same policy settings and have seeds with different host IDs
+- **THEN** each accepts only a baseline that names its own host ID
+
+#### Scenario: Agents use another target
+
+- **WHEN** the host ID is `mac-1`, the grants name the target `vz-1`, and the seed lists both as targets
+- **THEN** the owner reads and changes the policy with requests for `mac-1`, and agents work on `vz-1`
+
+#### Scenario: Damaged seed
+
+- **WHEN** a damaged seed is loaded and later replaced by one that names the same host
+- **THEN** ExOS refuses every governed operation in between, and the stored policy is in force again afterwards without a new activation
+
+#### Scenario: Another host ID
+
+- **WHEN** the seed names another host than the one that the stored policy is for
+- **THEN** the stored policy and its approvals no longer authorize any operation, and the host has no policy until its own is activated
+
 ### Requirement: Allowlist policy content
 
 Policy SHALL grant principals, targets, operations, projects, image identities, image remotes, profiles, networks, instance types, config keys, device types and resource limits by explicit listing. ExOS SHALL deny anything a grant does not list. Settings the provider classifies as restricted SHALL additionally require a valid approval.

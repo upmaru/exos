@@ -814,6 +814,62 @@ defmodule ExOS.Web.PolicyControllerTest do
       assert seen.("deputy") == Enum.sort([nil, "mac-1", "other", target()])
     end
 
+    test "the policy is for the host of the seed, and its grants for the target",
+         %{key: key, people: people} do
+      stop_supervised!(Store)
+      own_host_id()
+      start_supervised!({Store, mode: :baseline, issuer: "macus"})
+      names = with_host_readers(people.(["owner"], ["agents"]), ["owner"])
+      host = %{"target" => "mac-1"}
+      document = fn target -> grants(1, Map.put(names, "target", target)) end
+      # The baseline of the setup is for the target, so it ended with its installation.
+      baseline = names |> Map.merge(host) |> Map.put("revision", 1)
+      {:ok, :activated} = Store.activate(json("baseline", baseline))
+
+      # Neither the signature nor the document can name the target.
+      signed = &put_grants(key, document.(&1), "owner", @owner, %{"target" => &2})
+      refused(signed.("mac-1", target()), 422, "policy_wrong_target")
+      refused(signed.(target(), "mac-1"), 422, "policy_wrong_target")
+      assert %{"result" => "activated"} = json_response(signed.("mac-1", "mac-1"), 200)
+      refused(read(key), 422, "policy_wrong_target")
+
+      assert %{"mode" => "baseline", "target" => "mac-1", "status" => "active"} =
+               json_response(read(key, "owner", @owner, host), 200)
+
+      # The agent and the approver work on the target.
+      {_, _, %{approval_id: id}} = propose("agents")
+
+      see =
+        get(
+          admitted(key, "owner", ["journal.read"], "GET", "/executions", "", %{}),
+          "/executions"
+        )
+
+      assert %{"approvals" => [%{"approval_id" => ^id}]} = json_response(see, 200)
+      assert json_response(on_host(key, "/journal", "owner"), 200)
+
+      # On another host nothing of it is left, for the owner and the agent.
+      {:ok, seed} = Keys.current()
+      :ok = Keys.put(%{seed | host_id: "mac-2", targets: [target(), "mac-2"]})
+      Process.put(:host, "mac-2")
+      :sys.get_state(Store)
+      elsewhere = %{"target" => "mac-2"}
+      refused(read(key, "owner", @owner, elsewhere), 403, "policy_forbidden")
+
+      assert {:error, %{code: :unavailable}} =
+               Dispatcher.dry_run(
+                 caller("agent:claude", ["incus.write"]),
+                 "fixture.create",
+                 "1",
+                 %{
+                   "project" => "agents",
+                   "name" => "web"
+                 }
+               )
+
+      assert %{"policy_reason" => "policy_incomplete"} = List.last(entries("capability_denied"))
+    end
+
     test "an operator reader finds governed requests in the snapshot and the feed",
          %{key: key, people: people} do
       see = fn path ->
