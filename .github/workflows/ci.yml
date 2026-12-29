@@ -34,7 +34,7 @@ jobs:
           elixir scripts/released_state.exs
       - name: Check the BEAM crypto runtime before installing dependencies
         run: elixir -r lib/exos/crypto.ex -e ':ok = ExOS.Crypto.check()'
-      - run: mix deps.get
+      - run: mix deps.get --check-locked
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
         env:
@@ -89,7 +89,7 @@ jobs:
       - run: mix credo --strict --config-file ../../.credo.exs
       - run: mix test --warnings-as-errors
       # ExOS core in front of the provider that the steps above compiled.
-      - run: mix deps.get
+      - run: mix deps.get --check-locked
         working-directory: .
       - run: mix test --only incus_provider --warnings-as-errors
         working-directory: .

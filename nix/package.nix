@@ -30,7 +30,7 @@ beamPackages.mixRelease rec {
   mixFodDeps = beamPackages.fetchMixDeps {
     pname = "${pname}-mix-deps";
     inherit src version elixir;
-    hash = "sha256-sUyHp6gZZcUzZFpNbC0rqTIn36AVz/ArH7a20YUIFx0=";
+    hash = "sha256-nVlwFi47rO//JLoQ3TJy4buEDrXKSl0klUVEG49efPc=";
   };
 
   # The versions of what ExOS stores in its state directory and of the key file.
