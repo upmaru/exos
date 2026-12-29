@@ -207,19 +207,31 @@ A loopback address is the recommendation. Whoever has a copy of the key can then
 
 The state directory gets a state version like every other one, once task 2.1 of `add-host-state-contract` exists.
 
-### 10. What it reports
+### 10. The control socket and what it reports
 
-`GET /status` on the private socket, for root:
+HTTP/1.1 on the private socket, for root:
 
-| Field | Contents |
+| Request | Answer |
+| --- | --- |
+| `GET /status` | `200` with the status. It comes from memory, without a question to Incus |
+| `PUT /list`, with `Content-Length` and exactly the bytes of the list as body, at most 65,536 | `200` with the status if the list was accepted. That says nothing about Incus, so a caller reads `state` |
+| | `422` with `{"error": CODE}` if it was refused: `list_malformed` (also if it is too long), `format_unsupported`, `signature_invalid`, `wrong_issuer`, `wrong_target`, `wrong_start`, `old_generation`, `old_revision`, `revision_conflict` |
+| | `503` with `{"error": CODE}` if it could not be checked: `no_authority`, `verification_unavailable` |
+
+A list is answered within 25 seconds. If Incus takes longer, the answer has the state so far, and the program goes on.
+
+| Field of the status | Contents |
 | --- | --- |
 | `state` | `waiting` (no list since the start of the machine), `ready` or `refused` |
 | `start` | The value that a list has to name |
 | `reason` | `state_damaged`, `not_valid`, `entry_removed`, `entry_exchanged`, `listener_conflict`, `listener_unavailable`, `incus_unavailable`, `no_authority` (the seed cannot be read, or has no key of the configured gateway) |
-| `certificate` | Fingerprint, generation, end of validity |
-| `revision`, `projects` | What is in force |
-| `skipped` | Projects left out, each with `missing` or `unrestricted` |
-| `corrected` | Time and kind of the last change by hand that was put back |
+| `revision`, `generation` | The highest that were accepted, from the disk. They are there while the program waits too, so that a host which lost its own numbers can go on above them |
+| `certificate` | `fingerprint`, `generation`, `not_after` |
+| `projects` | Names of the projects in force |
+| `skipped` | Projects left out, each with `project` and `reason`: `missing` or `unrestricted` |
+| `corrected` | `at` and `kind` (`projects`, `name` or `restricted`) of the last change by hand that was put back |
+
+`state`, `start`, `projects` and `skipped` are always there. Another field without a value is left out and never null. Times are Unix milliseconds.
 
 Without a seed the program does not run, so there is no socket to ask. A host knows that itself, because it brings the seed.
 
