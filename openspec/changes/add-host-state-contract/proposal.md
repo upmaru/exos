@@ -14,7 +14,7 @@ A host such as the Macus appliance is upgraded by replacing its root disk. What 
 - **State versions.** ExOS, the key file and each provider package state a whole number that a Nix build can read. A test fails when the stored format changes and nobody looked at the number.
 - **Fixed user IDs for providers**, as an option of the module.
 - **One place to read all of it.** The module lists each state directory with its user ID and state version, so an appliance does not have to repeat them.
-- **ExOS refuses a database that a later version has migrated.** This reverses a decision of `adopt-eventful-state-machines`. It is a choice for the owner, in [design decision 4](design.md#4-a-database-from-a-later-version-is-refused).
+- **ExOS refuses a database that a later version has migrated.** This reverses a decision of `adopt-eventful-state-machines`. The owner decided it, see [design decision 4](design.md#4-a-database-from-a-later-version-is-refused).
 
 A host that sets none of the new options starts and runs as today. The refusal in the last point applies to every host.
 

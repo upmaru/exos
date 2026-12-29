@@ -80,7 +80,7 @@ Console and MCP reads derive a record's history (name, actor key, from, to, time
 ExOS has not launched, so no database from before this change needs an upgrade. The migration that created `lifecycle_events` and `principals` is removed, so neither table is ever created.
 
 - A database from before this change is not upgraded. It is deleted and made new.
-- ExOS refuses to start on it and changes nothing in it. At start it compares the migrations that the database has applied with its own. One that is missing between its own means an earlier implementation. One after its newest means a later version, and does not stop the start.
+- ExOS refuses to start on it and changes nothing in it. At start it compares the migrations that the database has applied with its own. One that is missing between its own means an earlier implementation. One after its newest means a later version. ExOS refuses that too, but never advises to delete it ([decision 4 of `add-host-state-contract`](../add-host-state-contract/design.md#4-a-database-from-a-later-version-is-refused)).
 
 Executions, approvals and policy installations are created with `current_state` and `lock_version`. Their earlier migrations are edited in place, and no migration converts rows. The journal has no entries or code for records from before that.
 

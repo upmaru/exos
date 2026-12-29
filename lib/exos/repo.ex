@@ -5,24 +5,33 @@ defmodule ExOS.Repo do
   @doc """
   Migrates at start, for `Ecto.Migrator`.
 
-  Raises before any change if the database has applied a migration that this version left
-  out between its own. Such a database is from an earlier implementation, and its tables are
-  not the ones that this version uses. A migration after the newest one here is from a later
-  version and is let through.
+  Raises before any change if the database has applied a migration that this version does
+  not have. One that is newer than all of its own is from a later version of ExOS, whose
+  state must be kept. One between its own is from an earlier implementation, whose tables are
+  not the ones that this version uses.
   """
   def migrate(repo, direction, options) do
-    migrations = Ecto.Migrator.migrations(repo)
-    newest = migrations |> Enum.reject(&missing?/1) |> Enum.map(&elem(&1, 1)) |> Enum.max()
+    {missing, own} = repo |> Ecto.Migrator.migrations() |> Enum.split_with(&missing?/1)
+    newest = own |> Enum.map(&elem(&1, 1)) |> Enum.max()
+    versions = Enum.map(missing, &elem(&1, 1))
 
-    case for({_, version, _} = m <- migrations, missing?(m) and version < newest, do: version) do
-      [] ->
-        Ecto.Migrator.run(repo, direction, options)
-
-      versions ->
-        raise "The database #{repo.config()[:database]} is from an earlier implementation " <>
-                "(migrations #{Enum.join(versions, ", ")}) and is not upgraded. " <>
-                "Delete it, and ExOS makes a new one."
+    case {versions, Enum.filter(versions, &(&1 > newest))} do
+      {[], []} -> Ecto.Migrator.run(repo, direction, options)
+      {earlier, []} -> raise earlier_implementation(repo, earlier)
+      {_, later} -> raise later_version(repo, later)
     end
+  end
+
+  defp later_version(repo, versions) do
+    "The database #{repo.config()[:database]} was used by a later version of ExOS " <>
+      "(migrations #{Enum.join(versions, ", ")}), and this version changes nothing in it. " <>
+      "Start the later version again, or put back a copy of the state from before it."
+  end
+
+  defp earlier_implementation(repo, versions) do
+    "The database #{repo.config()[:database]} is from an earlier implementation " <>
+      "(migrations #{Enum.join(versions, ", ")}) and is not upgraded. " <>
+      "Delete it, and ExOS makes a new one."
   end
 
   defp missing?({:up, _, "** FILE NOT FOUND **"}), do: true
