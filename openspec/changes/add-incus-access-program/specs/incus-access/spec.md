@@ -27,7 +27,7 @@ If the program is off or refuses, ExOS core, other providers, Incus and its work
 
 The program SHALL change the projects of the certificate only to those of an access list with a valid ML-DSA-65 signature of the configured authority, made for this host and for the present start of the machine. For that it SHALL make a new random value at each start of the machine, give it in its status, and take only lists that name it. It SHALL verify the exact bytes itself with a public key that only root can change.
 
-It SHALL refuse a list, and change nothing, with a wrong signature, issuer, target or start, a missing or unknown field, a revision or generation below the highest it has seen, or a revision it has seen with other contents. The signature SHALL cover a prefix of its own, so that a signed request or policy is never a list.
+It SHALL refuse a list, and change nothing, with a wrong signature, issuer, target or start, a missing or unknown field, a revision or generation below the highest it has seen, or a revision it has seen with another generation, other projects or other revoked fingerprints. The same revision with another start or signing time SHALL NOT be refused for that. The signature SHALL cover a prefix of its own, so that a signed request or policy is never a list.
 
 #### Scenario: Genuine list
 
@@ -48,6 +48,11 @@ It SHALL refuse a list, and change nothing, with a wrong signature, issuer, targ
 
 - **WHEN** revision 11 arrives after revision 12
 - **THEN** it is refused, also after a restart
+
+#### Scenario: Same list after a restart
+
+- **WHEN** the machine restarts, nothing changed, and the list arrives with the same revision, signed for the new start
+- **THEN** it is accepted, and the certificate covers the same projects as before
 
 #### Scenario: List from before a restore
 
