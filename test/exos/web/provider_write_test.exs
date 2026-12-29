@@ -379,16 +379,22 @@ defmodule ExOS.Web.ProviderWriteTest do
     end
 
     # Holds it right before the transaction of its admission, when every earlier check has
-    # passed. So only what that transaction reads itself can refuse it.
-    defp admitting_while(key, id, change) do
+    # passed. So only what that transaction reads itself can refuse it. `entry` is a write of
+    # the journal that is made just before it.
+    defp admitting_while(key, id, change, entry \\ nil) do
       writer = Process.whereis(ExOS.Journal.Writer)
+      queued = fn n -> Process.info(writer, :message_queue_len) == {:message_queue_len, n} end
       :ok = :sys.suspend(Budget)
       approve(key, id)
       :ok = :sys.suspend(writer)
+      first = if entry, do: Task.async(entry)
+      ahead = if entry, do: 1, else: 0
+      until(fn -> queued.(ahead) end)
       :ok = :sys.resume(Budget)
-      until(fn -> Process.info(writer, :message_queue_len) == {:message_queue_len, 1} end)
+      until(fn -> queued.(ahead + 1) end)
       change.()
       :ok = :sys.resume(writer)
+      if first, do: Task.await(first)
       ended(id)
     end
 
@@ -402,16 +408,28 @@ defmodule ExOS.Web.ProviderWriteTest do
         "after-intent",
         [:ex_os, :repo, :query],
         fn _, _, %{query: query}, _ ->
-          if query =~ ~s(UPDATE "executions"), do: send(test, :admitted) && change.()
+          # In the journal writer, which answers only when this is done.
+          cond do
+            query =~ ~s(UPDATE "executions") ->
+              Process.put(:intent, true)
+
+            query == "commit" and Process.delete(:intent) ->
+              :telemetry.detach("after-intent")
+              change.()
+              send(test, :changed)
+
+            true ->
+              :ok
+          end
         end,
         nil
       )
 
+      on_exit(fn -> :telemetry.detach("after-intent") end)
       :ok = :sys.resume(Budget)
-      assert_receive :admitted, 2_000
-      state = ended(id)
-      :telemetry.detach("after-intent")
-      state
+      # The change can wait for the end of an approval.
+      assert_receive :changed, 30_000
+      ended(id)
     end
 
     for {name, change} <- [
@@ -437,9 +455,9 @@ defmodule ExOS.Web.ProviderWriteTest do
 
     test "after the approval expired before the admission", %{key: key} do
       scripted()
-      expire_soon()
+      expire_after(20_000)
       id = waits(key)
-      assert approved_while(key, id, fn -> expired(id) end) == "not_submitted"
+      assert approved_while(key, id, fn -> journal_expired(id) end) == "not_submitted"
       assert entries("capability_intent") == []
       assert count(id) == 0
       ends(key, id, "not_submitted", "expired")
@@ -451,9 +469,10 @@ defmodule ExOS.Web.ProviderWriteTest do
       assert admitting_while(key, changed, fn -> allow_host([]) end) == "not_submitted"
       allow_host(["agents"])
 
-      expire_soon()
+      expire_after(20_000)
       late = waits(key)
-      assert admitting_while(key, late, fn -> expired(late) end) == "not_submitted"
+      expire = fn -> journal_expired(late) end
+      assert admitting_while(key, late, fn -> :ok end, expire) == "not_submitted"
 
       assert entries("capability_intent") == []
       assert count(changed) + count(late) == 0
@@ -516,7 +535,8 @@ defmodule ExOS.Web.ProviderWriteTest do
 
     test "after the approval expired between the admission and the call", %{key: key} do
       scripted()
-      expire_soon()
+      # By the clock, because a journal that is ahead of it stops the call for another reason.
+      expire_after(10_000)
       id = waits(key)
       assert admitted_while(key, id, fn -> expired(id) end) == "not_submitted"
       assert [%{"execution_id" => ^id}] = entries("capability_intent")

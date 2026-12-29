@@ -199,7 +199,8 @@ defmodule ExOS.Web.IncusCreateTest do
 
     test "and loses its records: the write is indeterminate and not repeated", ctx do
       %{key: key, stand: stand} = ctx
-      submit_within(3_000)
+      # The create has to be at Incus before this time is over, also on a slow machine.
+      submit_within(10_000)
       id = creating(stand, key)
       stand = IncusStand.kill_provider(stand)
       :ok = IncusStand.answer(stand, :accept)
@@ -250,30 +251,47 @@ defmodule ExOS.Web.IncusCreateTest do
 
   test "approvals that race with the expiry create once or not at all", ctx do
     %{key: key, stand: stand} = ctx
-    expire_soon()
+    # The two with a certain end do not race: one has minutes, and one is over.
+    in_time = waits(key, %{@input | "name" => "in-time"})
+    assert decide_and_count(stand, key, in_time) == {"running", 1}
 
-    # From well before the expiry to just after it, in milliseconds. Only the first and the
-    # last have a certain end. Each of the others may create or not.
-    for early <- [700, 40, 20, 15, 10, 7, 5, 3, 2, 1, 0, -5] do
-      id = waits(key, %{@input | "name" => "web-#{early + 5}"})
-      decision = decision(id, "approve")
-      before = IncusStand.creates(stand)
-      left = Repo.get!(Approval, id).expires_at - System.os_time(:millisecond) - early
-      Process.sleep(max(left, 0))
-      answer = decide(key, id, decision)
-      until(fn -> Elixir.Registry.lookup(Pending.Names, id) == [] end)
-      created = IncusStand.creates(stand) - before
+    # All of them wait before the first one expires, and then they expire one after another.
+    expire_after(10_000)
 
-      case Repo.get!(Execution, id) do
-        %{current_state: "running"} -> assert {answer, created} == {{:ok, "approve"}, 1}
-        %{current_state: "not_submitted", reason: "expired"} -> assert created == 0
+    racing =
+      for early <- [40, 20, 15, 10, 7, 5, 3, 2, 1, 0] do
+        id = waits(key, %{@input | "name" => "web-#{early}"})
+        Process.sleep(300)
+        {id, early}
       end
 
-      if early == 700, do: assert(created == 1)
-      if early == -5, do: assert(created == 0)
+    late = waits(key, %{@input | "name" => "late"})
+
+    # From a little before the expiry to the expiry, in milliseconds. A slow machine is only
+    # later, so each of them may create or not.
+    for {id, early} <- racing do
+      left = Repo.get!(Approval, id).expires_at - System.os_time(:millisecond) - early
+      Process.sleep(max(left, 0))
+      assert decide_and_count(stand, key, id) in [{"running", 1}, {"not_submitted", 0}]
     end
 
+    expired(late)
+    assert decide_and_count(stand, key, late) == {"not_submitted", 0}
     assert {:ok, _} = Replay.verify()
+  end
+
+  # Approves the write. Returns its state after that, and how many creates came to Incus.
+  defp decide_and_count(stand, key, id) do
+    before = IncusStand.creates(stand)
+    answer = decide(key, id, decision(id, "approve"))
+    until(fn -> Elixir.Registry.lookup(Pending.Names, id) == [] end)
+    execution = Repo.get!(Execution, id)
+
+    if execution.current_state == "running",
+      do: assert(answer == {:ok, "approve"}),
+      else: assert(execution.reason == "expired")
+
+    {execution.current_state, IncusStand.creates(stand) - before}
   end
 
   describe "no create arrives" do
@@ -283,7 +301,7 @@ defmodule ExOS.Web.IncusCreateTest do
       assert decide(key, denied, decision(denied, "deny")) == {:ok, "deny"}
       ends(key, denied, "not_submitted", "approval_denied")
 
-      expire_soon()
+      expire_after(10_000)
       late = waits(key)
       approved(key, late)
       expired(late)

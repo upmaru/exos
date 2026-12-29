@@ -8,7 +8,7 @@ defmodule ExOS.ProviderWriteCase do
   import ExUnit.Callbacks
 
   alias ExOS.Capability.{Approval, Audit, Governance}
-  alias ExOS.{GovernedFixture, PolicyFixtures, Repo, ScriptedProvider}
+  alias ExOS.{GovernedFixture, Journal, PolicyFixtures, Repo, ScriptedProvider}
   alias ExOS.Policy.Store
   alias ExOS.Providers.Writes
 
@@ -74,16 +74,27 @@ defmodule ExOS.ProviderWriteCase do
   @doc "The time that a submission has, in milliseconds."
   def submit_within(ms), do: Application.put_env(:exos, Writes, submit_ms: ms)
 
-  @doc "Every approval from here on expires after a second, which is enough to give it."
-  def expire_soon do
-    Application.put_env(:exos, :approval_ttl_ms, 1_000)
+  @doc """
+  Every approval from here on expires after `ms`. All that a test does before the expiry has
+  to fit in, also on a slow machine.
+  """
+  def expire_after(ms) do
+    Application.put_env(:exos, :approval_ttl_ms, ms)
     on_exit(fn -> Application.delete_env(:exos, :approval_ttl_ms) end)
   end
 
   @doc "Waits until the approval of this write has expired."
   def expired(id) do
-    %{expires_at: expiry} = Repo.get!(Approval, id)
-    ScriptedProvider.until(fn -> System.os_time(:millisecond) > expiry end)
+    left = Repo.get!(Approval, id).expires_at - System.os_time(:millisecond)
+    Process.sleep(max(left + 1, 0))
+  end
+
+  @doc """
+  The same without waiting: the journal has seen the time of the expiry, and ExOS goes by the
+  later of its journal and its clock. A signed request may be up to 30 s behind the journal.
+  """
+  def journal_expired(id) do
+    {:ok, _} = Journal.append(%{kind: "clock_sample"}, now: Repo.get!(Approval, id).expires_at)
   end
 
   @doc "The body of a submission of the create."
