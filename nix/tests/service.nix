@@ -76,6 +76,12 @@ assert refusals (made "/run/exos-listed/public.key") == [ notItsOwn ];
 # The release needs a directory of its own beside the public key.
 assert refusals (made (configured (made "/run/exos-public/checkpoint")).systemd.services.exos-checkpoint-key.environment.RELEASE_TMP) == [ notItsOwn ];
 assert refusals (made "/run/exos-key/public.key" // { checkpointKeyFile = "/run/exos-key/checkpoint.der"; }) == [ notItsOwn ];
+# The directory of the key is in the list only if ExOS makes the key.
+assert lib.attrNames (configured { }).services.exos.state == [ "exos" ];
+assert (configured (made "/run/exos-checkpoint-key/public.key")).services.exos.state == {
+  exos = { path = "/var/lib/exos"; uid = null; inherit (release) stateVersion; };
+  keys = { path = "/var/lib/exos-key"; uid = 0; stateVersion = release.checkpointKeyStateVersion; };
+};
 
 pkgs.testers.runNixOSTest {
   name = "exos-service";
