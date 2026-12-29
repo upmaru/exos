@@ -813,15 +813,18 @@ defmodule ExOS.Web.GovernedReadTest do
     test "the caller's deadline ends the read before the time limit does", context do
       %{key: key} = context
       policy([grant()])
-      deadline = now() + 700
-
-      answer(context, fn _ ->
-        Process.sleep(max(deadline - now() + 50, 0))
-        {200, %{"result" => @result}}
-      end)
-
+      limit = 30_000
+      ExOS.DataCase.dispatch_limits(%{timeout_ms: limit})
+      # It never answers, so only the deadline or the time limit can end the read.
+      answer(context, fn _ -> Process.sleep(:infinity) end)
+      started = now()
+      deadline = started + 3_000
       conn = submit(key, body("incus_instance_get", @get), %{"deadline" => deadline})
+      ended = now()
+      assert_received {:asked, _}
       assert json_response(conn, 500)["error"]["code"] == "failed"
+      assert ended >= deadline
+      assert ended < started + limit
       assert [{_, %{"code" => "failed"}}] = entries("capability_outcome")
     end
 
