@@ -335,7 +335,15 @@ defmodule ExOS.Policy.Store do
       {:error, reason} -> refuse(state, reason)
     end
   rescue
-    _ -> refuse(state, :policy_unavailable)
+    exception -> failed(state, inspect(exception.__struct__))
+  catch
+    :exit, _ -> failed(state, "an exit")
+  end
+
+  # The next tick tries again.
+  defp failed(state, kind) do
+    Logger.error("Policy start failed with #{kind}")
+    refuse(state, :policy_unavailable)
   end
 
   defp refuse(state, reason) do

@@ -2,6 +2,7 @@ defmodule ExOS.Policy.StoreTest do
   use ExOS.DataCase
 
   import ExOS.PolicyFixtures
+  import ExUnit.CaptureLog
 
   alias ExOS.{CanonicalJSON, Journal, Policy, PolicyContinuity}
   alias ExOS.Journal.{Entry, Writer}
@@ -434,6 +435,39 @@ defmodule ExOS.Policy.StoreTest do
       assert {:error, :policy_unavailable} = Store.current()
       assert installation() == before
       assert Repo.aggregate(Installation, :count) == 1
+
+      # It is not refused until the next restart: the next tick opens the policy.
+      Repo.query!("DROP TRIGGER full")
+      tick()
+      assert {:error, :policy_incomplete} = Store.current()
+      assert {:ok, :activated} = Store.activate(json("standalone", %{"issuer" => "other"}))
+      assert {:ok, _} = Store.current()
+    end
+
+    test "a start that fails says what kind of error it was and is repeated" do
+      for {kind, fail} <- [
+            {"RuntimeError", fn -> raise "marked" end},
+            {"an exit", fn -> exit(:marked) end}
+          ] do
+        broken = :atomics.new(1, [])
+        :atomics.put(broken, 1, 1)
+
+        # The writer reads the clock too, and answers for its own failures.
+        clock = fn ->
+          store? = self() == Process.whereis(Store)
+          if store? and :atomics.get(broken, 1) == 1, do: fail.(), else: @now
+        end
+
+        options = [clock: clock] ++ standalone()
+        log = capture_log(fn -> start_supervised!({Store, options}) end)
+        assert log =~ "Policy start failed with #{kind}"
+        refute log =~ "marked"
+        assert {:error, :policy_unavailable} = Store.current()
+        :atomics.put(broken, 1, 0)
+        tick()
+        assert {:error, :policy_incomplete} = Store.current()
+        stop_supervised!(Store)
+      end
     end
   end
 
