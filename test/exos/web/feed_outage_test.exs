@@ -155,6 +155,7 @@ defmodule ExOS.Web.FeedOutageTest do
   # Holds the only connection of the test database, so that every read is refused one.
   defp hold_connection do
     test = self()
+    refuse_after(100)
 
     holder =
       spawn_link(fn ->
@@ -175,6 +176,16 @@ defmodule ExOS.Web.FeedOutageTest do
       send(holder, :release)
       assert_receive :released, 5_000
     end
+  end
+
+  # Other tests wait for their turn, see `config/test.exs`. Here the pool gives up on a read
+  # that has waited for so many milliseconds, as that of a host does if all its connections
+  # stay busy.
+  defp refuse_after(limit) do
+    %{pid: pool} = Ecto.Adapter.lookup_meta(Repo)
+    %{mode: {:shared, owner}, checkouts: checkouts} = :sys.get_state(pool)
+    {:owner, _, connection} = Map.fetch!(checkouts, owner)
+    :sys.replace_state(connection, &%{&1 | timeout: limit})
   end
 
   defp outages(log), do: Regex.scan(~r/An event stream cannot read the database: \S+/, log)

@@ -9,7 +9,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
   import ExUnit.CaptureLog
   import Phoenix.ChannelTest, only: [assert_push: 3, join: 3, refute_push: 3, socket: 3]
 
-  alias ExOS.{Admission, Assertion, Executions, GovernedFixture, Journal, Repo}
+  alias ExOS.{Admission, Assertion, Executions, GovernedFixture, Journal, JournalFixtures, Repo}
   alias ExOS.Assertion.Headers
   alias ExOS.Capability.{Approval, Approvals, Audit, Registry}
   alias ExOS.Executions.{Execution, Pending}
@@ -99,12 +99,42 @@ defmodule ExOS.Web.ApprovalDecisionTest do
     json_response(signed(key, "GET", "/executions/" <> id, nil, claims), 200)
   end
 
+  # All that a test does before the expiry has to fit in, also on a slow machine.
   defp short_term do
-    Application.put_env(:exos, :approval_ttl_ms, 1_500)
+    Application.put_env(:exos, :approval_ttl_ms, 5_000)
     on_exit(fn -> Application.delete_env(:exos, :approval_ttl_ms) end)
   end
 
   defp expire(id), do: Process.sleep(max(Repo.get!(Approval, id).expires_at - now() + 5, 0))
+
+  # The journal of a write that `owner` decided on ten minutes ago, with five minutes to do
+  # so. How fast this test runs changes nothing about it.
+  defp decided_long_ago(choice) do
+    asked = now() - 600_000
+    expiry = asked + 300_000
+    step = %{"step_id" => "create", "operation_id" => "fixture.create"}
+    receipt = Map.put(step, "governed", "write")
+    id = JournalFixtures.execution("long-ago-" <> choice, asked, [], expiry, receipt)
+    ids = %{"execution_id" => id, "approval_id" => id, "correlation_id" => id}
+
+    request = %{
+      "contract_version" => "1",
+      "plan_sha256" => String.duplicate("c", 64),
+      "issued_at" => asked,
+      "expires_at" => expiry
+    }
+
+    request = request |> Map.merge(step) |> Map.merge(ids)
+    JournalFixtures.append("approval_requested", request, asked)
+    {:ok, _} = Replay.rebuild()
+
+    approval = Repo.get!(Approval, id)
+    descriptor = GovernedFixture.Write.descriptor()
+    decision = {String.to_existing_atom(choice), %{}, nil}
+    record = fn -> Approvals.record(owner(), approval, descriptor, decision, asked + 1_000) end
+    {:ok, _} = Journal.Writer.run(record)
+    id
+  end
 
   defp calls do
     receive do
@@ -165,12 +195,14 @@ defmodule ExOS.Web.ApprovalDecisionTest do
 
     test "is given again with the first answer, also after the expiry and a restart",
          %{key: key} do
-      short_term()
       choices = ["approve", "deny"]
+      # Decided in time, and by now the time of both is over.
+      expired = for choice <- choices, do: {decided_long_ago(choice), choice}
+      for {id, _} <- expired, do: assert(Repo.get!(Approval, id).expires_at < now())
       ids = for choice <- choices, do: {submitted(key, @input), choice}
 
       repeat = fn ->
-        for {id, choice} <- ids,
+        for {id, choice} <- expired ++ ids,
             do: assert(decide(key, id, decision(id, choice)) == {:ok, choice})
       end
 
@@ -179,15 +211,13 @@ defmodule ExOS.Web.ApprovalDecisionTest do
       repeat.()
       for {id, _} <- ids, do: ended(id)
       repeat.()
-      for {id, _} <- ids, do: expire(id)
-      repeat.()
       restart()
       repeat.()
       # Nobody has to be an approver any more to learn what they decided.
       policy([])
       repeat.()
 
-      assert Enum.map(entries("approval_decided"), & &1["decision"]) == choices
+      assert Enum.map(entries("approval_decided"), & &1["decision"]) == choices ++ choices
       assert calls() == 1
       assert length(entries("capability_intent")) == 1
     end
@@ -262,8 +292,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
     end
 
     test "is too late once the request expired or the write ended", %{key: key} do
-      short_term()
-      [timed, lost, closed, crashed] = ids = for _ <- 1..4, do: submitted(key, @input)
+      [closed, crashed] = for _ <- 1..2, do: submitted(key, @input)
       :ok = Executions.close(closed, "restarted")
       assert decide(key, closed, decision(closed, "approve")) == {409, "approval_closed"}
       assert %{"reason" => "restarted"} = own(key, closed)
@@ -274,7 +303,10 @@ defmodule ExOS.Web.ApprovalDecisionTest do
       assert %{"stage" => "not_submitted", "reason" => "restarted"} = own(key, crashed)
 
       # The next one has not been closed by anybody when the decision comes.
+      short_term()
+      lost = submitted(key, @input)
       gone(key, lost)
+      timed = submitted(key, @input)
       expire(lost)
       assert waits?(lost)
       assert decide(key, lost, decision(lost, "approve")) == {409, "approval_closed"}
@@ -283,7 +315,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
       assert ended(timed) == "not_submitted"
 
       for choice <- ["approve", "deny"],
-          id <- ids,
+          id <- [timed, lost, closed, crashed],
           do: assert(decide(key, id, decision(id, choice)) == {409, "approval_closed"})
 
       assert entries("approval_decided") == []
@@ -361,10 +393,24 @@ defmodule ExOS.Web.ApprovalDecisionTest do
       assert %{"code" => "journal_unavailable", "retryable" => true} = error
       Repo.query!("DROP TRIGGER block")
 
-      Repo.query!("ALTER TABLE policy_installations RENAME TO away")
-      error = error(post_decision(key, id, body), 503)
-      assert %{"code" => "journal_unavailable", "retryable" => true} = error
-      Repo.query!("ALTER TABLE away RENAME TO policy_installations")
+      # Whoever looks for the cause finds the kind of error, and nothing of the request.
+      for {table, line} <- [
+            {"capability_approvals", "Decision failed with Exqlite.Error\n"},
+            {"policy_installations", "Policy read failed with Exqlite.Error\n"}
+          ] do
+        Repo.query!("ALTER TABLE #{table} RENAME TO away")
+
+        log =
+          capture_log(fn ->
+            error = error(post_decision(key, id, body), 503)
+            assert %{"code" => "journal_unavailable", "retryable" => true} = error
+          end)
+
+        assert log =~ line
+        refute log =~ id
+        refute log =~ table
+        Repo.query!("ALTER TABLE away RENAME TO #{table}")
+      end
 
       # The policy goes away between the two questions of one decision.
       test = self()

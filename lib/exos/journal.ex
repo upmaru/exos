@@ -27,6 +27,7 @@ defmodule ExOS.Journal do
   """
 
   import Ecto.Query
+  require Logger
 
   alias ExOS.{Assertion, CanonicalJSON, Repo}
   alias ExOS.Gateway.{Keys, Seed}
@@ -205,7 +206,7 @@ defmodule ExOS.Journal do
       _ -> {:error, :assertion_replayed}
     end
   rescue
-    _ -> {:error, :journal_unavailable}
+    exception -> unreadable(exception)
   end
 
   @doc false
@@ -261,7 +262,7 @@ defmodule ExOS.Journal do
   def latest_recorded_at do
     {:ok, Repo.one(from(e in Entry, select: max(e.recorded_at)))}
   rescue
-    _ -> {:error, :journal_unavailable}
+    exception -> unreadable(exception)
   end
 
   @doc """
@@ -493,6 +494,12 @@ defmodule ExOS.Journal do
 
   defp unavailable_unless({:error, reason} = error, passthrough) do
     if reason in passthrough, do: error, else: {:error, :journal_unavailable}
+  end
+
+  # Only the type, because a message can quote statement parameters.
+  defp unreadable(exception) do
+    Logger.error("Journal access failed with #{inspect(exception.__struct__)}")
+    {:error, :journal_unavailable}
   end
 
   defp now, do: System.os_time(:millisecond)

@@ -68,13 +68,20 @@ defmodule ExOS.Web.GovernedWriteTest do
     assert {:ok, _} = Replay.verify()
   end
 
-  # Runs `change` in the write that records the intent, so after the last check of it.
+  # Runs `change` in the journal writer once the intent is recorded, before the writer
+  # answers.
   defp after_intent(change) do
     :ok =
       :telemetry.attach(
         "after-intent",
         [:ex_os, :repo, :query],
-        fn _, _, %{query: query}, _ -> if query =~ ~s(UPDATE "executions"), do: change.() end,
+        fn _, _, %{query: query}, _ ->
+          cond do
+            query =~ ~s(UPDATE "executions") -> Process.put(:intent, true)
+            query == "commit" and Process.delete(:intent) -> change.()
+            true -> :ok
+          end
+        end,
         nil
       )
 
@@ -479,7 +486,7 @@ defmodule ExOS.Web.GovernedWriteTest do
     end
 
     test "if nobody decides before the signed deadline", %{key: key} do
-      deadline = now() + 1_500
+      deadline = now() + 5_000
       conn = submit(key, body(@input), %{"deadline" => deadline})
       %{"execution_id" => id, "stage" => "awaiting_approval"} = json_response(conn, 202)
       assert [%{"expires_at" => ^deadline}] = entries("approval_requested")
@@ -503,7 +510,7 @@ defmodule ExOS.Web.GovernedWriteTest do
     end
 
     test "if its process is gone, once the request has expired", %{key: key} do
-      Application.put_env(:exos, :approval_ttl_ms, 1_500)
+      Application.put_env(:exos, :approval_ttl_ms, 5_000)
       on_exit(fn -> Application.delete_env(:exos, :approval_ttl_ms) end)
       ids = for _ <- 1..2, do: submitted(key)
       for pid <- waiting(), do: DynamicSupervisor.terminate_child(Pending.Supervisor, pid)
@@ -539,7 +546,7 @@ defmodule ExOS.Web.GovernedWriteTest do
     end
 
     test "if the intent cannot be recorded, and the approval stays unspent", %{key: key} do
-      conn = submit(key, body(@input), %{"deadline" => now() + 1_500})
+      conn = submit(key, body(@input), %{"deadline" => now() + 5_000})
       id = json_response(conn, 202)["execution_id"]
 
       Repo.query!("""
@@ -587,7 +594,7 @@ defmodule ExOS.Web.GovernedWriteTest do
             {&Process.sleep(max(&1 - now() + 1, 0)), "expired"},
             {fn _ -> fill.() end, "limit_exceeded"}
           ] do
-        conn = submit(key, body(@input), %{"deadline" => now() + 1_500})
+        conn = submit(key, body(@input), %{"deadline" => now() + 5_000})
         id = json_response(conn, 202)["execution_id"]
         %{expires_at: expiry} = Repo.get!(Approval, id)
         after_intent(fn -> change.(expiry) end)
@@ -815,16 +822,12 @@ defmodule ExOS.Web.GovernedWriteTest do
 
     test "proves with execution_forbidden that nothing exists", %{key: key} do
       body = body(@input)
-      late = now() + 300
-      claims = %{"principal" => "agent:claude", "scopes" => @submit, "deadline" => late}
       forbidden = submit(key, body, %{"scopes" => ["executions.read"]})
       refused(forbidden, 403, "execution_forbidden")
       nothing_happened()
 
       # The first delivery was admitted in time, and gets to the intake too late.
-      admitted = admitted(key, body, claims)
-
-      Process.sleep(max(late - now() + 1, 0))
+      admitted = put_in(admitted(key, body).assertion.deadline, now() - 1)
       assert Executions.submit(admitted, body) == {:error, :assertion_expired}
       nothing_happened()
     end
