@@ -210,8 +210,11 @@ The method does not say everything. An upgraded connection can open with `GET` a
 - **The size of a WebSocket connection** is the payload of its data frames, text as well as binary, because Incus sends a window's size and signals as text. Pings, pongs, close frames and the frames' headers are in no size, digest or part. The SDK removes the client's offer to compress the payload.
 - **The closing says why**:
   - `client_closed` if the client ended first and the provider had nothing more for it after that, otherwise `backend_closed`. On a WebSocket a close frame counts as the end. This is a best guess: with `echo x | docker run -i`, the client ends its input first and the backend ends the connection later. A command that prints nothing after its input ended counts as ended by the client.
+  - `output_lost` if the client did not take all that the provider had for it, because it was gone or did not read the last bytes within 30 seconds. So a closing that says `client_closed` or `backend_closed` hides no loss that the SDK knows of.
   - `reader_key_withdrawn`, `provider_stopped`, or `failed`.
   - A reason that the provider gives when it closes a connection itself, for example because a certificate was revoked.
+
+**What a side wrote before it closed is still passed on.** A write to a side that is gone fails, while its last bytes can still wait to be read. The SDK reads them and gives them to the other side, for at most 30 seconds. Erlang's `:gen_tcp` closes a socket after a failed write and drops what waits in it, so the relay uses `:socket` for its own ends.
 
 **A terminal is recorded in parts.** Each part is one `routed_stream` entry with the event `content`, its number and its sealed content. Core tells a repeated part from a new one by the admission and the number. A part ends at 64 KiB, or one minute after its first byte, or with the connection. Until then its bytes are only in the provider's memory. A quiet terminal adds nothing.
 

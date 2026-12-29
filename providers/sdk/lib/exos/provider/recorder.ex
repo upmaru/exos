@@ -54,7 +54,7 @@ defmodule ExOS.Provider.Recorder do
     if Routed.upgrade?(req) do
       upgrades = opts.exos_upgrades
       kind = if upgrades.reports_only.(req), do: :reports, else: :transfer
-      upgrades |> Map.take([:directory, :part_ms]) |> Map.merge(%{id: id, kind: kind})
+      upgrades |> Map.take([:directory, :part_ms, :flush_ms]) |> Map.merge(%{id: id, kind: kind})
     end
   end
 

@@ -89,10 +89,56 @@ def inspect(openssl, key, path):
     return uuid.UUID(receipt["execution_id"])
 
 
+# The fixed DER bytes before a raw ML-DSA-65 public key.
+SPKI = bytes.fromhex("308207b2300b0609608648016503040312038207a100")
+
+
+def checkpoint(openssl, key, path):
+    """Reads a new checkpoint and verifies it with the public key that ExOS wrote."""
+    changes = {
+        "api_version": "1", "host": "macus.internal", "path": "/journal/checkpoint",
+        "scopes": ["journal.read"],
+    }
+    headers = {"exos-assertion": sign(openssl, key, secrets.token_hex(16), changes=changes)}
+    forwarded = {
+        "x-forwarded-method": "GET", "x-forwarded-host": "macus.internal",
+        "x-forwarded-uri": "/journal/checkpoint",
+    }
+    admitted, _ = request(path, "GET", "/admission", {**headers, **forwarded}, 204)
+    headers["exos-journal-sequence"] = admitted["exos-journal-sequence"]
+    _, data = request(path, "GET", "/journal/checkpoint", headers, 200)
+    with open("/run/exos-checkpoint-key/public.key", "rb") as file:
+        verify(openssl, file.read(), json.loads(data))
+
+
+def verify(openssl, public, proof):
+    if len(public) != 1952:
+        raise RuntimeError("not a raw public key")
+    signature = proof.pop("signature")
+    message = b"exos-journal-checkpoint/1\x00" + json.dumps(
+        proof, sort_keys=True, separators=(",", ":")
+    ).encode()
+    with tempfile.TemporaryDirectory() as directory:
+        files = {
+            "public": SPKI + public, "message": message,
+            "signature": base64.urlsafe_b64decode(signature + "=" * (-len(signature) % 4)),
+        }
+        for name, content in files.items():
+            with open(f"{directory}/{name}", "wb") as file:
+                file.write(content)
+        subprocess.check_output([
+            openssl, "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
+            "-inkey", f"{directory}/public", "-in", f"{directory}/message",
+            "-sigfile", f"{directory}/signature",
+        ])
+
+
 if __name__ == "__main__":
     openssl, key, action, value = sys.argv[1:]
     if action == "inspect":
         print(inspect(openssl, key, value))
+    elif action == "checkpoint":
+        checkpoint(openssl, key, value)
     elif action == "sign":
         print("exos-assertion:", sign(openssl, key, value))
     else:

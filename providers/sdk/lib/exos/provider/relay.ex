@@ -12,6 +12,11 @@ defmodule ExOS.Provider.Relay do
   only then reads again. So a slow side slows the other one down, and nothing piles up here.
   The end of one direction is passed on as such, and the other goes on.
 
+  A side that is gone may have left bytes that nobody has read yet. They are still passed on,
+  also if something could not be written to that side any more. `:gen_tcp` cannot do that: it
+  closes a socket after a failed write, with everything that waits in it. So the relay uses
+  `:socket` for its own ends.
+
   The relay ends the connection itself with one of these reasons:
 
     * `reader_key_withdrawn`, unless the connection only reports
@@ -19,22 +24,24 @@ defmodule ExOS.Provider.Relay do
     * the reason that the provider gives to `ExOS.Provider.Server.close/3`
 
   Otherwise it is `client_closed` if the client ended first and there was nothing more for it
-  after that, and `backend_closed` if not. Nobody can tell this for sure. `failed` means that
-  the library's process crashed.
+  after that, and `backend_closed` if not. Nobody can tell this for sure. It is `output_lost`
+  if the client did not take all that the library had for it. `failed` means that the
+  library's process crashed.
   """
   require Logger
   alias ExOS.Provider.{Body, Frames, Outcomes, Seal, Terminal}
 
   @connect_ms 5_000
-  # How long a client may take to read the last bytes.
-  @flush_ms 30_000
+  @read_bytes 65_536
+  # Those that end by themselves.
+  @ended ~w(client_closed backend_closed output_lost)
   @options [:binary, active: false, exit_on_close: false, packet: :raw, buffer: 65_536]
   @names %{0 => "received", 1 => "sent"}
 
   @typedoc """
   What the relay has to know: the `:outcomes`, the registry `:open`, the stream's `:id` there,
   the `:sequence` of the admission, the `:kind`, the body of the `:request`, whether it is a
-  `:websocket`, the `:directory` for the socket pair, and `:part_ms`.
+  `:websocket`, the `:directory` for the socket pair, `:part_ms` and `:flush_ms`.
   """
   @type info :: map()
 
@@ -43,7 +50,13 @@ defmodule ExOS.Provider.Relay do
           no_return()
   def takeover(parent, ref, client, transport, opts, early, {module, state, info}) do
     connection = self()
-    {relay, monitor} = spawn_monitor(fn -> run(connection, info) end)
+
+    {relay, monitor} =
+      spawn_monitor(fn ->
+        run(connection, info)
+        # A normal exit would leave a copy that waits for `:recorded` alive, with its bytes.
+        exit(:shutdown)
+      end)
 
     receive do
       {^relay, :ready} -> Process.demonitor(monitor, [:flush])
@@ -57,7 +70,7 @@ defmodule ExOS.Provider.Relay do
     _ = transport.setopts(client, active: false, exit_on_close: false, buffer: 65_536)
     _ = transport.controlling_process(client, relay)
     :ok = :gen_tcp.controlling_process(inner, relay)
-    send(relay, {:start, {client, transport}, {inner, :ranch_tcp}, early})
+    send(relay, {:start, client, inner, early})
     # What the client sent early comes from the pair, like everything else.
     module.takeover(parent, ref, library, :ranch_tcp, opts, "", state)
   end
@@ -76,6 +89,24 @@ defmodule ExOS.Provider.Relay do
       :gen_tcp.close(listener)
       File.rm(path)
     end
+  end
+
+  # Another descriptor of the same connection. Nothing waits in the old one, because it is
+  # passive.
+  defp reopen(old) do
+    options = %{domain: :local, type: :stream, protocol: :default, dup: true}
+
+    {:ok, socket} =
+      case :inet.getfd(old) do
+        {:ok, descriptor} -> :socket.open(descriptor, options)
+        # It is closed already. One that is not connected fails in the same way.
+        {:error, _} -> :socket.open(:local, :stream, :default)
+      end
+
+    # One read at a time, so that a fast side cannot fill the memory.
+    :ok = :socket.setopt(socket, {:otp, :rcvbuf}, {1, @read_bytes})
+    :ok = :gen_tcp.close(old)
+    socket
   end
 
   defp run(connection, info) do
@@ -106,7 +137,10 @@ defmodule ExOS.Provider.Relay do
       terminal: %Terminal{},
       # The number of the part whose time runs.
       timed: 0,
-      ended: nil
+      ended: nil,
+      # Whether the last bytes for the client had a payload, and whether it missed some.
+      payload: false,
+      lost: false
     }
 
     :ok = open(state)
@@ -140,9 +174,11 @@ defmodule ExOS.Provider.Relay do
   defp next(%{monitor: monitor, info: info} = state) do
     receive do
       {:start, client, library, early} ->
+        {client, library} = {reopen(client), reopen(library)}
+
         copies = %{
-          copy({client, :client}, {library, :library}, 0, early) => 0,
-          copy({library, :library}, {client, :client}, 1, "") => 1
+          copy(client, library, 0, early) => 0,
+          copy(library, client, 1, "") => 1
         }
 
         %{state | sockets: [client, library], copies: copies}
@@ -175,31 +211,41 @@ defmodule ExOS.Provider.Relay do
         %{state | copies: copies} |> copied(direction, reason) |> finished()
 
       {:DOWN, ^monitor, _, _, reason} ->
-        Process.send_after(self(), :flushed, @flush_ms)
-        gone(state, reason)
+        gone(flush(state), reason)
 
       :flushed ->
-        {:close, state, ended(state)}
+        # If the end of the output has not come through by now, some of it is missing.
+        {:close, %{state | lost: state.lost or 1 in Map.values(state.copies)}, nil}
     end
   end
 
   # The end of a direction was passed on, or the side that was written to is gone.
   defp copied(state, 0, :normal), do: ended_by(state, :client)
   defp copied(state, 1, :normal), do: ended_by(state, :backend)
-  defp copied(state, 0, {:shutdown, :library}), do: ended_by(state, :backend)
+  # The other direction goes on, because what the side wrote before can still wait.
+  defp copied(state, 0, :unwritten), do: state |> flush() |> ended_by(:backend)
+
   # What was last recorded for the client did not reach it.
-  defp copied(state, 1, {:shutdown, :client}), do: %{state | ended: :client}
+  defp copied(state, 1, :unwritten),
+    do: %{flush(state) | ended: :client, lost: state.lost or state.payload}
+
   defp copied(state, _, _), do: %{state | ended: :failed}
+
+  # One side is gone. The other must not keep the rest waiting for ever.
+  defp flush(state) do
+    Process.send_after(self(), :flushed, state.info.flush_ms)
+    state
+  end
 
   defp ended_by(%{ended: nil} = state, side), do: %{state | ended: side}
   defp ended_by(state, _), do: state
 
   defp finished(%{ended: :failed} = state), do: {:close, state, "failed"}
-  defp finished(%{copies: copies} = state) when copies == %{}, do: {:close, state, ended(state)}
+  defp finished(%{copies: copies} = state) when copies == %{}, do: {:close, state, nil}
 
   # Nobody takes more from the client, once the library is gone.
   defp finished(%{monitor: nil} = state) do
-    if 1 in Map.values(state.copies), do: state, else: {:close, state, ended(state)}
+    if 1 in Map.values(state.copies), do: state, else: {:close, state, nil}
   end
 
   defp finished(state), do: state
@@ -214,6 +260,7 @@ defmodule ExOS.Provider.Relay do
   defp orderly?({:shutdown, _}), do: true
   defp orderly?(reason), do: reason in [:normal, :shutdown, :noproc]
 
+  defp ended(%{lost: true}), do: "output_lost"
   defp ended(%{ended: :client}), do: "client_closed"
   defp ended(_), do: "backend_closed"
 
@@ -221,6 +268,7 @@ defmodule ExOS.Provider.Relay do
     {payload, closed?, state} = payload(state, direction, bytes)
     # Something for the client, so its own end was not the last word.
     state = if direction == 1 and payload != "", do: answered(state), else: state
+    state = if direction == 1, do: %{state | payload: payload != "" or begun?(state)}, else: state
     state = if closed?, do: ended_by(state, side(direction)), else: state
     state = update_in(state.sizes[direction], &Body.add(&1, payload))
     if state.info.kind == :terminal, do: keep(state, direction, payload), else: state
@@ -232,6 +280,9 @@ defmodule ExOS.Provider.Relay do
     {payload, closed?, one} = Frames.add(frames[direction], bytes)
     {payload, closed?, %{state | frames: %{frames | direction => one}}}
   end
+
+  defp begun?(%{frames: nil}), do: false
+  defp begun?(%{frames: frames}), do: Frames.begun?(frames[1])
 
   defp answered(%{ended: :client} = state), do: %{state | ended: :backend}
   defp answered(state), do: state
@@ -286,17 +337,12 @@ defmodule ExOS.Provider.Relay do
 
   # First the connection, because storing can take its time.
   defp close(%{info: info} = state, reason) do
-    # One that ended by itself leaves the library to finish.
-    ended? = reason in ["client_closed", "backend_closed"]
+    reason = reason || ended(state)
     for {copy, _} <- state.copies, do: Process.exit(copy, :kill)
-
-    for {socket, transport} <- state.sockets do
-      # Otherwise this waits for a client that does not read.
-      unless ended?, do: transport.setopts(socket, linger: {true, 0})
-      transport.close(socket)
-    end
-
-    unless ended?, do: Process.exit(state.connection, :shutdown)
+    # This does not wait for a client that does not read.
+    for socket <- state.sockets, do: :socket.close(socket)
+    # One that ended by itself leaves the library to finish.
+    unless reason in @ended, do: Process.exit(state.connection, :shutdown)
 
     state = end_part(state)
     sizes = for direction <- [0, 1], into: %{}, do: {@names[direction], size(state, direction)}
@@ -322,23 +368,22 @@ defmodule ExOS.Provider.Relay do
   end
 
   # Ends normally at the end of the input, which is passed on.
-  defp copy_all(relay, {{socket, transport}, _} = from, to, direction) do
-    case transport.recv(socket, 0, :infinity) do
+  defp copy_all(relay, from, to, direction) do
+    case :socket.recv(from, 0, [], :infinity) do
       {:ok, bytes} ->
         pass(relay, to, direction, bytes)
         copy_all(relay, from, to, direction)
 
       {:error, _} ->
-        {{socket, transport}, _} = to
-        transport.shutdown(socket, :write)
+        :socket.shutdown(to, :write)
     end
   end
 
   # Recorded first: nothing reaches either side without being counted, and what answers it
   # comes after it.
-  defp pass(relay, {{socket, transport}, side}, direction, bytes) do
+  defp pass(relay, to, direction, bytes) do
     send(relay, {:bytes, self(), direction, bytes})
     receive do: (:recorded -> :ok)
-    if transport.send(socket, bytes) != :ok, do: exit({:shutdown, side})
+    if :socket.send(to, bytes) != :ok, do: exit(:unwritten)
   end
 end

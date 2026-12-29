@@ -1,6 +1,6 @@
 # Design
 
-**Status: proposed.** Merging the pull request that adds this change accepts it, with the owner choice in decision 4.
+**Status: accepted.** The owner accepted it by merging upmaru/exos#116, with the choice in decision 4.
 
 ## Context
 
@@ -34,24 +34,24 @@ The unit runs a function of the ExOS release with `eval`. Neither the applicatio
 | No file of that name | Makes a key, as below, and logs that it made one |
 | A regular file of 54 bytes, mode 0400, that belongs to the user of the step and loads | Leaves it |
 | Anything else, or an error other than "does not exist" | Leaves it and fails as damaged |
-| No directory, or one that others can read | Fails. It never makes the directory, because then a missing mount would go unnoticed |
+| No directory, or one that belongs to another user or that others can read | Fails. It never makes the directory, because then a missing mount would go unnoticed |
 | Teals cannot be loaded | Fails, but not as damaged |
 
-**Making a key.** The step writes it to a new file with a random name in the same directory and flushes it. It reads that file back, loads the key, signs a fixed message and verifies the signature. Then it adds the final name as a hard link and flushes the directory. A link fails if the name exists, which a rename would not. Last, it removes the first name. A start first removes such files of an earlier start. So a stop at any point leaves the complete key or none under the final name.
+**Making a key.** The step writes it to a new file with a random name in the same directory and flushes it. It reads that file back, loads the key, signs a fixed message and verifies the signature. Then it adds the final name as a hard link, logs at once that it made a key, and flushes the directory. A link fails if the name exists, which a rename would not. Last, it removes the first name. A start first removes such files of an earlier start. If one of them is the same file as the key, the earlier start may have stopped before its log line, so this one logs it. So a stop at any point leaves the complete key or none under the final name.
 
 systemd never runs one unit twice at a time. If the program does run twice, only one link can succeed. The other run fails, or finds a valid key.
 
 A missing key is made also when the journal has entries. The step then writes one line to its log that it made a key. It cannot say more, because it does not open the journal. A gateway that saved the earlier public half sees the change at the next checkpoint. That is decision 18 of `route-workloads-through-exos` in upmaru/macus.
 
-**The public half.** After the check, the step derives it from the private key and writes its 1,952 raw bytes to `services.exos.checkpointKey.publicKeyFile`, for everybody to read. That file is in a directory below `/run` that belongs to this unit alone. It is made new at each start and removed first, so an old one never outlives a failed check.
+**The public half.** After the check, the step derives it from the private key and writes its 1,952 raw bytes to `services.exos.checkpointKey.publicKeyFile`, for everybody to read. That file is in a directory below `/run` that belongs to this unit alone. It is made new at each start and removed first, so an old one never outlives a failed check. The directory has to be `/run/exos-<name>`, because systemd makes and removes it with the unit. The step refuses the directory of the key, where it would remove the key itself.
 
 **How others see the result.** The exit status is 0 if the key is ready, 65 if it is damaged and 1 for anything else. A health check reads the status from systemd. It never has to open the private file.
 
 **Keeping the key private.**
 
 - The step runs as root without network, capabilities or access to write anywhere but the key's directory and its own directory in `/run`. ExOS gets its copy from systemd, as today.
-- Core dumps and Erlang crash dumps are off for this unit. A crash dump would contain the key.
-- The key is in no argument, environment variable, message or error. A failure says only which check failed.
+- Core dumps and Erlang crash dumps are off for this unit. Either could contain the key.
+- The key is in no argument, environment variable, message or error. A failure says only which check failed, with an error code. The step catches every exception and does not print it, because it can hold the arguments of a call.
 
 **Alternatives considered:**
 
@@ -100,11 +100,11 @@ The module does not choose numbers itself, because only the deployment knows whi
 
 ### 4. A database from a later version is refused
 
-**Today** ExOS starts on a database that has a migration newer than its own. Task 1.3 of `adopt-eventful-state-machines` decided and tested that.
+**Before this change** ExOS started on a database that had a migration newer than its own. Task 1.3 of `adopt-eventful-state-machines` had decided that.
 
-***Owner choice:* refuse it (recommended).** ExOS then stops before it applies a migration or writes a row. Its message says that a later version has used the database, and names the two ways out: start the newer version again, or put back an older copy of the state. Today's message for a database of an earlier implementation ends with "Delete it, and ExOS makes a new one". This one must not say that, because the state is real.
+**Decided by the owner: refuse it.** ExOS stops before it applies a migration or writes a row. Its message says that a later version has used the database, and names the two ways out: start the newer version again, or put back an older copy of the state. The message for a database of an earlier implementation ends with "Delete it, and ExOS makes a new one". This one must not say that, because the state is real.
 
-| | Refuse | Start anyway, as today |
+| | Refuse | Start anyway, as before |
 | --- | --- | --- |
 | Going back to an older ExOS after a migration | ExOS stays off until the newer version or an older copy of the state is back. Agents cannot work in that time. Workloads run on | ExOS starts at once |
 | The migration only added something | ExOS stays off although it could have worked | It works |
@@ -113,8 +113,6 @@ The module does not choose numbers itself, because only the deployment knows whi
 On a Macus appliance the record on the data disk already stops most of these cases. This check also covers a state version that nobody raised, and every host without such a record.
 
 **Is it needed before launch? Yes.** The older version is the one that refuses. A check that comes with the second release cannot protect a host that goes back to the first. So the first release that real state depends on must have it. Until then there is no real state, and no draft image has to wait for it. It is a refusal and no upgrade code: nothing is converted.
-
-If the owner keeps today's behaviour, task 3.1 and its requirement are removed, and the rest of this change stays as it is.
 
 ### 5. Who makes the client certificate of `exos-incus`
 
