@@ -1,6 +1,8 @@
 defmodule ExOS.JournalTest do
   use ExOS.DataCase
 
+  import ExUnit.CaptureLog
+
   alias ExOS.Journal
   alias ExOS.Journal.Entry
 
@@ -17,6 +19,17 @@ defmodule ExOS.JournalTest do
     assert second.entry_hash == Journal.hash(second)
     assert Journal.verify_chain() == {:ok, 2}
     assert Journal.latest_recorded_at() == {:ok, 2_000}
+  end
+
+  test "a journal that cannot be read says only what kind of error it was" do
+    delivery = %{gateway: "macus", id: "marked-id", sha256: "marked-digest"}
+    Repo.query!("ALTER TABLE journal_entries RENAME TO away")
+
+    for access <- [&Journal.latest_recorded_at/0, fn -> Journal.take_delivery(delivery, 1) end] do
+      log = capture_log(fn -> assert access.() == {:error, :journal_unavailable} end)
+      assert log =~ "Journal access failed with Exqlite.Error\n"
+      refute log =~ ~r/marked|journal_entries/
+    end
   end
 
   test "metadata is stored as canonical JSON" do
