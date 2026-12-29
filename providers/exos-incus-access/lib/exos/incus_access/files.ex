@@ -27,8 +27,9 @@ defmodule ExOS.IncusAccess.Files do
            done.("write #{name}"),
            :ok <- :file.sync(file) do
         done.("flush #{name}")
-        :file.close(file)
+        :ok
       end
+      |> close(file)
     end
   end
 
@@ -47,8 +48,13 @@ defmodule ExOS.IncusAccess.Files do
   @spec flush(Path.t()) :: :ok | {:error, atom()}
   def flush(directory) do
     with {:ok, file} <- :file.open(directory, [:raw, :read, :directory]),
-         :ok <- :file.sync(file),
-         do: :file.close(file)
+         do: file |> :file.sync() |> close(file)
+  end
+
+  # Also after an error, so that a full disk does not leave one more file open each time.
+  defp close(result, file) do
+    closed = :file.close(file)
+    with :ok <- result, do: closed
   end
 
   @doc "Reads a regular file of at most 64 KiB with exactly this mode and owner."

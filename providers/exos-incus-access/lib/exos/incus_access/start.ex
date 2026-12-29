@@ -5,6 +5,9 @@ defmodule ExOS.IncusAccess.Start do
 
   It is in a file below `/run`, which is empty after a start of the machine and stays when
   only the program restarts.
+
+  Only root can write there. A directory in the place of the file is nothing this program
+  made, so it removes nothing and stops. A start of the machine clears it.
   """
 
   @doc "Reads the value, or makes it if there is none. An unusable file gets a new value."

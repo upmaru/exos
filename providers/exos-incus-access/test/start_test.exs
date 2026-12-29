@@ -22,4 +22,13 @@ defmodule ExOS.IncusAccess.StartTest do
       assert Start.value(tmp) == value
     end
   end
+
+  test "a directory in the place of a file stops the program and stays", %{tmp_dir: tmp} do
+    for {name, error} <- [{"start", File.RenameError}, {"start.new", File.Error}] do
+      directory = Path.join([tmp, name <> "-case", name])
+      File.mkdir_p!(directory)
+      assert_raise error, fn -> Start.value(Path.dirname(directory)) end
+      assert File.dir?(directory)
+    end
+  end
 end

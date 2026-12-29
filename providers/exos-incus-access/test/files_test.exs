@@ -23,6 +23,16 @@ defmodule ExOS.IncusAccess.FilesTest do
     assert File.read!(path) == "first"
   end
 
+  test "a file is closed after an error too", %{directory: directory} do
+    path = Path.join(directory, "file")
+
+    # Without its name the file cannot get its mode.
+    done = fn "create file" -> File.rm!(path) end
+    create = fn -> Files.create(path, 0o600, "content", done) end
+    assert traced(create, close: 1) == {{:error, :enoent}, [:close]}
+    assert traced(fn -> Files.flush(directory) end, close: 1) == {:ok, [:close]}
+  end
+
   # The names of the operations say nothing about the disk, so this looks at the calls.
   test "everything is flushed before the record names it", context do
     {:ok, record, :none} = State.open(context.directory, context.owner, Lists.now())
@@ -37,12 +47,12 @@ defmodule ExOS.IncusAccess.FilesTest do
     assert calls == [:sync, :sync, :sync, :sync, :sync, :rename, :sync]
   end
 
-  defp traced(fun) do
+  defp traced(fun, functions \\ [sync: 1, rename: 2]) do
     session = :trace.session_create(:files, self(), [])
     task = Task.async(fn -> receive do: (:go -> fun.()) end)
     :trace.process(session, task.pid, true, [:call])
 
-    for {name, arity} <- [sync: 1, rename: 2],
+    for {name, arity} <- functions,
         do: :trace.function(session, {:file, name, arity}, true, [])
 
     send(task.pid, :go)
