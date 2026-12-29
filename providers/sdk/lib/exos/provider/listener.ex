@@ -20,7 +20,8 @@ defmodule ExOS.Provider.Listener do
       until they are verified and served, and the most bytes they may have together. Without
       it they are refused. Only the provider may have access to the directory.
     * `:upgrades` - what `ExOS.Provider.Relay` needs, if the provider has `:outcomes`:
-      `:directory`, `:reports_only` and `:part_ms`, as in `ExOS.Provider.Server`.
+      `:directory`, `:reports_only`, `:part_ms` and `:flush_ms`, as in
+      `ExOS.Provider.Server`.
     * `:mode` - the socket's mode, `0o660` by default.
     * `:name` - the Ranch reference.
   """

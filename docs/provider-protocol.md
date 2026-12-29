@@ -145,6 +145,7 @@ What someone types at a password prompt is part of a terminal, and therefore in 
 | Reason | When |
 | --- | --- |
 | `client_closed` | The client ended first, and there was nothing more for it after that |
+| `output_lost` | The client did not take all that the provider had for it. It was gone, or it did not read the last bytes in time |
 | `backend_closed` | Any other connection that ended by itself |
 | `reader_key_withdrawn` | The reader key was withdrawn. A connection that only reports stays open |
 | `provider_stopped` | The provider was stopped |
@@ -152,6 +153,8 @@ What someone types at a password prompt is part of a terminal, and therefore in 
 | Another one | The provider closed it with `ExOS.Provider.Server.close(name, sequence, "certificate_revoked")` |
 
 **`client_closed` and `backend_closed` are a best guess.** A client can end its input and still wait for output. With `echo x | docker run -i`, the client ends its input first, and the container answers and ends later, so the reason is `backend_closed`. If the command prints nothing after its input ended, the reason is `client_closed`, although nobody left. On a WebSocket a close frame counts as the end.
+
+**What a side wrote before it closed still reaches the other side**, also if the other side sends something meanwhile. For this the connection stays open for up to 30 seconds (`:flush_ms`) after one side is gone. If the client has not taken everything by then, or is gone itself, the reason is `output_lost`. `sent` then counts the last bytes that could not be delivered, but not what the SDK had not read yet. Nobody can see whether a client that took the bytes also used them.
 
 **A part ends** at 64 KiB, one minute after its first byte (`:part_ms`), or with the connection. Until then its bytes are only in the provider's memory, so a kill loses up to a minute. Opened, it is a list of pieces, each with 1 byte for the direction (0 from the client, 1 to the client), the Unix time in milliseconds as 8 bytes, the length as 4 bytes, both big-endian, and the bytes. Bytes of one direction within a second are one piece.
 
