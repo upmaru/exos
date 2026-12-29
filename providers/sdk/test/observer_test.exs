@@ -75,12 +75,13 @@ defmodule ExOS.Provider.ObserverTest do
     # One that ended meanwhile follows the acknowledgement of everything that was sent.
     :ok = Outcomes.report(outcomes, 4212, nil)
     send_frame(observer, %{"type" => "acknowledge", "id" => frame["id"]})
+    eventually(fn -> hd(Outcomes.pending(outcomes)) == start end)
     assert silent?(observer)
     send_frame(observer, %{"type" => "acknowledge", "id" => start["id"]})
     {next, observer} = acknowledge_frame(observer)
     assert %{"sequence" => 4212, "status" => nil, "resource" => nil} = next
+    eventually(fn -> Outcomes.pending(outcomes) == [] end)
     assert silent?(observer)
-    assert Outcomes.pending(outcomes) == []
 
     :ok = Outcomes.report(outcomes, 4213, 200)
     assert {%{"sequence" => 4213}, _} = read_frame(observer)
