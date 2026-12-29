@@ -132,13 +132,18 @@ defmodule ExOS.IncusAccess.Incus do
   @spec project(t(), String.t()) :: :restricted | :unrestricted | :missing | unavailable()
   def project(incus, name) do
     case request(incus, "GET", "/1.0/projects/" <> URI.encode(name, &URI.char_unreserved?/1)) do
-      {:ok, %{metadata: %{"name" => ^name, "config" => %{"restricted" => "true"}}}} -> :restricted
-      {:ok, %{metadata: %{"name" => ^name}}} -> :unrestricted
+      {:ok, %{metadata: %{"name" => ^name} = project}} -> restricted(project["config"])
       {:ok, _} -> unexpected("GET")
       {:refused, 404} -> :missing
       error -> unavailable(error)
     end
   end
+
+  # The values that Incus itself takes for true.
+  defp restricted(%{"restricted" => value}) when is_binary(value),
+    do: if(String.downcase(value) in ~w(true 1 yes on), do: :restricted, else: :unrestricted)
+
+  defp restricted(_), do: :unrestricted
 
   # Incus takes the beginning of a fingerprint too, and so another entry than the one meant.
   defp path(<<fingerprint::binary-size(64)>>), do: "#{@certificates}/#{fingerprint}"

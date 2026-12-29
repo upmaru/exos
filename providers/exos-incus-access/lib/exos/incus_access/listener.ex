@@ -47,8 +47,11 @@ defmodule ExOS.IncusAccess.Listener do
 
   # As in Incus: a host with or without a port, and an IPv6 address in brackets if it has one.
   defp split(address) do
-    case Regex.run(~r/\A(?:\[(.*)\]|([^:]*))(?::([0-9]{1,5}))?\z/, address) do
-      [_, ipv6, host | port] -> {ipv6 <> host, port |> List.first("8443") |> String.to_integer()}
+    pattern = ~r/\A(?:\[(?<ipv6>.*)\]|(?<host>[^:]*))(?::(?<port>[0-9]{1,5}))?\z/
+
+    case Regex.named_captures(pattern, address) do
+      %{"ipv6" => ipv6, "host" => host, "port" => ""} -> {ipv6 <> host, 8443}
+      %{"ipv6" => ipv6, "host" => host, "port" => port} -> {ipv6 <> host, String.to_integer(port)}
       nil -> {address, 8443}
     end
   end

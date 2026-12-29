@@ -139,6 +139,14 @@ defmodule ExOS.IncusAccess.EntryTest do
       refute is_map_key(status, :corrected)
     end
 
+    test "are restricted with every value that Incus takes for true", %{m: m} do
+      values = %{"a" => "1", "b" => "yes", "c" => "on", "d" => "True", "e" => "0", "f" => "off"}
+      for {name, value} <- values, do: Incus.project(m.incus, name, %{"restricted" => value})
+      m = ready(m, %{"projects" => Map.keys(values)})
+      assert %{projects: ["a", "b", "c", "d"], skipped: skipped} = status(m)
+      assert skipped == for(name <- ["e", "f"], do: %{project: name, reason: :unrestricted})
+    end
+
     test "of the next list replace those of the last one", %{m: m} do
       Incus.project(m.incus, "builds", %{"restricted" => "true"})
       m = ready(m)

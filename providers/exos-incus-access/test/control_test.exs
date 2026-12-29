@@ -6,7 +6,7 @@ defmodule ExOS.IncusAccess.ControlTest do
   import ExOS.IncusAccess.Machine
   import ExUnit.CaptureLog
 
-  alias ExOS.IncusAccess.{Application, Control, Keeper, Lists, Removal}
+  alias ExOS.IncusAccess.{Application, Control, Keeper, Listener, Lists, Removal}
   alias ExOS.IncusAccess.ScriptedIncus, as: Incus
 
   @fields ~w(state start reason revision generation certificate projects skipped corrected)
@@ -253,7 +253,14 @@ defmodule ExOS.IncusAccess.ControlTest do
       assert {:ok, %{state: "ready"}} = put(m)
       %{address: "127.0.0.1:" <> port} = Incus.get(m.incus)
 
-      for address <- ["127.0.0.2:#{port}", "127.0.0.1:1", "[::1]:#{port}", "127.0.0.1", ":1"] do
+      for address <- [
+            "127.0.0.2:#{port}",
+            "127.0.0.1:1",
+            "[::1]:#{port}",
+            "[::1]",
+            "127.0.0.1",
+            ":1"
+          ] do
         Incus.change(m.incus, &%{&1 | address: address})
         compare(m)
         refused(m, :listener_conflict)
@@ -268,6 +275,16 @@ defmodule ExOS.IncusAccess.ControlTest do
 
       # It only ever looks at the configuration of Incus.
       assert Enum.all?(Incus.writes(m.incus), fn {_, path, _} -> path =~ "/1.0/certificates" end)
+    end
+
+    test "elsewhere is a conflict too if the address of Incus has no port" do
+      for {url, address} <- [
+            {"https://127.0.0.1:8444", "127.0.0.1"},
+            {"https://[::1]:8444", "[::1]"},
+            {"https://127.0.0.1:8443", "[::1]"},
+            {"https://[::1]:8443", "127.0.0.1"}
+          ],
+          do: assert(Listener.check(url, address, "none") == {:error, :listener_conflict})
     end
 
     test "of another program is not shown to the provider", %{m: m} do
