@@ -77,7 +77,8 @@ It has **one private socket**, `/run/exos-incus-access/control.sock`, in a direc
 
 ```json
 {"format":"exos-incus-access/1","generation":1,"issued_at":1798502400000,"issuer":"macus",
- "projects":["agents"],"revision":12,"revoked":[],"target":"exos-vz-1"}
+ "projects":["agents"],"revision":12,"revoked":[],"start":"9f2c61d04b7e8a35c1d2e3f405162738",
+ "target":"exos-vz-1"}
 ```
 
 It is sent as `v1.<payload>.<signature>`, encoded like a [gateway assertion](../define-gateway-assertions/specs/gateway-assertions/spec.md): canonical JSON and an ML-DSA-65 signature, both in unpadded base64url. The signature covers `"exos-incus-access/1"`, a zero byte and the exact bytes. So no signed request and no policy can pass as a list, and no list as one of them.
@@ -86,16 +87,19 @@ It is sent as `v1.<payload>.<signature>`, encoded like a [gateway assertion](../
 | --- | --- |
 | `issuer`, `target` | Who signed it, and for which host. The target is the host ID of the seed |
 | `issued_at` | When it was signed, for the log only |
-| `revision` | Rises with each new list |
+| `start` | The value that the program made at this start of the machine |
+| `revision` | Rises with each change of the projects, the generation or `revoked` |
 | `projects` | All projects that the certificate covers, at most 64. Empty means none |
 | `generation` | Which certificate the issuer wants. A higher number than the present one asks for a new certificate |
 | `revoked` | Fingerprints of earlier certificates that must not be in Incus, at most 64 |
 
-The program refuses a list and changes nothing if the signature, the issuer or the target is wrong, a field is missing or unknown, the revision or the generation is lower than the highest it has seen, or the same revision comes with other contents. The highest numbers are kept on disk. An unknown field is refused so that an old program never overlooks a limit that a later format adds.
+The program refuses a list and changes nothing if the signature, the issuer, the target or the start is wrong, a field is missing or unknown, the revision or the generation is lower than the highest it has seen, or the same revision comes with another generation, other projects or other revoked fingerprints. The highest numbers are kept on disk. An unknown field is refused so that an old program never overlooks a limit that a later format adds.
+
+**A list holds for one start of the machine.** The program makes a random value of 128 bits at each start, keeps it in `/run` and gives it in its status. Whoever signs has to read it first. The numbers alone would not be enough: a restored disk brings an old record back, and an older list with a project that is closed today would count as new again. With `start`, no list from before a restore or a restart is ever valid, whoever still has it. A restart of the program alone keeps the value.
 
 **The source on Macus.** The owner opens projects to agents, and the server of Macus on the Mac keeps them. It signs the list with the key with which it signs requests for ExOS already. The program reads the public key of the gateway `macus` from the seed, on each list, so a changed key needs no restart. Core can read the seed too, but there is only a public key in it.
 
-**Why the same form serves a central authority.** An authority such as the one of an enrolled host signs its policies with an ML-DSA-65 key already. It would sign this document with the same key, for the same target. The program then takes the key from its settings instead of the seed, and nothing else changes. Such a list also has to end by itself when the host loses its connection. That is format 2, see decision 11.
+**Why the same form serves a central authority.** An authority such as the one of an enrolled host signs its policies with an ML-DSA-65 key already. It would sign this document with the same key, for the same target. The program then takes the key from its settings instead of the seed, and nothing else changes. It reads `start` over its connection to the host. Such a list also has to end by itself when the host loses that connection. That is format 2, see decision 11.
 
 **Alternatives considered:**
 
@@ -197,8 +201,8 @@ A loopback address is the recommendation. Whoever has a copy of the key can then
 `services.exos.incusAccess` has these options: `enable`, `package`, `url`, `socket` (the Unix socket of Incus), `stateDirectory`, and `authority`, which is now only the ID of a gateway in the seed.
 
 - The program starts after Incus and only if the seed exists.
-- When a certificate is ready, it writes `/run/exos-incus-access/provider.json` with the URL and the fingerprint of Incus. The unit of `exos-incus` starts when this file appears and restarts when it changes. The provider reads both values from the file, instead of the two variables of today.
-- `credentials` of the provider point to the current pair.
+- When a certificate is ready, it writes `/run/exos-incus-access/provider.json` with the URL and the fingerprint of Incus. The unit of `exos-incus` starts when this file appears and restarts when it changes.
+- **The provider gets this file and the current pair as credentials of its unit.** systemd reads them as root, so the user of the provider needs no access to either directory. The provider reads address and fingerprint from there, instead of the two variables of today.
 - **ExOS core does not depend on it.** If the program or the provider is off, core, other providers, Incus and all workloads run on.
 
 The state directory gets a state version like every other one, once task 2.1 of `add-host-state-contract` exists.
@@ -210,11 +214,14 @@ The state directory gets a state version like every other one, once task 2.1 of 
 | Field | Contents |
 | --- | --- |
 | `state` | `waiting` (no list since the start of the machine), `ready` or `refused` |
-| `reason` | `state_damaged`, `not_valid`, `entry_removed`, `entry_exchanged`, `listener_conflict`, `listener_unavailable`, `incus_unavailable`, `no_authority` (no seed, or not this gateway in it) |
+| `start` | The value that a list has to name |
+| `reason` | `state_damaged`, `not_valid`, `entry_removed`, `entry_exchanged`, `listener_conflict`, `listener_unavailable`, `incus_unavailable`, `no_authority` (the seed cannot be read, or has no key of the configured gateway) |
 | `certificate` | Fingerprint, generation, end of validity |
 | `revision`, `projects` | What is in force |
 | `skipped` | Projects left out, each with `missing` or `unrestricted` |
 | `corrected` | Time and kind of the last change by hand that was put back |
+
+Without a seed the program does not run, so there is no socket to ask. A host knows that itself, because it brings the seed.
 
 The host decides what of this it shows, and to whom. The names of projects and the fingerprint should not go to agents.
 

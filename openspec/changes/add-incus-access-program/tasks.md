@@ -10,15 +10,15 @@ Tests make their own keys in temporary directories.
 
 ## 1. The program
 
-- [ ] 1.1 Add `providers/exos-incus-access` with the format of the list and its checks. Verification: a test vector that upmaru/macus can use too, and a refusal without any request to Incus for each case in “Signed access list”: signature, issuer, target, missing and unknown field, lower and repeated numbers, a signed assertion and a signed policy instead of a list, and a list that is too long.
+- [ ] 1.1 Add `providers/exos-incus-access` with the format of the list and its checks. Verification: a test vector that upmaru/macus can use too, and a refusal without any request to Incus for each case in “Signed access list”: signature, issuer, target, start, missing and unknown field, lower and repeated numbers, a signed assertion and a signed policy instead of a list, and a list that is too long.
 - [ ] 1.2 Record and pair. Requires 1.1. Verification: a test for each row of the table in design decision 5; a stop after each operation, followed by a start; and a search for the private key in the log, the answers and every file but its own.
 - [ ] 1.3 The entry and its projects. Requires 1.2. Verification: against a scripted Incus that records every request, each row of the table in design decision 6. Entries of others stay byte for byte the same in all of them, among them one with a similar name, one with a copied description, and one of another machine. A start of the machine empties the list before the file for the provider exists. An ETag that no longer fits is read again.
 - [ ] 1.4 Replace, `revoked` and `remove`. Requires 1.3. Verification: a stop after each step of design decision 7, the same list twice, each refusal as the start of a replacement, and a `revoked` fingerprint that belongs to a person, to an unrestricted client, to the program itself and to nobody.
-- [ ] 1.5 The control socket, the listener check and the status. Requires 1.3. Verification: a test for each state and reason, a caller who is not root, another program on the address, and a changed certificate of Incus.
+- [ ] 1.5 The control socket, the listener check and the status. Requires 1.3. Verification: a test for each state and reason, a caller who is not root, a seed without the gateway, another program on the address, and a changed certificate of Incus.
 
 ## 2. NixOS
 
-- [ ] 2.1 Package `exos-incus` with its bundle, and let it read address and fingerprint from a file. Package the program and add `services.exos.incusAccess`. Requires 1.5. Verification: the evaluation refuses a missing seed, a gateway without an ID and a state directory in the Nix store. The NixOS test shows the order of the units, a provider that does not start before the file exists, and one that gets the new key after a replacement. The users `exos` and `exos-incus` can open neither the control socket, the state directory nor the socket of Incus.
+- [ ] 2.1 Package `exos-incus` with its bundle, and let it read address and fingerprint from a file. Package the program and add `services.exos.incusAccess`. Requires 1.5. Verification: the evaluation refuses a missing seed, a gateway without an ID and a state directory in the Nix store. The NixOS test shows the order of the units, a provider that does not start before the file exists and reads it only as a credential, and one that gets the new key after a replacement. The users `exos` and `exos-incus` can open neither the control socket, the state directory nor the socket of Incus.
 - [ ] 2.2 Describe the format, the options, each reason with what to do, and the table of design decision 3 in a guide of its own. Correct the status in `docs/incus-provider.md`.
 
 ## 3. Together

@@ -25,9 +25,9 @@ If the program is off or refuses, ExOS core, other providers, Incus and its work
 
 ### Requirement: Signed access list
 
-The program SHALL change the projects of the certificate only to those of an access list with a valid ML-DSA-65 signature of the configured authority, made for this host. It SHALL verify the exact bytes itself with a public key that only root can change.
+The program SHALL change the projects of the certificate only to those of an access list with a valid ML-DSA-65 signature of the configured authority, made for this host and for the present start of the machine. For that it SHALL make a new random value at each start of the machine, give it in its status, and take only lists that name it. It SHALL verify the exact bytes itself with a public key that only root can change.
 
-It SHALL refuse a list, and change nothing, with a wrong signature, issuer or target, a missing or unknown field, a revision or generation below the highest it has seen, or a revision it has seen with other contents. The signature SHALL cover a prefix of its own, so that a signed request or policy is never a list.
+It SHALL refuse a list, and change nothing, with a wrong signature, issuer, target or start, a missing or unknown field, a revision or generation below the highest it has seen, or a revision it has seen with other contents. The signature SHALL cover a prefix of its own, so that a signed request or policy is never a list.
 
 #### Scenario: Genuine list
 
@@ -48,6 +48,11 @@ It SHALL refuse a list, and change nothing, with a wrong signature, issuer or ta
 
 - **WHEN** revision 11 arrives after revision 12
 - **THEN** it is refused, also after a restart
+
+#### Scenario: List from before a restore
+
+- **WHEN** a disk is restored whose record has revision 12, the present revision is 14, and somebody hands over the genuine list with revision 13
+- **THEN** it is refused, because it names another start
 
 #### Scenario: Unknown field
 
@@ -167,7 +172,7 @@ A list with a higher generation SHALL lead to a new pair. The old entry SHALL be
 
 ### Requirement: Checked listener
 
-Before the provider can start, the program SHALL connect to the configured address and compare the certificate served there with the one that Incus names on its Unix socket. It SHALL pass address and fingerprint to the provider, and a changed fingerprint within a minute. It SHALL NOT set or change the address on which Incus listens.
+Before the provider can start, the program SHALL connect to the configured address and compare the certificate served there with the one that Incus names on its Unix socket. It SHALL pass address and fingerprint to the provider as a credential of its unit, and a changed fingerprint within a minute. It SHALL NOT set or change the address on which Incus listens.
 
 #### Scenario: Another program on the address
 
@@ -181,7 +186,7 @@ Before the provider can start, the program SHALL connect to the configured addre
 
 ### Requirement: Status for the host
 
-The program SHALL give root its state, the reason of a refusal, the fingerprint, generation and end of the certificate, the revision and projects in force, the projects left out with the reason, and the last correction.
+The program SHALL give root its state, the value of the present start, the reason of a refusal, the fingerprint, generation and end of the certificate, the revision and projects in force, the projects left out with the reason, and the last correction.
 
 #### Scenario: Waiting for a list
 
