@@ -14,7 +14,7 @@ A receipt's entry hashes the dispatch ID and request digest, and an approval req
 
 ## Checkpoints and pages (3.1 and 5.1)
 
-Provision a distinct ML-DSA-65 host key in Teals seed-form DER via `services.exos.checkpointKeyFile` or `EXOS_CHECKPOINT_KEY_FILE`. Keep the private file outside the Nix store. Pin its public key and host ID separately at the reader. Without a key the checkpoint route is unavailable. With a key, the signer issues every five minutes and on request, appending a maintenance event and caching the signed tip atomically.
+Provision a distinct ML-DSA-65 host key in Teals seed-form DER via `services.exos.checkpointKeyFile` or `EXOS_CHECKPOINT_KEY_FILE`. On NixOS, [ExOS can make it](../../../docs/gateway-access.md#provision-the-checkpoint-key) on the host. Keep the private file outside the Nix store. Pin its public key and host ID separately at the reader. Without a key the checkpoint route is unavailable. With a key, the signer issues every five minutes and on request, appending a maintenance event and caching the signed tip atomically.
 
 Use admitted API version 1 requests. `GET /journal?after=0` scans at most 64 sequences, returns visible entries, an exclusive `after` cursor and `more`. [Journal reads](#journal-reads-51) describes who sees what. Only an operator on the host target can request `GET /journal/checkpoint`: one whom host configuration names, or whom the policy names for the host ID.
 
