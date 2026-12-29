@@ -138,6 +138,12 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: Evaluate Linux packages and host profiles
         run: nix flake check --all-systems --no-build --no-update-lock-file
+      - name: Compare a host without the new options with develop (temporary)
+        run: |
+          git fetch --quiet --depth 1 origin 663c38a0229a2a8053cd326914a171ccaf949f26
+          git worktree add --quiet --detach /tmp/develop FETCH_HEAD
+          nix eval --impure --json --file nix/tests/compare-develop.nix --apply "f: f { old = \"/tmp/develop\"; new = \"$PWD\"; }" | tee /tmp/compare.json | jq .
+          jq -e '.sameSystem and .changedUnits == [] and .uidChangesTheSystem and (.exosUnits | length) >= 4' /tmp/compare.json
       - name: Boot NixOS and exercise the service
         run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.service
       - name: Keep other local processes away from provider sockets
