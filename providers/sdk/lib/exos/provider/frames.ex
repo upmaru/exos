@@ -15,6 +15,11 @@ defmodule ExOS.Provider.Frames do
   def add(%__MODULE__{buffer: buffer} = frames, bytes),
     do: parse(%{frames | buffer: ""}, buffer <> bytes, [], false)
 
+  @doc "Whether a frame has begun whose payload may still come."
+  @spec begun?(t()) :: boolean()
+  def begun?(%__MODULE__{} = frames),
+    do: frames.buffer != "" or (frames.data? and frames.left > 0)
+
   defp parse(frames, "", payload, closed?), do: done(frames, payload, closed?)
 
   defp parse(%{left: left} = frames, bytes, payload, closed?) when left > 0 do

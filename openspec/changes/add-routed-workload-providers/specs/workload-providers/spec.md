@@ -137,6 +137,16 @@ ExOS SHALL journal every routed request, outcome and upgraded connection as `rou
 - **THEN** the closing says `backend_closed`
 - **AND** it says `client_closed` if the backend sends nothing after the client ended.
 
+#### Scenario: Input after the backend closed
+
+- **WHEN** the backend writes its last output and closes, and the client sends something before that output was read
+- **THEN** the client still gets all of the output, and the closing counts all of it and says `backend_closed`.
+
+#### Scenario: Output that the client did not take
+
+- **WHEN** the client is gone, or reads nothing for 30 seconds after the backend ended, while there is output for it
+- **THEN** the connection is closed and the closing says `output_lost`.
+
 #### Scenario: Upgrade that nobody asked for
 
 - **WHEN** a handler upgrades a request without `connection: upgrade`
