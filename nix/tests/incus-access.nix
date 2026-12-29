@@ -121,6 +121,10 @@ pkgs.testers.runNixOSTest {
     def status():
         return json.loads(machine.succeed("${access} status"))
 
+    def wait_for_answer():
+        # The socket stays in its directory while the program is off.
+        machine.wait_until_succeeds("${access} status | grep '^{'", timeout=60)
+
     def hand_over(**changes):
         """Signs a list as the owner's gateway does. Returns the answer."""
         line = shlex.join(["${pkgs.openssl}/bin/openssl", "/var/lib/exos-seed/key.pem", json.dumps(changes)])
@@ -172,7 +176,7 @@ pkgs.testers.runNixOSTest {
     t.assertEqual(len(others), 1)
 
     machine.wait_for_unit("multi-user.target")
-    machine.wait_until_succeeds(f"test -S {run}/control.sock")
+    wait_for_answer()
 
     with subtest("Without a list the program waits, and the provider does not start"):
         t.assertIn("incus.service", show("exos-incus-access", "After").split())
@@ -240,7 +244,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl is-active exos.service incus.service exos-incus.service")
         t.assertEqual(instances("agents")["result"]["count"], 0)
         machine.succeed("systemctl start exos-incus-access")
-        machine.wait_until_succeeds(f"test -S {run}/control.sock")
+        wait_for_answer()
         # It goes on with the last list, and the provider is not touched.
         wait_for_state("ready")
         t.assertEqual(entries()[first], own)
