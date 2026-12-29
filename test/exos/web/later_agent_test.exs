@@ -455,10 +455,13 @@ defmodule ExOS.Web.LaterAgentTest do
     provider = %{id: "exos-containers-gateway", label: "docker"}
     bodies = %{"request" => sealed("asked"), "response" => sealed("answered")}
     outcome = %{"type" => "outcome", "sequence" => plain, "status" => 201, "ended_at" => 1}
-    opened = %{"type" => "stream", "sequence" => upgraded, "event" => "opened", "at" => 1}
+    stream = %{"type" => "stream", "sequence" => upgraded, "at" => 1}
+    opened = Map.merge(stream, %{"event" => "opened", "kind" => "terminal"})
+    typed = Map.merge(stream, %{"event" => "content", "number" => 1, "part" => sealed("typed")})
     unknown = %{outcome | "sequence" => 1_000_000 + plain}
     assert {:ok, :recorded} = Routed.record(provider, Map.merge(outcome, bodies))
     assert {:ok, :recorded} = Routed.record(provider, opened)
+    assert {:ok, :recorded} = Routed.record(provider, typed)
     assert {:ok, :gap} = Routed.record(provider, unknown)
   end
 

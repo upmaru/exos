@@ -198,22 +198,28 @@ The method does not say everything. An upgraded connection can open with `GET` a
 
 #### Upgraded connections
 
-**The SDK stands between the client and the workload library.** Cowboy hands an upgraded connection over with one command, which passes the SDK's stream handler. The SDK gives the library one end of a local socket pair and copies the bytes between the other end and the client. It then sees both directions of every kind of upgrade, and the libraries stay as they are. A trial with the [listener tests](../../../providers/sdk/test/listener_qualification_test.exs) relayed an Incus SFTP upgrade and a Docker attach byte for byte in both directions, with a half-close. Incus WebSockets were not tried.
+**The SDK stands between the client and the workload library.** Cowboy hands an upgraded connection over with one command, which passes the SDK's stream handler. The SDK gives the library one end of a local socket pair and copies the bytes between the other end and the client. It then sees both directions of every kind of upgrade, and the libraries stay as they are. A trial with the [listener tests](../../../providers/sdk/test/listener_qualification_test.exs) relayed an Incus SFTP upgrade, a Docker attach and an Incus terminal over a WebSocket in both directions, the first two with a half-close.
 
 - **An upgraded connection has an opening and a closing instead of an outcome.** The opening holds the request body as an outcome would, because Docker starts an exec with a `POST` and a body. An upgrade that the backend refuses has an ordinary outcome.
-- **The provider names the kind** of each upgrade:
+- **An upgrade is a request with `connection: upgrade`.** The SDK ends a connection that a handler upgrades without it, and reports an outcome with the status `null`. So no upgrade gets past the checks below.
+- **The provider names the kind** of each upgrade, and the opening holds it as `kind`: `reports`, `terminal` or `transfer`. Whether a request only reports is decided from the request, before the backend is called. Whether it is a terminal may need the backend, so the handler says that before it upgrades. Without a word from it, the connection is a transfer.
   - *reports only*, such as `GET /1.0/events`. It is served without a reader key.
   - *terminal*, a connection with a TTY: an interactive exec, an attach to a container with a TTY, an instance's console, and the second connection that Incus opens for the size and the signals of such a terminal.
   - *transfer*, everything else, such as SFTP, a block device, a BuildKit session, or an exec without a TTY. An upgrade that the provider does not know is a transfer.
 - **A transfer and a stream that only reports** are recorded by their size in each direction, with a SHA-256 above 64 KiB.
-- **The closing says why**: the client or the backend ended it, the reader key was withdrawn, it failed, or a reason that the provider gives, such as a revoked certificate.
+- **The size of a WebSocket connection** is the payload of its data frames, text as well as binary, because Incus sends a window's size and signals as text. Pings, pongs, close frames and the frames' headers are in no size, digest or part. The SDK removes the client's offer to compress the payload.
+- **The closing says why**:
+  - `client_closed` if the client ended first and the provider had nothing more for it after that, otherwise `backend_closed`. On a WebSocket a close frame counts as the end. This is a best guess: with `echo x | docker run -i`, the client ends its input first and the backend ends the connection later. A command that prints nothing after its input ended counts as ended by the client.
+  - `reader_key_withdrawn`, `provider_stopped`, or `failed`.
+  - A reason that the provider gives when it closes a connection itself, for example because a certificate was revoked.
 
 **A terminal is recorded in parts.** Each part is one `routed_stream` entry with the event `content`, its number and its sealed content. Core tells a repeated part from a new one by the admission and the number. A part ends at 64 KiB, or one minute after its first byte, or with the connection. Until then its bytes are only in the provider's memory. A quiet terminal adds nothing.
 
-- **A part holds both directions in their order**, so that it can be replayed. It is a list of pieces, each with one byte for the direction (0 from the client, 1 to the client), the Unix time in milliseconds as 8 bytes, the length as 4 bytes, both big-endian, and the bytes. Bytes of one direction that follow each other within a second are one piece. From a WebSocket only the payload of its data frames is recorded. The SDK removes the client's offer to compress them.
+- **A part holds both directions in their order**, so that it can be replayed. It is a list of pieces, each with one byte for the direction (0 from the client, 1 to the client), the Unix time in milliseconds as 8 bytes, the length as 4 bytes, both big-endian, and the bytes. Bytes of one direction that follow each other within a second are one piece.
 - **At most 1 MiB for each direction of a connection.** The 13 bytes in front of each piece count too, and each part counts 2 KiB for every direction in it, which covers its seal. Then the connection stays open and that direction is only counted.
 - **Each direction has its own limit**, so a flood of output cannot hide what is typed later. A flood of input can: after a paste of 1 MiB, nothing that is typed later is recorded.
-- **The closing has the size of both directions**, and how many bytes are in no part and why. A terminal has no digest.
+- **The closing has the size of both directions**, and for each how many bytes are in no part and why: `over_limit`, `reader_key_unavailable`, or `not_stored` if the part could not be written. A terminal has no digest.
+- **Parts count to the 10,000 records** that wait for core. One that no longer fits is `not_stored`, and its number stays unused.
 - **A part that cannot be kept** is recorded without its content, like a body, with `over_limit` or `reader_key_changed`. After the reader key was replaced, the next part is sealed to the new one. When it is withdrawn, the connection closes, and what was not sealed yet is lost and counted.
 
 So a connection adds at most 1,024 parts and about 2.8 MB of sealed content, however long it stays open. A direction with a little in every minute reaches its limit after 512 parts, which is about eight and a half hours.
@@ -224,6 +230,9 @@ So a connection adds at most 1,024 parts and about 2.8 MB of sealed content, how
 | --- | --- | --- |
 | Only connections with a TTY are recorded with their content | Every exec and attach | What `docker exec db pg_dump` prints, or what is piped into `docker exec -i web sh`, is only a size and a digest. The command itself is in the sealed body of its request. With every exec, a database dump would be in the journal up to the limit |
 | 1 MiB for each direction, seals included, then only the size | No limit, or closing the terminal | Output after the first 1 MiB cannot be read later. A program that keeps redrawing the screen with 5 KB a second uses that up in under four minutes, and a clock that changes every minute in about eight and a half hours. The same holds for input: a paste or a piped script of 1 MiB hides everything that is typed after it. Without a limit, one such terminal would fill the default budget of 1 GiB in about two days |
+| The opening names the kind | Only sizes and parts | One more field that core has to know. Without it, a terminal without any part looks like a transfer |
+| The size of a WebSocket is its payload | All bytes on the wire | Size, digest and parts mean the same bytes. How much the frames' headers and control frames add is recorded nowhere |
+| `client_closed` and `backend_closed` are a best guess | Only that the connection ended | A command that prints nothing after its input ended counts as ended by the client |
 | Parts of up to one minute, kept in memory | A part every few seconds | If the provider crashes or is killed, up to the last minute is lost. An ordinary stop loses nothing that can be stored in 5 seconds. A part every 5 seconds would add up to 17,280 entries a day for each terminal |
 | Changes, new terminals and new file transfers are refused while outcomes cannot be written | Serve them without an outcome | On a full disk, `docker` and `incus` are read-only until there is room. A terminal that is already open goes on, partly without a record |
 

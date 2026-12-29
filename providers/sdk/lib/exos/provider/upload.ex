@@ -28,8 +28,9 @@ defmodule ExOS.Provider.Upload do
   If the Cowboy option `:exos_outcomes` names an `ExOS.Provider.Outcomes`, every routed
   request also needs an admission, or it is refused with `403 admission_required`. One that
   changes something is refused with `503 reader_key_unavailable` while ExOS has given no
-  reader key, and with `503 storage_low` while outcomes cannot be written. Both are checked
-  before the body and again before the handler starts.
+  reader key, and with `503 storage_low` while outcomes cannot be written. So is every
+  upgrade, unless the provider's `:reports_only` says that the client can only listen. Both
+  are checked before the body and again before the handler starts.
 
   When the handler starts, the command `{:exos_started, body}` tells `ExOS.Provider.Recorder`
   so, which reports the outcomes and always stands in front.
@@ -87,10 +88,14 @@ defmodule ExOS.Provider.Upload do
     cond do
       is_nil(outcomes) -> :ok
       is_nil(Routed.sequence(req)) -> {:error, :admission_required}
-      Routed.changes?(req) -> Outcomes.ready(outcomes)
+      Routed.changes?(req) or other_upgrade?(req, opts) -> Outcomes.ready(outcomes)
       true -> :ok
     end
   end
+
+  # A client can change something on it, or the provider does not know it.
+  defp other_upgrade?(req, opts),
+    do: Routed.upgrade?(req) and not opts.exos_upgrades.reports_only.(req)
 
   defp routed(id, req, opts) do
     case assertion(req) do

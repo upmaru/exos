@@ -37,12 +37,6 @@ defmodule ExOS.Provider.RecorderTest do
     end
   end
 
-  defmodule Upgrade do
-    def init(req, state), do: {:cowboy_websocket, req, state}
-    def websocket_handle(_, state), do: {[], state}
-    def websocket_info(_, state), do: {[], state}
-  end
-
   setup_all do
     {public, private} = SealReader.keypair()
     Map.merge(key(), %{reader: public, opener: private})
@@ -492,8 +486,7 @@ defmodule ExOS.Provider.RecorderTest do
     assert open(context, record["response"]) == "cancelled"
   end
 
-  test "each request on one connection has its own outcome, and an upgrade has none yet",
-       context do
+  test "each request on one connection has its own outcome", context do
     context = start(context, echo())
     client = connect(context.socket)
 
@@ -514,23 +507,6 @@ defmodule ExOS.Provider.RecorderTest do
     # The connection is open, and none of its requests is.
     eventually(fn -> Registry.count(Module.concat(context.name, Open)) == 0 end)
     assert {:error, :timeout} = :gen_tcp.recv(client, 0, 0)
-
-    context = start(context, %{}, routed: {Upgrade, []})
-
-    upgrade = [
-      {"connection", "Upgrade"},
-      {"upgrade", "websocket"},
-      {"sec-websocket-version", "13"},
-      {"sec-websocket-key", Base.encode64(:crypto.strong_rand_bytes(16))},
-      {"exos-journal-sequence", "3"}
-    ]
-
-    client = connect(context.socket)
-    :ok = :gen_tcp.send(client, head("GET", "/", upgrade))
-    assert {"HTTP/1.1 101" <> _, _} = read_head(client)
-    :gen_tcp.close(client)
-    eventually(fn -> Registry.count(Module.concat(context.name, Open)) == 0 end)
-    assert Outcomes.pending(outcomes(context)) == []
   end
 
   describe "an ordinary stop" do

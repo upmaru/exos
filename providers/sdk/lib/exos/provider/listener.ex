@@ -19,6 +19,8 @@ defmodule ExOS.Provider.Listener do
     * `:uploads` - `{directory, limit}`: where `ExOS.Provider.Upload` keeps streamed bodies
       until they are verified and served, and the most bytes they may have together. Without
       it they are refused. Only the provider may have access to the directory.
+    * `:upgrades` - what `ExOS.Provider.Relay` needs, if the provider has `:outcomes`:
+      `:directory`, `:reports_only` and `:part_ms`, as in `ExOS.Provider.Server`.
     * `:mode` - the socket's mode, `0o660` by default.
     * `:name` - the Ranch reference.
   """
@@ -58,6 +60,7 @@ defmodule ExOS.Provider.Listener do
           # A routed handler starts only after the body has verified.
           stream_handlers: [Recorder, Upload, :cowboy_stream_h],
           exos_uploads: uploads(opts[:uploads]),
+          exos_upgrades: opts[:upgrades],
           exos_outcomes: Keyword.fetch!(opts, :provider)[:outcomes],
           exos_open: Keyword.fetch!(opts, :provider)[:open],
           invalid_response_headers: :error_terminate,
