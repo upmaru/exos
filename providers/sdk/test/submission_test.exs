@@ -5,6 +5,30 @@ defmodule ExOS.Provider.SubmissionTest do
 
   @id Receipts.id("exec-1", "step-1")
 
+  defmodule DigestHandler do
+    @moduledoc "The name in the plan says how its digest ends."
+    @behaviour ExOS.Provider.Handler
+    alias ExOS.Provider.TestHandler
+
+    @impl true
+    def digest(_, %{"name" => "crash"}), do: raise("no digest")
+
+    def digest(_, %{"name" => "slow"}) do
+      send(__MODULE__, {:digest, self()})
+      Process.sleep(:infinity)
+    end
+
+    defdelegate digest(id, plan), to: TestHandler
+    @impl true
+    defdelegate prepare(id, input, context), to: TestHandler
+    @impl true
+    defdelegate submit(id, plan, digest, context), to: TestHandler
+    @impl true
+    defdelegate lookup(id, ref, context), to: TestHandler
+    @impl true
+    defdelegate read(id, input, context), to: TestHandler
+  end
+
   defp error({status, _, %{"error" => %{"kind" => kind}}}), do: {status, kind}
   defp stage({200, _, %{"receipt" => %{"stage" => stage}}}), do: stage
 
@@ -102,6 +126,25 @@ defmodule ExOS.Provider.SubmissionTest do
       assert submissions() == 0
       assert error(receipt(provider, @id)) == {404, "not_found"}
     end
+  end
+
+  @tag capture_log: true
+  test "a plan whose digest is not known in time, or at all, is refused without a receipt" do
+    # The callback has no context that could name the test.
+    Process.register(self(), DigestHandler)
+    provider = provider([], handler: DigestHandler)
+    {submission, digest} = admitted(provider)
+    named = &{put_in(submission, ["plan", "name"], &1), digest}
+
+    {answer, digesting} = past_deadline(:digest, &submit(provider, named.("slow"), &1))
+    assert error(answer) == {504, "deadline_exceeded"}
+    refute Process.alive?(digesting)
+    assert error(submit(provider, named.("crash"))) == {409, "plan_not_admitted"}
+
+    assert submissions() == 0
+    assert error(receipt(provider, @id)) == {404, "not_found"}
+    # Nothing was claimed, so the step can still be submitted.
+    assert stage(submit(provider, {submission, digest})) == "completed"
   end
 
   test "concurrent and later repeats get the one receipt" do

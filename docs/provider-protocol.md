@@ -75,7 +75,7 @@ The provider writes a receipt to disk before it calls the backend. The receipt I
 | `indeterminate` | The backend may have taken effect. |
 
 - **A repeat gets the receipt.** The same step with other content is a conflict.
-- **A passed deadline** ends the call and leaves `indeterminate`. A caller that disconnects ends nothing.
+- **A passed deadline** ends the call and leaves `indeterminate`. If it passes while the request is still being checked, the answer is `504 deadline_exceeded` and nothing is claimed. A caller that disconnects ends nothing.
 - **The provider follows an `accepted` receipt itself** and stores the end, also if nobody reads the receipt. It asks the backend again until the end is known, and it goes on after its own restart. This only reads from the backend, and does not count against the limit on work.
 - **After a restart** a `claimed` receipt is `indeterminate`. Reading a receipt that has a native reference asks the backend about it and can still resolve it. Nothing is submitted again.
 - **A new target, generation or contract version** does not resolve older receipts, and the provider does not follow them. They can still be read, and stay as they were. Resolve open ones before changing the binding.
