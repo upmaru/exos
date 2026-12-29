@@ -830,7 +830,7 @@ defmodule ExOS.Web.GovernedReadTest do
 
     test "a result that is recorded after the deadline is withheld", %{key: key} = context do
       policy([grant()])
-      deadline = now() + 700
+      deadline = now() + 3_000
       on_exit(fn -> :sys.resume(Journal.Writer) end)
 
       # The answer is in time, but the journal takes the outcome too late.

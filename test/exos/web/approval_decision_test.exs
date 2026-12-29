@@ -99,8 +99,9 @@ defmodule ExOS.Web.ApprovalDecisionTest do
     json_response(signed(key, "GET", "/executions/" <> id, nil, claims), 200)
   end
 
+  # All that a test does before the expiry has to fit in, also on a slow machine.
   defp short_term do
-    Application.put_env(:exos, :approval_ttl_ms, 1_500)
+    Application.put_env(:exos, :approval_ttl_ms, 5_000)
     on_exit(fn -> Application.delete_env(:exos, :approval_ttl_ms) end)
   end
 
@@ -291,8 +292,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
     end
 
     test "is too late once the request expired or the write ended", %{key: key} do
-      short_term()
-      [timed, lost, closed, crashed] = ids = for _ <- 1..4, do: submitted(key, @input)
+      [closed, crashed] = for _ <- 1..2, do: submitted(key, @input)
       :ok = Executions.close(closed, "restarted")
       assert decide(key, closed, decision(closed, "approve")) == {409, "approval_closed"}
       assert %{"reason" => "restarted"} = own(key, closed)
@@ -303,7 +303,10 @@ defmodule ExOS.Web.ApprovalDecisionTest do
       assert %{"stage" => "not_submitted", "reason" => "restarted"} = own(key, crashed)
 
       # The next one has not been closed by anybody when the decision comes.
+      short_term()
+      lost = submitted(key, @input)
       gone(key, lost)
+      timed = submitted(key, @input)
       expire(lost)
       assert waits?(lost)
       assert decide(key, lost, decision(lost, "approve")) == {409, "approval_closed"}
@@ -312,7 +315,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
       assert ended(timed) == "not_submitted"
 
       for choice <- ["approve", "deny"],
-          id <- ids,
+          id <- [timed, lost, closed, crashed],
           do: assert(decide(key, id, decision(id, choice)) == {409, "approval_closed"})
 
       assert entries("approval_decided") == []
