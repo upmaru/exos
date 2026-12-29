@@ -797,6 +797,12 @@ ExOS SHALL retain unfinished or indeterminate executions, their receipts and rec
 - **THEN** ExOS records the end once, as a correction that names the earlier outcome, and submits nothing
 - **AND** a missing receipt, or one of another step, target, generation or native operation, leaves the execution `indeterminate`
 
+#### Scenario: A receipt that does not name the known operation
+
+- **WHEN** ExOS has recorded the native operation ID of an execution, and a receipt of this step says that the work ended but has no operation ID, a malformed one or another one
+- **THEN** the execution stays `running` or `indeterminate`, the journal gets no entry, and ExOS keeps asking for the receipt
+- **AND** a later receipt with the known ID ends the execution once, without a second submission
+
 #### Scenario: Restart after native acceptance
 
 - **WHEN** the host restarts after Incus accepted the create and before the gateway received a reply

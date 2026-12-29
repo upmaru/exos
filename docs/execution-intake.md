@@ -368,7 +368,9 @@ ExOS sends the approved plan once, after the intent is in the journal. In betwee
 
 If ExOS could not even connect to the provider, or the provider answered with an error that says it submitted nothing, the write ends as `not_submitted`. Any other answer, or none, is no proof of that.
 
-**`indeterminate` holds until the provider can say how the work ended.** ExOS keeps asking for the receipt, for a few of these writes every minute and without an end. A provider that comes back after 30 hours with the receipt of this very step still ends the write as `succeeded`, `failed` or `not_submitted`, and the feed shows that as another `execution` event. A missing receipt, or one with another target, generation or native operation, changes nothing. ExOS sends nothing again in any case. Until then, look on the backend whether the instance is there before you ask for another one.
+**Once ExOS knows the `native_operation_id`, only a receipt with exactly this ID can end the write.** A receipt without an ID, with a malformed one or with another one changes nothing. ExOS then asks again, as if there were no end yet.
+
+**`indeterminate` holds until the provider can say how the work ended.** ExOS keeps asking for the receipt, for a few of these writes every minute and without an end. A provider that comes back after 30 hours with the receipt of this very step still ends the write as `succeeded`, `failed` or `not_submitted`, and the feed shows that as another `execution` event. A missing receipt, or one with another target or generation, changes nothing. ExOS sends nothing again in any case. Until then, look on the backend whether the instance is there before you ask for another one.
 
 An `indeterminate` write never leaves the journal by age, and neither does anything that is newer. After a correction it stays for the whole retention time again. Its sealed request can go earlier, like that of any write that ended.
 
