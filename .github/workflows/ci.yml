@@ -28,12 +28,12 @@ jobs:
         with:
           otp-version: '28.5.0.10'
           elixir-version: '1.19.7'
-      - name: Check the BEAM crypto runtime before installing dependencies
-        run: elixir -r lib/exos/crypto.ex -e ':ok = ExOS.Crypto.check()'
       - name: Compare the state versions with those of the latest release
         run: |
           git fetch --quiet origin '+refs/tags/v*:refs/tags/v*'
           elixir scripts/released_state.exs
+      - name: Check the BEAM crypto runtime before installing dependencies
+        run: elixir -r lib/exos/crypto.ex -e ':ok = ExOS.Crypto.check()'
       - run: mix deps.get
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
