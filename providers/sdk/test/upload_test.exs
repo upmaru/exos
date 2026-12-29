@@ -69,6 +69,11 @@ defmodule ExOS.Provider.UploadTest do
     end
   end
 
+  defmodule StepBackend do
+    @moduledoc "Does what the test says, in the request process."
+    def init(req, run), do: {:ok, run.(req), run}
+  end
+
   setup_all do
     key()
   end
@@ -344,7 +349,6 @@ defmodule ExOS.Provider.UploadTest do
     submission = admitted(provider)
     full = :crypto.strong_rand_bytes(300_000)
 
-    # The room of a served upload is free again when its connection has ended.
     assert "HTTP/1.1 200" <> _ = exchange(context, 1, full, [])
     assert too_much(context, full <> "x")
     assert "HTTP/1.1 200" <> _ = exchange(context, 1, full, [])
@@ -364,6 +368,91 @@ defmodule ExOS.Provider.UploadTest do
     # Its room comes back when its connection ends.
     :gen_tcp.close(client)
     eventually(fn -> match?({200, _}, upload(context, full)) end)
+  end
+
+  describe "the room of an upload" do
+    @describetag :capture_log
+    @size 300_000
+
+    test "is free before its handler has the last byte", context do
+      test = self()
+
+      context =
+        stepping(context, fn req ->
+          {:ok, _, req} = :cowboy_req.read_body(req, %{length: :infinity})
+          req = :cowboy_req.reply(200, req)
+          send(test, {:answered, self()})
+          # The client has its answer, and this request has not ended.
+          receive do: (:end -> req)
+        end)
+
+      # Each needs all of the room. The connections stay open.
+      requests =
+        for sequence <- 1..3 do
+          client = connect(context.socket)
+          body = :crypto.strong_rand_bytes(@size)
+          :ok = :gen_tcp.send(client, routed(context, sequence, body, []))
+          assert {"HTTP/1.1 200" <> _, ""} = read_head(client)
+          assert_receive {:answered, handler}
+          assert staged(context) == 0
+          {client, handler}
+        end
+
+      for {client, handler} <- requests do
+        assert Process.alive?(handler)
+        send(handler, :end)
+        assert read_to_end(client) == ""
+      end
+
+      assert staged(context) == 0
+    end
+
+    test "comes back exactly once, however its request ends", context do
+      part = &({:more, _, _} = :cowboy_req.read_body(&1, %{length: 100_000}))
+      all = &({:ok, <<_::binary-size(@size)>>, _} = :cowboy_req.read_body(&1, %{length: @size}))
+      reply = &:cowboy_req.reply(200, &1)
+      crash = fn _ -> exit(:crash) end
+      wait = fn _ -> Process.sleep(:infinity) end
+
+      cases = [
+        # The name, what the handler reads, what is still taken then, and how it ends.
+        {"nothing read, answered", [], @size, reply},
+        {"nothing read, crashed", [], @size, crash},
+        {"nothing read, connection closed", [], @size, wait},
+        {"a part read, answered", [part], @size, reply},
+        {"a part read, crashed", [part], @size, crash},
+        {"a part read, connection closed", [part], @size, wait},
+        {"all read, answered", [part, part, all_rest()], 0, reply},
+        {"all read, crashed", [all], 0, crash},
+        {"all read, connection closed", [all], 0, wait},
+        # With a request that does not know that its body has been read.
+        {"all read, asked again", [all, &({:ok, "", _} = :cowboy_req.read_body(&1))], 0, reply}
+      ]
+
+      for {name, reads, taken, finish} <- cases do
+        test = self()
+
+        context =
+          stepping(context, fn req ->
+            for read <- reads, do: read.(req)
+            send(test, {:read, req.pid, self()})
+            receive do: (:finish -> finish.(req))
+          end)
+
+        client = connect(context.socket)
+        body = :crypto.strong_rand_bytes(@size)
+        :ok = :gen_tcp.send(client, routed(context, 1, body, []))
+        assert_receive {:read, connection, handler}, 5_000
+        assert staged(context) == taken, name
+        [connection, handler_ref] = Enum.map([connection, handler], &Process.monitor/1)
+        send(handler, :finish)
+        # Otherwise the request ends first. Cowboy keeps the connection after a crash.
+        if finish != wait, do: assert_receive({:DOWN, ^handler_ref, _, _, _}, 5_000, name)
+        :gen_tcp.close(client)
+        assert_receive {:DOWN, ^connection, _, _, _}, 5_000, name
+        assert staged(context) == 0, name
+      end
+    end
   end
 
   test "a file has no name while its body is still arriving", context do
@@ -593,6 +682,14 @@ defmodule ExOS.Provider.UploadTest do
       {200, _} -> false
     end
   end
+
+  # A provider with room for one upload of `@size`, whose handler is `run`.
+  defp stepping(context, run) do
+    opts = [routed: {StepBackend, run}, streamed_bodies: @size]
+    Map.merge(context, with_key(provider([], opts)))
+  end
+
+  defp all_rest, do: &({:ok, _, _} = :cowboy_req.read_body(&1, %{length: :infinity}))
 
   # What all uploads together have on the disk.
   defp staged(provider) do

@@ -39,7 +39,9 @@ defmodule ExOS.Provider.Upload do
   of them together may have, and a counter of what they have now (`uploads/1`). Without it
   every streamed body is refused. The provider's receipts are in the same directory, so
   uploads must not fill the disk. A file has no name from the moment it is open, so nothing
-  is left behind, however the provider stops.
+  is left behind, however the provider stops. An upload gives its room back before its
+  handler gets the last byte. If the handler does not read that far, it does so when the
+  request ends.
   """
   @behaviour :cowboy_stream
 
@@ -312,6 +314,8 @@ defmodule ExOS.Provider.Upload do
     id |> start(req, opts, state) |> started(body)
   end
 
+  # Everything has been read, and nothing is kept.
+  defp read(%{read: length, length: length}, _), do: {:ok, ""}
   defp read(%{file: nil} = state, size), do: {:ok, binary_part(state.bytes, state.read, size)}
   defp read(state, size), do: :file.pread(state.file, state.read, size)
 
@@ -324,11 +328,16 @@ defmodule ExOS.Provider.Upload do
   defp answer(pid, ref, bytes, state) do
     state = %{state | read: state.read + byte_size(bytes)}
 
-    if state.read == state.length,
-      do: send(pid, {:request_body, ref, :fin, state.length, bytes}),
-      else: send(pid, {:request_body, ref, :nofin, bytes})
-
-    {[], state}
+    if state.read == state.length do
+      # Before the last bytes are sent. The client can have its answer long before
+      # `terminate/3`, and its next upload may need the room.
+      close(state)
+      send(pid, {:request_body, ref, :fin, state.length, bytes})
+      {[], %{state | file: nil, room: 0, bytes: ""}}
+    else
+      send(pid, {:request_body, ref, :nofin, bytes})
+      {[], state}
+    end
   end
 
   # Cowboy still takes what the sender is sending for a second after this, so that the
