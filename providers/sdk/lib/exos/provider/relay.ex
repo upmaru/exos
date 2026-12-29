@@ -50,7 +50,13 @@ defmodule ExOS.Provider.Relay do
           no_return()
   def takeover(parent, ref, client, transport, opts, early, {module, state, info}) do
     connection = self()
-    {relay, monitor} = spawn_monitor(fn -> run(connection, info) end)
+
+    {relay, monitor} =
+      spawn_monitor(fn ->
+        run(connection, info)
+        # A normal exit would leave a copy that waits for `:recorded` alive, with its bytes.
+        exit(:shutdown)
+      end)
 
     receive do
       {^relay, :ready} -> Process.demonitor(monitor, [:flush])

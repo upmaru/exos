@@ -936,6 +936,65 @@ defmodule ExOS.Provider.RelayTest do
     assert Outcomes.pending(outcomes(context)) == []
   end
 
+  # Both processes that copy have read something and wait until the relay has recorded it.
+  describe "while bytes wait to be recorded," do
+    setup context do
+      context = start(context)
+      connection = connect_to(context, "/terminal", 1)
+      {_, context} = opened(context, 1, "terminal")
+      type(connection, "typed")
+      print(connection, "printed")
+      {:ok, context: context, connection: connection}
+    end
+
+    test "a relay that crashes takes both copies with it", context do
+      %{context: context, connection: connection} = context
+      library = Process.monitor(connection.pid)
+
+      log =
+        capture_log(fn ->
+          end_waiting(context, connection, {:bytes, self(), :no_direction, "hunter2"})
+        end)
+
+      assert_receive {:DOWN, ^library, _, _, :shutdown}, 5_000
+      assert log =~ "The connection of request 1 could not be recorded."
+      for bytes <- ["hunter2", "password", "secret"], do: refute(log =~ bytes)
+      # What had passed is not known any more, so there is no closing.
+      eventually(fn -> Outcomes.pending(outcomes(context)) == [] end)
+    end
+
+    test "a relay that is killed takes both copies with it", context do
+      %{context: context, connection: connection} = context
+      log = capture_log(fn -> end_waiting(context, connection, :kill) end)
+      for bytes <- ["password", "secret"], do: refute(log =~ bytes)
+      eventually(fn -> Outcomes.pending(outcomes(context)) == [] end)
+    end
+
+    test "a connection that the provider closes takes both copies with it", context do
+      %{context: context, connection: connection} = context
+      end_waiting(context, connection, {:exos_close, "certificate_revoked"})
+      closed = context |> until(&(&1["event"] == "closed")) |> List.last()
+      assert closed["reason"] == "certificate_revoked"
+      assert closed["received"]["length"] == byte_size("typed")
+      assert closed["sent"]["length"] == byte_size("printed")
+    end
+  end
+
+  # Ends the relay with the message `first`, which it gets before the bytes, or kills it.
+  defp end_waiting(context, connection, first) do
+    relay = relay(context, 1)
+    :erlang.suspend_process(relay)
+    if first != :kill, do: send(relay, first)
+    :ok = :gen_tcp.send(connection.client, "password")
+    :ok = :gen_tcp.send(connection.library, "secret")
+    monitors = for pid <- [relay, copying(relay, 0), copying(relay, 1)], do: Process.monitor(pid)
+    if first == :kill, do: Process.exit(relay, :kill), else: :erlang.resume_process(relay)
+    for monitor <- monitors, do: assert_receive({:DOWN, ^monitor, _, _, _}, 5_000)
+    # What was not recorded was not passed on either.
+    assert read_to_end(connection.client) == ""
+    assert read_to_end(connection.library) == ""
+  end
+
   defp relay(context, sequence) do
     [{pid, _}] = Registry.lookup(Module.concat(context.name, Open), {:connection, sequence})
     pid
