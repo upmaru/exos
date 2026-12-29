@@ -439,6 +439,7 @@ defmodule ExOS.Provider.UploadTest do
             receive do: (:finish -> finish.(req))
           end)
 
+        at_report(context)
         client = connect(context.socket)
         body = :crypto.strong_rand_bytes(@size)
         :ok = :gen_tcp.send(client, routed(context, 1, body, []))
@@ -451,7 +452,19 @@ defmodule ExOS.Provider.UploadTest do
         :gen_tcp.close(client)
         assert_receive {:DOWN, ^connection, _, _, _}, 5_000, name
         assert staged(context) == 0, name
+        # The outcome can have the room, also on a disk that this upload had filled.
+        assert_receive {:reported, 0}, 5_000, name
+        refute_received {:reported, _}, name
       end
+    end
+
+    test "is free for the outcome of one that never ended", context do
+      context = stepping(context, fn _ -> flunk("the handler started") end)
+      at_report(context)
+      {client, _} = almost(context, 1)
+      :ok = :gen_tcp.shutdown(client, :write)
+      assert_receive {:reported, 0}, 5_000
+      assert staged(context) == 0
     end
   end
 
@@ -693,6 +706,21 @@ defmodule ExOS.Provider.UploadTest do
   end
 
   defp all_rest, do: &({:ok, _, _} = :cowboy_req.read_body(&1, %{length: :infinity}))
+
+  # From now on the test gets what all uploads have on the disk whenever the store of the
+  # outcomes is about to take one.
+  defp at_report(provider) do
+    report = fn
+      test, {:in, {:"$gen_call", _, {:report, _}}}, _ ->
+        send(test, {:reported, staged(provider)})
+        test
+
+      test, _, _ ->
+        test
+    end
+
+    :ok = :sys.install(Server.outcomes(provider.name), {report, self()})
+  end
 
   # What all uploads together have on the disk.
   defp staged(provider) do

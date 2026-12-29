@@ -15,7 +15,9 @@ defmodule ExOS.Provider.Recorder do
       `ExOS.Provider.Relay` reports the opening and the closing instead. A request that did
       not ask for an upgrade gets none: its connection closes, and its outcome has no status.
 
-  Bodies are sealed when the request ends, to the reader key of that moment.
+  Bodies are sealed when the request ends, to the reader key of that moment. The report
+  comes after `Upload` has given its room back, because the outcome may need that room on a
+  full disk.
 
   At an ordinary stop `ExOS.Provider.Drain` ends the requests that are open. They are
   reported as they are, and their connections close without an answer: Cowboy would send
@@ -91,12 +93,11 @@ defmodule ExOS.Provider.Recorder do
   @impl true
   def terminate(id, reason, {record, next}) do
     # Of an upgraded connection the relay does both.
-    if record && not upgraded?(reason, record) do
-      if record.open, do: Registry.unregister_match(record.open, :open, id)
-      report(record)
-    end
-
+    ended? = record != nil and not upgraded?(reason, record)
+    if ended? && record.open, do: Registry.unregister_match(record.open, :open, id)
+    # First, so that the outcome can have the room of the upload.
     :cowboy_stream.terminate(id, reason, next)
+    if ended?, do: report(record)
   end
 
   @impl true
