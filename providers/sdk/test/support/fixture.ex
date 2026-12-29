@@ -169,6 +169,29 @@ defmodule ExOS.Provider.Fixture do
     |> Kernel.++(Enum.reject(overrides, fn {_, value} -> is_nil(value) end))
   end
 
+  @doc "The header of a deadline in `ms` milliseconds."
+  def soon(ms), do: [{"exos-deadline", "#{System.system_time(:millisecond) + ms}"}]
+
+  @doc """
+  Calls `request` with a deadline that passes while the provider's callback runs. Returns its
+  answer, and what the callback told the test as `{tag, told}`.
+
+  On a slow machine the deadline can pass before the callback has started. That request
+  shows nothing about stopping it, so the next one gets more time.
+  """
+  def past_deadline(tag, request, times \\ [200, 1_000, 4_000])
+  def past_deadline(tag, _, []), do: ExUnit.Assertions.flunk("no #{tag} within any deadline")
+
+  def past_deadline(tag, request, [ms | longer]) do
+    answer = request.(soon(ms))
+
+    receive do
+      {^tag, told} -> {answer, told}
+    after
+      0 -> past_deadline(tag, request, longer)
+    end
+  end
+
   @doc "One request on its own connection. Returns `{status, headers, decoded body}`."
   def request(path, method, target, headers \\ envelope(), body \\ nil) do
     body = if is_nil(body) or is_binary(body), do: body || "", else: Jason.encode!(body)

@@ -7,7 +7,14 @@ defmodule ExOS.Provider.SubmissionTest do
 
   defp error({status, _, %{"error" => %{"kind" => kind}}}), do: {status, kind}
   defp stage({200, _, %{"receipt" => %{"stage" => stage}}}), do: stage
-  defp soon(ms), do: [{"exos-deadline", "#{System.system_time(:millisecond) + ms}"}]
+
+  defp waiting(test) do
+    fn _, _ ->
+      send(test, {:submitter, self()})
+      receive(do: (:go -> :ok))
+      {:completed, nil, %{"status" => "created"}}
+    end
+  end
 
   defp submissions(count \\ 0) do
     receive do
@@ -98,21 +105,27 @@ defmodule ExOS.Provider.SubmissionTest do
   end
 
   test "concurrent and later repeats get the one receipt" do
-    provider =
-      provider(
-        submit: fn _, _ ->
-          Process.sleep(100)
-          {:completed, nil, %{"status" => "created"}}
-        end
-      )
-
+    provider = provider(submit: waiting(self()))
     admitted = admitted(provider)
 
-    answers =
-      1..8 |> Task.async_stream(fn _ -> submit(provider, admitted) end) |> Enum.map(&elem(&1, 1))
+    # In the order in which they come. The work goes on until the others have their answer.
+    stages =
+      1..8
+      |> Task.async_stream(fn _ -> submit(provider, admitted) end,
+        max_concurrency: 8,
+        ordered: false
+      )
+      |> Stream.with_index(1)
+      |> Enum.map(fn {{:ok, answer}, count} ->
+        if count == 7 do
+          assert_receive {:submitter, submitter}, 2_000
+          send(submitter, :go)
+        end
 
-    assert Enum.count(answers, &(stage(&1) == "completed")) == 1
-    assert Enum.count(answers, &(stage(&1) == "claimed")) == 7
+        stage(answer)
+      end)
+
+    assert stages == List.duplicate("claimed", 7) ++ ["completed"]
     assert stage(submit(provider, admitted)) == "completed"
     assert submissions() == 1
   end
@@ -137,27 +150,24 @@ defmodule ExOS.Provider.SubmissionTest do
   end
 
   test "a submission is stopped at its deadline, is indeterminate and is never repeated" do
-    provider = provider(submit: fn _, _ -> Process.sleep(:infinity) end)
-    admitted = admitted(provider)
+    {{provider, admitted, answer}, submitter} =
+      past_deadline(:submitter, fn soon ->
+        # An earlier try does not count.
+        submissions()
+        provider = provider(submit: waiting(self()))
+        admitted = admitted(provider)
+        {provider, admitted, submit(provider, admitted, soon)}
+      end)
 
-    assert {200, _, %{"receipt" => receipt}} = submit(provider, admitted, soon(200))
+    refute Process.alive?(submitter)
+    assert {200, _, %{"receipt" => receipt}} = answer
     assert %{"stage" => "indeterminate", "error" => %{"kind" => "timeout"}} = receipt
     assert stage(submit(provider, admitted)) == "indeterminate"
     assert submissions() == 1
   end
 
   test "a caller that disconnects does not stop the submission" do
-    test = self()
-
-    provider =
-      provider(
-        submit: fn _, _ ->
-          send(test, {:submitter, self()})
-          receive(do: (:go -> :ok))
-          {:completed, nil, %{"status" => "created"}}
-        end
-      )
-
+    provider = provider(submit: waiting(self()))
     {submission, digest} = admitted(provider)
     body = Jason.encode!(submission)
     headers = [{"content-length", byte_size(body)}, {"exos-plan-digest", digest}]
@@ -165,11 +175,12 @@ defmodule ExOS.Provider.SubmissionTest do
     :ok = :gen_tcp.send(client, [head("POST", "/provider/submissions", envelope(headers)), body])
     assert_receive {:submitter, submitter}, 2_000
     :gen_tcp.close(client)
-    Process.sleep(100)
+    # The provider has noticed that its caller is gone.
+    listener = Module.concat(provider.name, ExOS.Provider.Listener)
+    eventually(fn -> :ranch.procs(listener, :connections) == [] end)
     assert stage(receipt(provider, @id)) == "claimed"
     send(submitter, :go)
-    Process.sleep(100)
-    assert stage(receipt(provider, @id)) == "completed"
+    eventually(fn -> stage(receipt(provider, @id)) == "completed" end)
     assert submissions() == 1
   end
 

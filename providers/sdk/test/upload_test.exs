@@ -393,7 +393,7 @@ defmodule ExOS.Provider.UploadTest do
           body = :crypto.strong_rand_bytes(@size)
           :ok = :gen_tcp.send(client, routed(context, sequence, body, []))
           assert {"HTTP/1.1 200" <> _, ""} = read_head(client)
-          assert_receive {:answered, handler}
+          assert_receive {:answered, handler}, 5_000
           assert staged(context) == 0
           {client, handler}
         end
