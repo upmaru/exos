@@ -90,6 +90,22 @@ It SHALL make a pair only if it has none or a list asks for a higher generation.
 - **WHEN** the state directory is empty
 - **THEN** the next list leads to a new pair, and the log says so
 
+### Requirement: Stored state of a pair
+
+The program SHALL store for each pair whether it is `made`, `accepted` by Incus or `replaced`, and SHALL change that only from none to `made`, from `made` to `accepted`, from either to `replaced` together with a new pair of a higher generation, and from `replaced` to none. It SHALL refuse every other change and leave the file as it is. At most one pair SHALL be `made` or `accepted`.
+
+A stop at any point of a change SHALL leave the whole record from before or after it. Each change SHALL be in the log with the generation and the fingerprint.
+
+#### Scenario: Stopped while it writes
+
+- **WHEN** the program is stopped at any point while it writes the record
+- **THEN** the next start reads the old or the new record, and what was left of the write has no effect
+
+#### Scenario: Change that is not allowed
+
+- **WHEN** a pair that is `replaced` would become `accepted` again
+- **THEN** it is refused, and the file is unchanged
+
 ### Requirement: Nothing after a start without a list
 
 After each start of the machine the program SHALL take all projects from the certificate before the provider can start. They SHALL stay away until a list arrives in that run of the machine. A restart of the program alone MAY use the last list of that run again.

@@ -1,16 +1,16 @@
 # Design
 
-**Status: proposed. Nothing is built before the owner merges this change.** The part of Macus is a change of its own in upmaru/macus, which waits for this one.
+**Status: accepted.** The owner merged the plan unchanged on 2026-12-29 ([upmaru/exos#130](https://github.com/upmaru/exos/pull/130)). The part of Macus is [a change of its own](https://github.com/upmaru/macus/pull/182).
 
 What this says about Incus was read in the source of [7.0.1](https://github.com/lxc/incus/tree/v7.0.1), not run. Task 3.2 checks it against a real Incus.
 
-## What the owner accepts by merging
+## What the owner accepted
 
 Settled before this plan: the shared part is a program of ExOS, core and the provider cannot widen their own access, and the private key stays on the machine and in its backups.
 
-Open, each with a recommendation. The plan is written as if it were accepted:
+Accepted as recommended with the merge:
 
-| # | Question | Recommendation | What it costs |
+| # | Question | Decision | What it costs |
 | --- | --- | --- | --- |
 | 1 | How does the program know that a list of projects is genuine? | **It is signed**, on every host in the same form. The program checks it with a public key that only root can change | Macus has to sign one more kind of document |
 | 2 | What may ExOS do in Incus after a restart of the machine? | **Nothing, until a list has arrived again** | A short wait after each restart |
@@ -89,15 +89,15 @@ It is sent as `v1.<payload>.<signature>`, encoded like a [gateway assertion](../
 | `issued_at` | When it was signed, for the log only |
 | `start` | The value that the program made at this start of the machine |
 | `revision` | Rises with each change of the projects, the generation or `revoked` |
-| `projects` | All projects that the certificate covers, at most 64. Empty means none |
+| `projects` | All projects that the certificate covers, at most 64, each once and in any order. Empty means none |
 | `generation` | Which certificate the issuer wants. A higher number than the present one asks for a new certificate |
-| `revoked` | Fingerprints of earlier certificates that must not be in Incus, at most 64 |
+| `revoked` | Fingerprints of earlier certificates that must not be in Incus, at most 64, each once and in any order |
 
-The program refuses a list and changes nothing if the signature, the issuer, the target or the start is wrong, a field is missing or unknown, the revision or the generation is lower than the highest it has seen, or the same revision comes with another generation, other projects or other revoked fingerprints. The highest numbers are kept on disk. An unknown field is refused so that an old program never overlooks a limit that a later format adds.
+The program refuses a list and changes nothing if the signature, the issuer, the target or the start is wrong, a field is missing or unknown, the revision or the generation is lower than the highest it has seen, or the same revision comes with another generation, other projects or other revoked fingerprints. The highest numbers are kept on disk, with a digest of what belongs to that revision: the SHA-256 of the canonical JSON of `generation`, `projects` and `revoked`, both lists sorted. So the order of the projects does not matter, and `start` and `issued_at` are not in it. An unknown field is refused so that an old program never overlooks a limit that a later format adds.
 
 **A list holds for one start of the machine.** The program makes a random value of 128 bits at each start, keeps it in `/run` and gives it in its status. Whoever signs has to read it first. The numbers alone would not be enough: a restored disk brings an old record back, and an older list with a project that is closed today would count as new again. With `start`, no list from before a restore or a restart is ever valid, whoever still has it. A restart of the program alone keeps the value.
 
-**The source on Macus.** The owner opens projects to agents, and the server of Macus on the Mac keeps them. It signs the list with the key with which it signs requests for ExOS already. The program reads the public key of the gateway `macus` from the seed, on each list, so a changed key needs no restart. Core can read the seed too, but there is only a public key in it.
+**The source on Macus.** The owner opens projects to agents, and the server of Macus on the Mac keeps them. It signs the list with the key with which it signs requests for ExOS already. The program reads the public key of the gateway `macus` from the seed, on each list, so a changed key needs no restart. The list does not name its key, so while a key is replaced, each key of the gateway counts that is valid at the time of the machine. Core can read the seed too, but there is only a public key in it.
 
 **Why the same form serves a central authority.** An authority such as the one of an enrolled host signs its policies with an ML-DSA-65 key already. It would sign this document with the same key, for the same target. The program then takes the key from its settings instead of the seed, and nothing else changes. It reads `start` over its connection to the host. Such a list also has to end by itself when the host loses that connection. That is format 2, see decision 11.
 
@@ -123,7 +123,7 @@ If the provider exchanges its certificate, the new one has the same limits. The 
 
 The program is made for an Incus that other people use.
 
-- **Its state** is in one directory for root only: a file `record.json`, and the pair in a directory whose name has its generation and a random ID of 128 bits. The record has the same two values, the fingerprint, whether Incus has accepted the certificate, and the highest revision. So a damaged file does not hide which pair it is.
+- **Its state** is in one directory for root only: a file `record.json`, and the pair in a directory whose name has its generation and a random ID of 128 bits. The record has for each pair the same two values, the fingerprint and [its state](#the-states-of-a-pair), and the numbers and the digest of the highest list. So a damaged file does not hide which pair it is.
 - **The entry in Incus** has the name `exos-incus:<ID>`, the type `client` and `restricted: true`.
 - **An entry is its own if it has exactly this name, or exactly the fingerprint in the record.** Where the record cannot be read, the name of the directory says the ID. A name that only looks similar, a description or a type never makes it so. The provider can change the description, and other machines of a cluster have entries with the same beginning.
 - **It changes no other entry**, with one exception: a fingerprint in `revoked`, if the entry is a restricted client whose name starts with `exos-incus:`. So a wrong list can never remove the certificate of a person. If a list revokes the program's own certificate and does not ask for a higher generation, the program removes its entry and refuses with `entry_removed`.
@@ -143,6 +143,21 @@ It makes the first pair **only after a valid list has arrived**. Before that it 
 | A list with a higher generation | Replaces the pair (decision 7) |
 | A record or a pair that cannot be read, does not fit together, or has another owner or mode | Refuses with `state_damaged`. It changes no file. It takes all projects from its entry |
 | A certificate that is not valid at this time | Refuses with `not_valid` |
+
+#### The states of a pair
+
+| Move | From | To | When |
+| --- | --- | --- | --- |
+| `make` | none | `made` | Its files are complete and flushed |
+| `accept` | `made` | `accepted` | Incus has its entry |
+| `replace` | `made` or `accepted` | `replaced` | In the same write as the `make` of a pair with a higher generation, and never alone |
+| `forget` | `replaced` | none | Its entry and its files are gone |
+
+Every other move is refused, and the file stays as it is. A record that these moves could not have written is damaged. One module owns the moves and the file, and logs each one with the generation and the fingerprint.
+
+The states have to be stored. Incus alone cannot tell an entry that was never added, because a run was interrupted, from one that somebody removed. The program adds the first again and not the second.
+
+**This record does not use Eventful, as an exception for this program only.** Elsewhere in ExOS a stored state changes [only through Eventful](../adopt-eventful-state-machines/design.md#1-the-rule), with an entry in the journal. Eventful needs a database. That would bring Ecto and a native SQLite library into the one program with administrator's access to Incus. And there is no journal here to write to, because the program never calls core. This is no example for other records.
 
 **Why it makes a new pair if there is none.** The key proves no history. Incus only has to learn the new one. A damaged file is different: something wrote there, and the owner should know. If the disk of the directory is missing, the host must not start the program, as for the [checkpoint key](../../../docs/gateway-access.md#provision-the-checkpoint-key).
 
@@ -174,10 +189,10 @@ The key is never in a log, an answer, an argument or an environment variable. sy
 
 A list with a higher generation replaces the certificate, also a damaged, exchanged, removed or expired one:
 
-1. Make the new pair, and note it in the record as the next one.
-2. Add its entry to Incus without a project, under a new ID.
+1. Make the new pair. One write of the record names it as `made` and the old one as `replaced`.
+2. Add its entry to Incus without a project, under a new ID, and note it as `accepted`.
 3. Remove the old entry. From here on the old key is worthless.
-4. Make the new pair the current one in the record, and delete the old files.
+4. Delete the old files, and then forget the old pair.
 5. Write the file for the provider, which restarts.
 6. Cover the projects of the list.
 
@@ -207,25 +222,37 @@ A loopback address is the recommendation. Whoever has a copy of the key can then
 
 The state directory gets a state version like every other one, once task 2.1 of `add-host-state-contract` exists.
 
-### 10. What it reports
+### 10. The control socket and what it reports
 
-`GET /status` on the private socket, for root:
+HTTP/1.1 on the private socket, for root:
 
-| Field | Contents |
+| Request | Answer |
+| --- | --- |
+| `GET /status` | `200` with the status. It comes from memory, without a question to Incus |
+| `PUT /list`, with `Content-Length` and exactly the bytes of the list as body, at most 65,536 | `200` with the status if the list was accepted. That says nothing about Incus, so a caller reads `state` |
+| | `422` with `{"error": CODE}` if it was refused: `list_malformed` (also if it is too long), `format_unsupported`, `signature_invalid`, `wrong_issuer`, `wrong_target`, `wrong_start`, `old_generation`, `old_revision`, `revision_conflict` |
+| | `503` with `{"error": CODE}` if it could not be checked: `no_authority`, `verification_unavailable` |
+
+A list is answered within 25 seconds. If Incus takes longer, the answer has the state so far, and the program goes on.
+
+| Field of the status | Contents |
 | --- | --- |
 | `state` | `waiting` (no list since the start of the machine), `ready` or `refused` |
 | `start` | The value that a list has to name |
 | `reason` | `state_damaged`, `not_valid`, `entry_removed`, `entry_exchanged`, `listener_conflict`, `listener_unavailable`, `incus_unavailable`, `no_authority` (the seed cannot be read, or has no key of the configured gateway) |
-| `certificate` | Fingerprint, generation, end of validity |
-| `revision`, `projects` | What is in force |
-| `skipped` | Projects left out, each with `missing` or `unrestricted` |
-| `corrected` | Time and kind of the last change by hand that was put back |
+| `revision`, `generation` | The highest that were accepted, from the disk. They are there while the program waits too, so that a host which lost its own numbers can go on above them |
+| `certificate` | `fingerprint`, `generation`, `not_after` |
+| `projects` | Names of the projects in force |
+| `skipped` | Projects left out, each with `project` and `reason`: `missing` or `unrestricted` |
+| `corrected` | `at` and `kind` (`projects`, `name` or `restricted`) of the last change by hand that was put back |
+
+`state`, `start`, `projects` and `skipped` are always there. Another field without a value is left out and never null. Times are Unix milliseconds.
 
 Without a seed the program does not run, so there is no socket to ask. A host knows that itself, because it brings the seed.
 
 The host decides what of this it shows, and to whom. The names of projects and the fingerprint should not go to agents.
 
-It logs one line for each change: made, added, list applied with its revision, corrected, replaced, removed, refused. It keeps no history of its own. Incus records each change of a certificate as an event, and the host records its lists. The states above are worked out from Incus and the record each time and are not stored, so there is no state machine to keep.
+It logs one line for each change: made, added, list applied with its revision, corrected, replaced, removed, refused. It keeps no history of its own. Incus records each change of a certificate as an event, and the host records its lists. The states in the status are worked out from Incus and the record each time and are not stored. Only [the states of a pair](#the-states-of-a-pair) are.
 
 ### 11. Later work
 

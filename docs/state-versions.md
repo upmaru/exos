@@ -6,13 +6,14 @@ A state version says whether a version of ExOS can use state that another one ha
 | --- | --- | --- |
 | ExOS core, `/var/lib/exos` | [`state.json`](../state.json) | `passthru.stateVersion` of the ExOS package |
 | The [checkpoint key](gateway-access.md#provision-the-checkpoint-key) | [`checkpoint-key.state.json`](../checkpoint-key.state.json) | `passthru.checkpointKeyStateVersion` of the ExOS package |
+| `exos-incus-access` | [`providers/exos-incus-access/state.json`](../providers/exos-incus-access/state.json) | `passthru.stateVersion` of its package, once it has one |
 | `exos-incus` | [`providers/exos-incus/state.json`](../providers/exos-incus/state.json) | `passthru.stateVersion` of its package, once it has one |
 
 A record has one line for each version, with the digest of the format. The highest number is the current version.
 
 ## When to raise it
 
-A test makes the state from nothing, as a first start does, and compares its digest with the current version. The digest covers the name and version of each database and every table, index and trigger. For core it also covers the numbers of the migrations. For the key it covers the size and the fixed first bytes. The test prints the new digest when it fails.
+A test makes the state from nothing, as a first start does, and compares its digest with the current version. The digest covers the name and version of each database and every table, index and trigger. For core it also covers the numbers of the migrations. For the key it covers the size and the fixed first bytes. For `exos-incus-access`, which has no database, it covers the names and modes of its files, the fields of its record and the states of a certificate. The test prints the new digest when it fails.
 
 | When | What to do |
 | --- | --- |
