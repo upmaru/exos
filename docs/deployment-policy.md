@@ -31,7 +31,7 @@ A policy is one JSON object of at most 256 KiB in the format `exos-policy/1`. Th
 | `owners` | Principals who may write owner grants. Required in `baseline`, refused elsewhere. |
 | `grants` | Up to 256 grants, described below |
 | `approvers` | Who may decide approvals. Each entry lists `principals`, `targets`, `operations` and `projects`. |
-| `operator_readers` | Who may read every caller's activity. Each entry lists `principals` and `targets`. |
+| `operator_readers` | Who may read every caller's activity. Each entry lists `principals` and `targets`. The host ID as a target stands for [the whole journal](#who-the-owner-can-name). |
 
 ### Grants
 
@@ -177,7 +177,10 @@ An accepted change commits together with a `policy` journal entry. It has the `e
 ### Who the owner can name
 
 - **Approvers** can decide requests for the operations and projects of their entry. This needs the signed scope `approvals.decide` and no host setting. They [see and open](execution-intake.md#decide-a-governed-write) such a request only while they can decide it. A write for which the active policy names no approver other than the requester is refused without asking anybody.
-- **Operator readers** can read every journal entry on the target, with the signed scope `journal.read` and without a host setting. Sealed content, checkpoints and entries that belong to no target still need [host configuration](execution-intake.md#read-the-journal). This right ends when the policy no longer names them or stops.
+- **Operator readers** can read every journal entry on the target, with the signed scope `journal.read` and without a host setting. This right ends when the policy no longer names them or stops.
+  - Named for the **host ID**, an operator reader can also get checkpoints and read every entry of the journal: those of every target and those that belong to none. A gateway needs this to [verify the chain](execution-intake.md#read-the-journal).
+  - Where a target has the host's ID, one name covers both. Give the host an ID of its own to keep them apart, and list that ID in the [seed's `targets`](gateway-access.md) too.
+  - Sealed content still needs [host configuration](execution-intake.md#read-the-journal).
 
 ## After a restart
 

@@ -9,8 +9,9 @@ defmodule ExOS.Web.PolicyControllerTest do
   alias ExOS.Assertion.Headers
   alias ExOS.Capability.{Approvals, Audit, Governance, Registry}
   alias ExOS.Gateway.Keys
-  alias ExOS.Journal.{Entry, Writer}
+  alias ExOS.Journal.{Checkpoint, Content, Entry, Signer, Writer}
   alias ExOS.Policy.{OwnerGrants, Revision, Store}
+  alias Teals.MLDSA65
 
   @path "/policy/owner-grants"
   @owner ["policy.read", "policy.write"]
@@ -92,6 +93,7 @@ defmodule ExOS.Web.PolicyControllerTest do
     signed =
       %{
         "host" => "macus.internal",
+        "audience" => Process.get(:host, host_id()),
         "method" => method,
         "path" => path,
         "principal" => name,
@@ -569,6 +571,29 @@ defmodule ExOS.Web.PolicyControllerTest do
       {:ok, people: people}
     end
 
+    # Gives the host an ID of its own, as a second target besides the one of the policy.
+    defp own_host_id do
+      {:ok, seed} = Keys.current()
+      :ok = Keys.put(%{seed | host_id: "mac-1", targets: [target(), "mac-1"]})
+      Process.put(:host, "mac-1")
+    end
+
+    # `people`, and `names` as operator readers for the host ID.
+    defp with_host_readers(people, names) do
+      reader = %{"principals" => names, "targets" => ["mac-1"]}
+      update_in(people["operator_readers"], &[reader | &1])
+    end
+
+    defp on_host(key, path, name \\ "deputy", scopes \\ ["journal.read"]),
+      do: get(admitted(key, name, scopes, "GET", path, "", %{"target" => "mac-1"}), path)
+
+    # Follows `more` as a gateway does and returns every entry it gets.
+    defp journal(key, cursor) do
+      page = json_response(on_host(key, "/journal?after=#{cursor}"), 200)
+      # Reading adds an entry, so the last page is the one that ends after the tip it saw.
+      if page["more"], do: page["entries"] ++ journal(key, page["after"]), else: page["entries"]
+    end
+
     defp caller(name, scopes),
       do: %{gateway: "macus", principal: name, target: target(), scopes: scopes}
 
@@ -606,6 +631,8 @@ defmodule ExOS.Web.PolicyControllerTest do
 
     test "an operator reader reads the target's journal while the policy names them",
          %{key: key, people: people} do
+      own_host_id()
+
       journal = fn scopes ->
         get(admitted(key, "deputy", scopes, "GET", "/journal", "", %{}), "/journal")
       end
@@ -627,7 +654,8 @@ defmodule ExOS.Web.PolicyControllerTest do
       assert "owner" in principals
       assert Enum.any?(seen, &(&1["metadata"]["event"] == "owner_grants"))
 
-      # The host's own entries, its checkpoints and sealed content need host configuration.
+      # The host's own entries and its checkpoints need a name for the host ID, and sealed
+      # content needs host configuration.
       assert Enum.all?(seen, &(&1["target"] == target()))
       sealed = Enum.find(seen, &(&1["metadata"]["event"] == "owner_grants"))["sequence"]
 
@@ -648,6 +676,128 @@ defmodule ExOS.Web.PolicyControllerTest do
       refused(journal.(["journal.read"]), 403, "journal_forbidden")
 
       assert {:error, :unavailable} = Audit.lookup(operator, correlation)
+    end
+
+    @tag :tmp_dir
+    test "a reader named for the host ID can verify the whole journal until the name is gone",
+         %{key: key, people: people, tmp_dir: dir} do
+      own_host_id()
+      {:ok, handle, der} = MLDSA65.generate_key()
+      {:ok, public} = MLDSA65.public_key(handle)
+      file = Path.join(dir, "host.der")
+      on_exit(fn -> File.rm(file) end)
+      File.write!(file, der)
+      start_supervised!({Signer, file: file})
+
+      names = with_host_readers(people.(["owner", "deputy"], ["agents"]), ["deputy"])
+      {:ok, :activated} = Store.activate(json("baseline", Map.put(names, "revision", 2)))
+      paths = ["/journal", "/journal/checkpoint"]
+
+      forbidden = fn paths ->
+        for p <- paths, do: refused(on_host(key, p), 403, "journal_forbidden")
+      end
+
+      # The baseline alone gives nothing, and neither does a name for the target.
+      assert json_response(put_grants(key, grants(1, people.(["deputy"], ["agents"]))), 200)
+      forbidden.(paths)
+
+      # Entries of the policy's target, of another target and of none, on more than one page.
+      agent = caller("agent:claude", ["incus.write"])
+      input = %{"project" => "agents", "name" => "web"}
+      {:error, _} = Dispatcher.dispatch(agent, "fixture.create", "1", input)
+      {:error, _} = Dispatcher.dispatch(%{}, "fixture.create", "1", input)
+      {:ok, sealed} = Content.seal("sealed")
+      {:ok, elsewhere} = Journal.append(%{kind: "request", target: "other", content: sealed})
+      for _ <- 1..70, do: {:ok, _} = Journal.append(%{kind: "journal", metadata: %{}})
+
+      assert json_response(put_grants(key, grants(2, names)), 200)
+      first = json_response(on_host(key, "/journal/checkpoint"), 200)
+      entries = journal(key, 0)
+      assert Enum.map(entries, & &1["sequence"]) == Enum.to_list(1..length(entries))
+      targets = entries |> Enum.map(& &1["target"]) |> Enum.uniq() |> Enum.sort()
+      assert targets == [nil, target(), "mac-1", "other"] |> Enum.sort()
+      upto = fn entries, cp -> Enum.take_while(entries, &(&1["sequence"] <= cp["sequence"])) end
+      assert :ok = Checkpoint.advance("mac-1", public, nil, first, upto.(entries, first))
+
+      {:error, _} = Dispatcher.dispatch(agent, "fixture.create", "1", input)
+      second = json_response(on_host(key, "/journal/checkpoint"), 200)
+      next = journal(key, first["sequence"])
+      assert :ok = Checkpoint.advance("mac-1", public, first, second, upto.(next, second))
+
+      # The same reader on the target sees what a reader named only for that sees.
+      path = "/journal?after=#{first["sequence"]}"
+      on_target = &get(admitted(key, "deputy", ["journal.read"], "GET", &1, "", %{}), &1)
+      page = json_response(on_target.(path), 200)
+      assert Enum.all?(page["entries"], &(&1["target"] == target()))
+      refused(on_target.("/journal/checkpoint"), 403, "journal_forbidden")
+
+      # No sealed content, also with the signed scope.
+      both = ["journal.content.read", "journal.read"]
+      content = fn n -> on_host(key, "/journal/#{n}/content", "deputy", both) end
+      refused(content.(elsewhere.sequence), 403, "journal_content_forbidden")
+
+      # The host's content grant covers what it covered before: the host, not another target.
+      {:ok, sealed} = Content.seal("sealed")
+      {:ok, own} = Journal.append(%{kind: "request", target: "mac-1", content: sealed})
+      refused(content.(own.sequence), 403, "journal_content_forbidden")
+      Application.put_env(:exos, Audit, %{{"macus", "deputy", "mac-1"} => both})
+      refused(content.(elsewhere.sequence), 403, "journal_content_forbidden")
+      assert %{"sealed" => _} = json_response(content.(own.sequence), 200)
+      Application.delete_env(:exos, Audit)
+
+      # Without the signed scope, and for everybody else, there is nothing to read.
+      for path <- paths do
+        refused(on_host(key, path, "deputy", ["executions.read"]), 403, "journal_forbidden")
+
+        for name <- ["owner", "agent:claude"],
+            do: refused(on_host(key, path, name), 403, "journal_forbidden")
+      end
+
+      assert json_response(put_grants(key, grants(3, people.(["deputy"], ["agents"]))), 200)
+      forbidden.(paths)
+
+      # The same when a document that names the reader is no longer valid.
+      timed = Map.put(names, "expires_at", now() + 60 * @minute)
+      assert json_response(put_grants(key, grants(4, timed)), 200)
+      assert json_response(on_host(key, "/journal"), 200)
+      shift(61 * @minute)
+      forbidden.(paths)
+    end
+
+    test "a page with every entry is never narrowed because the policy cannot be read",
+         %{key: key, people: people} do
+      own_host_id()
+      names = with_host_readers(people.(["owner", "deputy"], ["agents"]), ["deputy"])
+      {:ok, :activated} = Store.activate(json("baseline", Map.put(names, "revision", 2)))
+      assert json_response(put_grants(key, grants(1, names)), 200)
+      {:ok, _} = Journal.append(%{kind: "journal", target: "other", metadata: %{}})
+      {:ok, _} = Journal.append(%{kind: "journal", metadata: %{}})
+
+      # Host configuration names both for the host ID, and the policy only the deputy.
+      grants = for name <- ["deputy", "owner"], do: {{"macus", name, "mac-1"}, ["journal.read"]}
+      Application.put_env(:exos, Audit, Map.new(grants))
+
+      seen = fn name ->
+        page = json_response(on_host(key, "/journal", name), 200)
+        page["entries"] |> Enum.map(& &1["target"]) |> Enum.uniq() |> Enum.sort()
+      end
+
+      assert seen.("deputy") == Enum.sort([nil, "mac-1", "other", target()])
+      assert seen.("owner") == Enum.sort([nil, "mac-1"])
+
+      unavailable = fn path ->
+        capture_log(fn ->
+          error = json_response(on_host(key, path), 503)["error"]
+          assert %{"code" => "journal_unavailable", "retryable" => true} = error
+        end)
+      end
+
+      Repo.query!("ALTER TABLE policy_revisions RENAME TO unreadable")
+      unavailable.("/journal")
+      Application.delete_env(:exos, Audit)
+      for path <- ["/journal", "/journal/checkpoint"], do: unavailable.(path)
+      Repo.query!("ALTER TABLE unreadable RENAME TO policy_revisions")
+      assert seen.("deputy") == Enum.sort([nil, "mac-1", "other", target()])
     end
 
     test "an operator reader finds governed requests in the snapshot and the feed",

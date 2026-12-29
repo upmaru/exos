@@ -1,10 +1,9 @@
 defmodule ExOS.Journal.Reader do
   @moduledoc """
-  Target-local metadata pages and the sealed content of single entries.
+  Metadata pages, the sealed content of single entries and checkpoints.
   Passing a cursor or a sequence does not confer visibility.
   """
   import Ecto.Query
-  alias ExOS.Capability.Policy
   alias ExOS.{Journal, Repo}
   alias ExOS.Journal.{Content, Cut, Entry, Signer, Visibility, Writer}
 
@@ -29,8 +28,13 @@ defmodule ExOS.Journal.Reader do
     end)
   end
 
+  # The signer appends an entry itself, so it cannot run inside this transaction.
   def checkpoint(a) do
-    if Policy.audit_reader?(a), do: Signer.issue(a.target), else: {:error, :forbidden}
+    case Writer.run(fn -> {:ok, Visibility.checkpoint?(a)} end) do
+      {:ok, true} -> Signer.issue(a.target)
+      {:ok, false} -> {:error, :forbidden}
+      error -> error
+    end
   end
 
   defp sealed(%Entry{content_sha256: nil}), do: {:error, :not_found}

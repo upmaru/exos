@@ -125,7 +125,7 @@ These private routes take a signed request with API version `"1"` and an empty b
 | --- | --- |
 | `GET /journal?after=17` | `entries` after the sequence, the next `after` and `more`. If older entries were removed, `pruned_through` is the last one |
 | `GET /journal/{sequence}/content` | The entry's `content` reference, `content_sha256` and `sealed`, the `exos-seal/1` envelope |
-| `GET /journal/checkpoint` | A signed checkpoint, for an operator on the host |
+| `GET /journal/checkpoint` | A signed checkpoint, for an operator on the host. Sign the host ID as the target |
 
 What a caller sees depends on current host grants as well as the signed scopes.
 
@@ -136,6 +136,9 @@ What a caller sees depends on current host grants as well as the signed scopes.
 | Approver of ExOS core | `approvals.decide` and an approval grant for the same resources | A request by someone else, while they could still decide it | With the content grant |
 | Approver of [governed writes](#decide-a-governed-write) | `approvals.decide` and a policy that names them for the project | The same | The preview of that request, without the content grant |
 | Operator | `journal.read`, and the [audit grant](capability-dispatch.md#operator-lookup) or a [policy that names them](deployment-policy.md#who-the-owner-can-name) | Every entry on the target | With the content grant |
+| Operator whom the policy names for the host ID | `journal.read`, with the host ID as the signed target | Every entry of the journal, whatever its target | The same as without that name |
+
+**To verify the chain, a gateway needs every entry.** Only the last kind of caller always gets them all. The view of any other can have gaps. The [deployment policy](deployment-policy.md#who-the-owner-can-name) gives this right, and it ends with the name.
 
 The content grant is `journal.content.read`, both as a signed scope and in the caller's `ExOS.Capability.Audit` entry. It makes no further entries visible. Only host configuration can give it, so an agent cannot. For an operator:
 
@@ -226,7 +229,7 @@ A join or `renew` during a failed read gets the same error as its reply. A refus
 
 **A grant that is withdrawn during a failure closes the channel only when reads work again, or with the `unavailable` push.** That is usually 5 to 7 seconds later at most, because a read can take a moment to fail. No event is sent in between.
 
-The same applies if ExOS cannot read the deployment policy, which may name you as an operator. This only affects callers who sign `journal.read` without an operator grant in the host configuration. Their HTTP reads get `503 journal_unavailable` until then.
+The same applies if ExOS cannot read the deployment policy, which may name you as an operator. This only affects callers who sign `journal.read` without an operator grant in the host configuration, or with the host ID as the target. Their HTTP reads get `503 journal_unavailable` until then.
 
 ### Replay over HTTP
 
