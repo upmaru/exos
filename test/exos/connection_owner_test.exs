@@ -12,6 +12,8 @@ defmodule ExOS.ConnectionOwnerTest do
 
   test "a test gives its connection back when the writer is between two jobs" do
     owner = DataCase.start_owner(shared: true)
+    # A failure before the end of the test must not leave the connection to the next one.
+    on_exit(fn -> if Process.alive?(owner), do: DataCase.stop_owner(owner, shared: true) end)
     test = self()
     writer = Process.whereis(Writer)
 
