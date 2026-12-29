@@ -2,6 +2,16 @@
 
 let
   cfg = config.services.exos;
+  key = cfg.checkpointKey;
+  package = pkgs.callPackage ../package.nix {};
+
+  publicDirectory = dirOf key.publicKeyFile;
+  runtimeDirectory = lib.removePrefix "/run/" publicDirectory;
+  # Every directory below /run that another unit owns. systemd takes a list or words.
+  taken = lib.concatMap
+    (name: lib.concatMap (lib.splitString " ")
+      (lib.toList (config.systemd.services.${name}.serviceConfig.RuntimeDirectory or [ ])))
+    (lib.remove "exos-checkpoint-key" (lib.attrNames config.systemd.services));
 
   limit = type: description: lib.mkOption {
     type = lib.types.nullOr type;
@@ -17,7 +27,33 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       example = "/var/lib/exos-seed/checkpoint.der";
-      description = "Absolute path to the provisioned ML-DSA-65 host signing key outside the Nix store.";
+      description = ''
+        Absolute path to the ML-DSA-65 host signing key outside the Nix store. The
+        deployment provisions the file, or lets `checkpointKey.create` make it.
+      '';
+    };
+
+    checkpointKey = {
+      create = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Whether `exos-checkpoint-key.service` checks `checkpointKeyFile` before ExOS
+          starts, and makes a key if no file has that name. It never replaces one. ExOS
+          stays off if the check fails. The directory must exist, belong to root and be
+          closed to everybody else.
+        '';
+      };
+
+      publicKeyFile = lib.mkOption {
+        type = lib.types.str;
+        default = "/run/exos-checkpoint-key/public.key";
+        description = ''
+          Where that service writes the raw public key, for every local user to read. The
+          directory is `/run/exos-<name>`, belongs to the service and is made new at each
+          of its starts.
+        '';
+      };
     };
 
     seedFile = lib.mkOption {
@@ -44,10 +80,63 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = lib.optionals key.create [
+      {
+        assertion = cfg.checkpointKeyFile != null
+          && lib.hasPrefix "/" cfg.checkpointKeyFile
+          && !lib.hasPrefix "${builtins.storeDir}/" cfg.checkpointKeyFile;
+        message = "services.exos.checkpointKey.create needs an absolute services.exos.checkpointKeyFile outside the Nix store.";
+      }
+      {
+        assertion = builtins.match "/run/exos-[a-z0-9-]+/[A-Za-z0-9][A-Za-z0-9._-]*" key.publicKeyFile != null
+          && !lib.any (directory: directory == runtimeDirectory || lib.hasPrefix "${runtimeDirectory}/" directory) taken
+          && !lib.hasPrefix "${publicDirectory}/" (toString cfg.checkpointKeyFile);
+        message = "services.exos.checkpointKey.publicKeyFile must be a file in a directory /run/exos-<name> that nothing else uses.";
+      }
+    ];
+
     users.groups.exos = {};
     users.users.exos = {
       isSystemUser = true;
       group = "exos";
+    };
+
+    systemd.services.exos-checkpoint-key = lib.mkIf key.create {
+      description = "ExOS checkpoint signing key";
+      requiredBy = [ "exos.service" ];
+      before = [ "exos.service" ];
+      unitConfig.RequiresMountsFor = [ (dirOf cfg.checkpointKeyFile) ];
+      environment = {
+        RELEASE_DISTRIBUTION = "none";
+        RELEASE_COOKIE = "unused";
+        # The release copies its configuration here, before the step starts.
+        RELEASE_TMP = "${publicDirectory}/release";
+        # A crash dump could have the key.
+        ERL_CRASH_DUMP = "/dev/null";
+        ERL_CRASH_DUMP_SECONDS = "0";
+        EXOS_CHECKPOINT_KEY_FILE = cfg.checkpointKeyFile;
+        EXOS_CHECKPOINT_PUBLIC_KEY_FILE = key.publicKeyFile;
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${package}/bin/exos eval ExOS.Journal.KeyFile.main()";
+        LimitCORE = 0;
+        RuntimeDirectory = runtimeDirectory;
+        RuntimeDirectoryMode = "0755";
+        # Without the directory the step itself has to fail, so that its status is right.
+        ReadWritePaths = [ "-${dirOf cfg.checkpointKeyFile}" ];
+        UMask = "0077";
+        NoNewPrivileges = true;
+        AmbientCapabilities = "";
+        CapabilityBoundingSet = "";
+        PrivateNetwork = true;
+        PrivateDevices = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        ProtectControlGroups = true;
+        ProtectKernelTunables = true;
+      };
     };
 
     systemd.services.exos = {
@@ -68,7 +157,7 @@ in
         EXOS_JOURNAL_FREE_MIB = cfg.journal.freeMiB;
       });
       serviceConfig = {
-        ExecStart = "${pkgs.callPackage ../package.nix {}}/bin/exos start";
+        ExecStart = "${package}/bin/exos start";
         User = "exos";
         Group = "exos";
         Restart = "on-failure";

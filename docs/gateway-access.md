@@ -49,6 +49,30 @@ The key ID is the lowercase hex SHA-256 of the raw public key. **Without a reade
 
 To rotate, replace the key and load the seed as above. ExOS journals the change. Earlier content stays sealed to its old key, so keep each retired private key for as long as you keep that content. See [what is sealed](capability-dispatch.md#sealed-content).
 
+## Provision the checkpoint key
+
+ExOS signs journal checkpoints with an ML-DSA-65 key of the host. It is not one of the gateway's keys. On NixOS, ExOS can make it on the first start:
+
+```nix
+systemd.tmpfiles.rules = [ "d /var/lib/exos-key 0700 root root -" ];
+services.exos.checkpointKeyFile = "/var/lib/exos-key/checkpoint.der";
+services.exos.checkpointKey.create = true;
+```
+
+The deployment makes the directory. It has to belong to root and be closed to everybody else. If the directory should be on a disk of its own, let that mount make it, so that a missing disk is an error and not an empty directory.
+
+`exos-checkpoint-key.service` runs before ExOS. If no file has the name, it makes a key and logs `Made a new key`. It never replaces or changes a file that is there. If it fails, ExOS stays off. Read its result with `systemctl show -P ExecMainStatus exos-checkpoint-key.service`:
+
+| Status | Meaning | What to do |
+| --- | --- | --- |
+| 0 | The key is ready | |
+| 65 | The file is damaged. It cannot be read, is not a regular file of 54 bytes, does not belong to root alone with mode `0400`, or has no valid key | Put back a copy of the file, or correct its owner and mode |
+| Anything else | Something else failed, for example the directory is missing | See `journalctl -u exos-checkpoint-key.service` |
+
+**The public key** is in `/run/exos-checkpoint-key/public.key`, or where `services.exos.checkpointKey.publicKeyFile` says. Every local user can read its 1,952 raw bytes. The file is only there after a successful check. A gateway saves this key and verifies checkpoints with it.
+
+If the file is lost and nobody puts back a copy, the next start makes another key. The journal goes on, but a gateway that saved the earlier public key refuses the next checkpoint. Do not make it accept the new key before you know why the file was lost.
+
 ## Verify and forward a request
 
 Follow the [assertion contract](../openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) and [shared test vector](../test/fixtures/gateway-assertion-v1.json) for the exact encoding.
