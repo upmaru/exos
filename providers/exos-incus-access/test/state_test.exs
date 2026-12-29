@@ -293,21 +293,12 @@ defmodule ExOS.IncusAccess.StateTest do
     assert said =~ "Made: "
     assert [{old, _}, {new, _}] = record.pairs
 
-    for pair <- [old, new], secret <- secrets(File.read!(key(context, pair))) do
+    for pair <- [old, new], secret <- Lists.secrets(File.read!(key(context, pair))) do
       assert :binary.match(said, secret) == :nomatch
 
       for {path, {:regular, _, content}} <- files(context),
           Path.join(context.directory, path) != key(context, pair),
           do: assert(:binary.match(content, secret) == :nomatch)
     end
-  end
-
-  # The key as bytes, as hex, as a list of numbers, and each line of its file.
-  defp secrets(pem) do
-    [{_, der, _}] = :public_key.pem_decode(pem)
-    raw = elem(:public_key.der_decode(:ECPrivateKey, der), 2)
-    lines = pem |> String.split("\n") |> Enum.filter(&(byte_size(&1) == 64))
-    numbers = raw |> :binary.bin_to_list() |> inspect(limit: :infinity) |> String.slice(1..60)
-    [raw, Base.encode16(raw), Base.encode16(raw, case: :lower), numbers | lines]
   end
 end
