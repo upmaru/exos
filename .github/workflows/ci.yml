@@ -142,6 +142,8 @@ jobs:
         run: |
           git fetch --quiet --depth 1 origin 663c38a0229a2a8053cd326914a171ccaf949f26
           git worktree add --quiet --detach /tmp/develop FETCH_HEAD
+          # The only file of the package's source that changes here, for tests alone.
+          cp mix.exs /tmp/develop/mix.exs
           nix eval --impure --json --file nix/tests/compare-develop.nix --apply "f: f { old = \"/tmp/develop\"; new = \"$PWD\"; }" | tee /tmp/compare.json | jq .
           jq -e '.sameSystem and .changedUnits == [] and .uidChangesTheSystem and (.exosUnits | length) >= 4' /tmp/compare.json
       - name: Boot NixOS and exercise the service
