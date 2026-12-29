@@ -23,7 +23,7 @@ Tests make their own keys in temporary directories.
 
 ## 3. Together
 
-- [ ] 3.1 Show that a create which Incus has accepted is followed to its end after its project was taken off the certificate, and that one before that ends as `not_submitted`. Verification: a provider test against the scripted Incus.
+- [x] 3.1 Show that a create which Incus has accepted is followed to its end after its project was taken off the certificate, and that one before that ends as `not_submitted`. Verification: a provider test against the scripted Incus. Evidence: [the test](../../../providers/exos-incus/test/closed_project_test.exs), against [a scripted Incus](../../../providers/exos-incus/test/support/scripted_incus.ex) that names the source of its answers. It covers a provider that starts again after the project was taken off, and a create that Incus itself refuses because the project went away after the provider's own check. Each guard was broken once, and a test failed each time. 3.2 repeats this with a real Incus.
 - [ ] 3.2 A NixOS test with a real Incus. Requires 2.1. Verification:
   - a restricted certificate without a project reads and changes nothing in any project, and a project taken off is refused at the next request;
   - with the provider's own certificate, changing its projects, its name or its restriction is refused, an exchanged certificate is removed, and a deleted entry is not added again;
