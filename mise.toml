@@ -10,6 +10,7 @@ run = [
   "mix deps.get",
   "cd providers/sdk && mix deps.get",
   "cd providers/exos-incus && mix deps.get",
+  "cd providers/exos-incus-access && mix deps.get",
 ]
 
 [tasks."spec:validate"]
@@ -36,6 +37,16 @@ run = [
   "MIX_ENV=test mix do compile --warnings-as-errors + test --warnings-as-errors",
 ]
 
+[tasks."check:incus-access"]
+description = "The same Elixir checks for the program that gives ExOS access to Incus, a Mix project of its own"
+dir = "providers/exos-incus-access"
+run = [
+  "mix format --check-formatted",
+  "mix compile --warnings-as-errors",
+  "mix credo --strict --config-file ../../.credo.exs",
+  "MIX_ENV=test mix do compile --warnings-as-errors + test --warnings-as-errors",
+]
+
 [tasks."check:create"]
 description = "A governed create from the gateway to a scripted Incus, through the compiled Incus provider"
 depends = ["check:incus"]
@@ -51,5 +62,6 @@ run = [
   "elixir scripts/released_state.exs",
   { task = "check:sdk" },
   { task = "check:create" },
+  { task = "check:incus-access" },
   "openspec validate --all --strict --no-interactive",
 ]

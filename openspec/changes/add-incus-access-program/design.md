@@ -1,16 +1,16 @@
 # Design
 
-**Status: proposed. Nothing is built before the owner merges this change.** The part of Macus is a change of its own in upmaru/macus, which waits for this one.
+**Status: accepted.** The owner merged the plan unchanged on 2026-12-29 ([upmaru/exos#130](https://github.com/upmaru/exos/pull/130)). The part of Macus is [a change of its own](https://github.com/upmaru/macus/pull/182).
 
 What this says about Incus was read in the source of [7.0.1](https://github.com/lxc/incus/tree/v7.0.1), not run. Task 3.2 checks it against a real Incus.
 
-## What the owner accepts by merging
+## What the owner accepted
 
 Settled before this plan: the shared part is a program of ExOS, core and the provider cannot widen their own access, and the private key stays on the machine and in its backups.
 
-Open, each with a recommendation. The plan is written as if it were accepted:
+Accepted as recommended with the merge:
 
-| # | Question | Recommendation | What it costs |
+| # | Question | Decision | What it costs |
 | --- | --- | --- | --- |
 | 1 | How does the program know that a list of projects is genuine? | **It is signed**, on every host in the same form. The program checks it with a public key that only root can change | Macus has to sign one more kind of document |
 | 2 | What may ExOS do in Incus after a restart of the machine? | **Nothing, until a list has arrived again** | A short wait after each restart |
@@ -89,15 +89,15 @@ It is sent as `v1.<payload>.<signature>`, encoded like a [gateway assertion](../
 | `issued_at` | When it was signed, for the log only |
 | `start` | The value that the program made at this start of the machine |
 | `revision` | Rises with each change of the projects, the generation or `revoked` |
-| `projects` | All projects that the certificate covers, at most 64. Empty means none |
+| `projects` | All projects that the certificate covers, at most 64, each once and in any order. Empty means none |
 | `generation` | Which certificate the issuer wants. A higher number than the present one asks for a new certificate |
-| `revoked` | Fingerprints of earlier certificates that must not be in Incus, at most 64 |
+| `revoked` | Fingerprints of earlier certificates that must not be in Incus, at most 64, each once and in any order |
 
-The program refuses a list and changes nothing if the signature, the issuer, the target or the start is wrong, a field is missing or unknown, the revision or the generation is lower than the highest it has seen, or the same revision comes with another generation, other projects or other revoked fingerprints. The highest numbers are kept on disk. An unknown field is refused so that an old program never overlooks a limit that a later format adds.
+The program refuses a list and changes nothing if the signature, the issuer, the target or the start is wrong, a field is missing or unknown, the revision or the generation is lower than the highest it has seen, or the same revision comes with another generation, other projects or other revoked fingerprints. The highest numbers are kept on disk, with a digest of what belongs to that revision. An unknown field is refused so that an old program never overlooks a limit that a later format adds.
 
 **A list holds for one start of the machine.** The program makes a random value of 128 bits at each start, keeps it in `/run` and gives it in its status. Whoever signs has to read it first. The numbers alone would not be enough: a restored disk brings an old record back, and an older list with a project that is closed today would count as new again. With `start`, no list from before a restore or a restart is ever valid, whoever still has it. A restart of the program alone keeps the value.
 
-**The source on Macus.** The owner opens projects to agents, and the server of Macus on the Mac keeps them. It signs the list with the key with which it signs requests for ExOS already. The program reads the public key of the gateway `macus` from the seed, on each list, so a changed key needs no restart. Core can read the seed too, but there is only a public key in it.
+**The source on Macus.** The owner opens projects to agents, and the server of Macus on the Mac keeps them. It signs the list with the key with which it signs requests for ExOS already. The program reads the public key of the gateway `macus` from the seed, on each list, so a changed key needs no restart. The list does not name its key, so while a key is replaced, each key of the gateway counts that is valid at the time of the machine. Core can read the seed too, but there is only a public key in it.
 
 **Why the same form serves a central authority.** An authority such as the one of an enrolled host signs its policies with an ML-DSA-65 key already. It would sign this document with the same key, for the same target. The program then takes the key from its settings instead of the seed, and nothing else changes. It reads `start` over its connection to the host. Such a list also has to end by itself when the host loses that connection. That is format 2, see decision 11.
 
