@@ -8,12 +8,16 @@
       linuxSystems = [ "aarch64-linux" "x86_64-linux" ];
     in {
       nixosModules.exos = import ./nix/modules/exos.nix;
+      nixosModules.incus-access = import ./nix/modules/incus-access.nix;
       nixosModules.ingress = import ./nix/modules/ingress.nix;
       nixosModules.providers = import ./nix/modules/providers.nix;
       nixosModules.router = import ./nix/modules/router.nix;
       nixosModules.vz-guest = import ./nix/modules/vz-guest.nix;
 
       checks.x86_64-linux = {
+        incus-access = import ./nix/tests/incus-access.nix {
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+        };
         ingress = import ./nix/tests/ingress.nix {
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };
@@ -54,6 +58,8 @@
           defaultCatalog = catalog { inherit (pkgs) git jq ripgrep; };
         in {
           default = pkgs.callPackage ./nix/package.nix {};
+          exos-incus = pkgs.callPackage ./nix/exos-incus.nix {};
+          exos-incus-access = pkgs.callPackage ./nix/exos-incus-access.nix {};
           package-index = defaultCatalog.index;
           package-bundle = defaultCatalog.bundle;
           # Small, separately provisioned profiles for the service test.

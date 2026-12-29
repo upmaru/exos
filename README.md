@@ -16,7 +16,8 @@ See the [Linux bootstrap guide](docs/linux-bootstrap.md) for build, launch and r
 - [Deployment policy](docs/deployment-policy.md) defines the policy modes, the document format and how a governed request is decided. Reads of a provider use it.
 - [Capability dispatch](docs/capability-dispatch.md) covers registration, scoped reads, single-use approvals, admission limits and recovery after interruption.
 - [Provider protocol](docs/provider-protocol.md) covers the SDK that external providers are built with: requests, plans, receipts, outcomes and the manifest. It also covers how core finds and checks them. Core runs their reads and not yet their writes.
-- [Incus provider](docs/incus-provider.md) covers `exos-incus`: its authority on Incus, what it creates and how it reports the outcome. It is not packaged yet.
+- [Incus provider](docs/incus-provider.md) covers `exos-incus`: its authority on Incus, what it creates and how it reports the outcome.
+- [Access of ExOS to Incus](docs/incus-access.md) covers `exos-incus-access`: the certificate of the provider, the signed list of its projects, and what to do when it refuses.
 - [Linux host inspection](docs/system-inspection.md) covers the opt-in `system.sample` read, ExOS service health, BEAM metrics and versioned grants.
 - [Workspace files](docs/workspace.md) covers Linux root provisioning, bounded downloads, verified uploads, content search and approved file changes.
 - [Restricted processes](docs/processes.md) covers pinned Linux executables, workspace-scoped approvals, bounded streams and process limits.

@@ -6,6 +6,10 @@ defmodule ExOS.IncusAccess.Handover do
 
   The provider may start as long as `provider.json` exists, and has to restart when it is
   written. So this file goes first and comes last.
+
+  After each change of it there is an empty file `changed`. Whoever looks after the
+  provider removes that first and then starts, restarts or stops it. So a change that
+  arrives during a restart is not missed.
   """
 
   alias ExOS.CanonicalJSON
@@ -13,6 +17,7 @@ defmodule ExOS.IncusAccess.Handover do
 
   @file_name "provider.json"
   @link "pair"
+  @changed "changed"
 
   @doc "Gives the provider this pair and address. If it has them already, nothing is written."
   @spec give(Path.t(), String.t(), String.t(), Path.t(), Files.done()) :: :ok | {:error, atom()}
@@ -30,7 +35,8 @@ defmodule ExOS.IncusAccess.Handover do
            :ok <- Files.discard(link),
            :ok <- File.ln_s(pair, link),
            done.("link the pair for the provider"),
-           :ok <- Files.replace(file, content) do
+           :ok <- Files.replace(file, content),
+           :ok <- changed(runtime) do
         done.("give the provider its file")
         :ok
       end
@@ -39,7 +45,15 @@ defmodule ExOS.IncusAccess.Handover do
 
   @doc "The provider may not start any more."
   @spec withdraw(Path.t()) :: :ok | {:error, atom()}
-  def withdraw(runtime), do: Files.discard(Path.join(runtime, @file_name))
+  def withdraw(runtime) do
+    case File.rm(Path.join(runtime, @file_name)) do
+      :ok -> changed(runtime)
+      {:error, :enoent} -> :ok
+      error -> error
+    end
+  end
+
+  defp changed(runtime), do: File.touch(Path.join(runtime, @changed))
 
   @doc "Removes all of it, when ExOS leaves the machine."
   @spec clear(Path.t()) :: :ok | {:error, atom()}

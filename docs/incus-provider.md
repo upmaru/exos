@@ -2,7 +2,7 @@
 
 `exos-incus` creates instances on Incus as ExOS admitted them, and reads instances for agents. It is a Mix project of its own in [`providers/exos-incus`](../providers/exos-incus), built on the SDK of the [provider protocol](provider-protocol.md). [`opsmaru_incus`](https://hex.pm/packages/opsmaru_incus) makes the plans and talks to Incus.
 
-**Status.** It has the operations `incus_instance_create`, `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`, tested against a scripted Incus only. It is not packaged for NixOS. Core sends it approved creates, tested with this provider in front of the scripted Incus, and reads, tested with a scripted provider only.
+**Status.** It has the operations `incus_instance_create`, `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`, tested against a scripted Incus only. It is packaged for NixOS, and [`exos-incus-access`](incus-access.md) gives it its certificate. No host uses it yet. Core sends it approved creates, tested with this provider in front of the scripted Incus, and reads, tested with a scripted provider only.
 
 ## Authority
 
@@ -81,14 +81,14 @@ Incus forgets an operation five seconds after its end, and at a restart. The pro
 
 ## Settings
 
-The release reads the variables that every provider gets, `EXOS_PROVIDER_SOCKET`, `EXOS_PROVIDER_PEERS`, `EXOS_PROVIDER_TARGET`, `EXOS_PROVIDER_GENERATION`, `EXOS_PROVIDER_BUNDLE`, `STATE_DIRECTORY` and `CREDENTIALS_DIRECTORY`, and two of its own:
+The release reads the variables that every provider gets, `EXOS_PROVIDER_SOCKET`, `EXOS_PROVIDER_PEERS`, `EXOS_PROVIDER_TARGET`, `EXOS_PROVIDER_GENERATION`, `EXOS_PROVIDER_BUNDLE`, `STATE_DIRECTORY` and `CREDENTIALS_DIRECTORY`. The last one holds three files, which [`exos-incus-access`](incus-access.md) makes:
 
-| Variable | Value |
+| File | Contents |
 | --- | --- |
-| `EXOS_INCUS_URL` | The HTTPS origin of Incus, such as `https://127.0.0.1:8443` |
-| `EXOS_INCUS_FINGERPRINT` | The SHA-256 of the certificate that Incus serves there |
+| `incus.json` | `url`, the HTTPS origin of Incus such as `https://127.0.0.1:8443`, and `fingerprint`, the SHA-256 of the certificate that Incus serves there |
+| `incus-client.crt`, `incus-client.key` | The certificate and key of the provider |
 
-`CREDENTIALS_DIRECTORY` holds `incus-client.crt` and `incus-client.key`. The provider does not start if a setting is missing or unusable. `ExOS.Incus.Application.package/1` writes the bundle.
+The provider does not start if a setting is missing or unusable. `ExOS.Incus.Application.package/1` writes the bundle.
 
 ## Checks
 

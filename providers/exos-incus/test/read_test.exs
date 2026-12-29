@@ -219,7 +219,8 @@ defmodule ExOS.Incus.ReadTest do
 
     test "#{operation} needs Incus" do
       incus = Incus.start()
-      provider = provider(incus, env: %{"EXOS_INCUS_URL" => "https://localhost:1"})
+      Incus.name(incus, %{"url" => "https://localhost:1"})
+      provider = provider(incus)
       answer = read(provider, unquote(operation), unquote(Macro.escape(input)))
       assert %{"kind" => "incus_unavailable"} = refusal(answer)
       assert Incus.requests(incus) == []

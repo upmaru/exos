@@ -6,8 +6,8 @@ A state version says whether a version of ExOS can use state that another one ha
 | --- | --- | --- |
 | ExOS core, `/var/lib/exos` | [`state.json`](../state.json) | `passthru.stateVersion` of the ExOS package |
 | The [checkpoint key](gateway-access.md#provision-the-checkpoint-key) | [`checkpoint-key.state.json`](../checkpoint-key.state.json) | `passthru.checkpointKeyStateVersion` of the ExOS package |
-| `exos-incus-access` | [`providers/exos-incus-access/state.json`](../providers/exos-incus-access/state.json) | `passthru.stateVersion` of its package, once it has one |
-| `exos-incus` | [`providers/exos-incus/state.json`](../providers/exos-incus/state.json) | `passthru.stateVersion` of its package, once it has one |
+| `exos-incus-access` | [`providers/exos-incus-access/state.json`](../providers/exos-incus-access/state.json) | `passthru.stateVersion` of its package |
+| `exos-incus` | [`providers/exos-incus/state.json`](../providers/exos-incus/state.json) | `passthru.stateVersion` of its package |
 
 A record has one line for each version, with the digest of the format. The highest number is the current version.
 
@@ -56,11 +56,12 @@ On NixOS, `services.exos.state` lists the directories to keep. It can only be re
 {
   exos = { path = "/var/lib/exos"; uid = 449; stateVersion = 1; };
   keys = { path = "/var/lib/exos-key"; uid = 0; stateVersion = 1; };
-  exos-incus = { path = "/var/lib/exos-incus"; uid = 450; stateVersion = null; };
+  exos-incus = { path = "/var/lib/exos-incus"; uid = 450; stateVersion = 1; };
+  exos-incus-access = { path = "/var/lib/exos-incus-access"; uid = 0; stateVersion = 1; };
 }
 ```
 
-It has `exos`, each enabled provider, and `keys` if `services.exos.checkpointKey.create` is on. `uid` is null if the deployment did not set it, and `stateVersion` is null if the package does not state one. A host that needs these values has to refuse a null itself.
+It has `exos`, each enabled provider, `keys` if `services.exos.checkpointKey.create` is on, and `exos-incus-access` if `services.exos.incusAccess.enable` is on. `uid` is null if the deployment did not set it, and `stateVersion` is null if the package does not state one. A host that needs these values has to refuse a null itself.
 
 Files on a disk carry numbers and not names. NixOS chooses the numbers when a root first starts, so another root can choose differently. A deployment that keeps the state sets them:
 

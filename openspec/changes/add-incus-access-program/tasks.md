@@ -19,7 +19,7 @@ Tests make their own keys in temporary directories.
 ## 2. NixOS
 
 - [ ] 2.1 Package `exos-incus` with its bundle, and let it read address and fingerprint from a file. Package the program and add `services.exos.incusAccess`. Requires 1.5. Verification: the evaluation refuses a missing seed, a gateway without an ID and a state directory in the Nix store. The NixOS test shows the order of the units, a provider that does not start before the file exists and reads it only as a credential, and one that gets the new key after a replacement. The users `exos` and `exos-incus` can open neither the control socket, the state directory nor the socket of Incus.
-- [ ] 2.2 Describe the format, the options, each reason with what to do, and the table of design decision 3 in a guide of its own. Correct the status in `docs/incus-provider.md`.
+- [x] 2.2 Describe the format, the options, each reason with what to do, and the table of design decision 3 in a guide of its own. Correct the status in `docs/incus-provider.md`. Evidence: [the guide](../../../docs/incus-access.md).
 
 ## 3. Together
 

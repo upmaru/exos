@@ -39,13 +39,23 @@ defmodule ExOS.Incus.ScriptedIncus do
 
     start_child.(Supervisor.child_spec(server, id: ref))
 
-    env = %{
-      "CREDENTIALS_DIRECTORY" => directory,
-      "EXOS_INCUS_URL" => "https://localhost:#{:ranch.get_port(ref)}",
-      "EXOS_INCUS_FINGERPRINT" => tls.fingerprint
-    }
+    incus = %{agent: agent, env: %{"CREDENTIALS_DIRECTORY" => directory}}
+    url = "https://localhost:#{:ranch.get_port(ref)}"
+    name(incus, %{"url" => url, "fingerprint" => tls.fingerprint})
+    incus
+  end
 
-    %{agent: agent, env: env}
+  @doc "Tells providers that start from now on another address or fingerprint."
+  def name(%{env: %{"CREDENTIALS_DIRECTORY" => directory}}, changes) do
+    path = Path.join(directory, "incus.json")
+
+    server =
+      case File.read(path) do
+        {:ok, text} -> Jason.decode!(text)
+        _ -> %{}
+      end
+
+    File.write!(path, Jason.encode!(Map.merge(server, changes)))
   end
 
   @doc "Changes the state under `path`."

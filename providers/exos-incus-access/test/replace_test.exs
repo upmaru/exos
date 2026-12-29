@@ -430,7 +430,7 @@ defmodule ExOS.IncusAccess.ReplaceTest do
       assert entries(m) == []
       others!(m)
       assert File.ls!(m.options.directory) == []
-      assert File.ls!(m.options.runtime) == ["start"]
+      assert Enum.sort(File.ls!(m.options.runtime)) == ["changed", "start"]
       # Again there is nothing to do.
       assert Removal.run(m.options) == :ok
     end
@@ -556,6 +556,26 @@ defmodule ExOS.IncusAccess.ReplaceTest do
     assert_received {"link the pair for the provider", false}
     assert_received {"give the provider its file", true}
     assert Handover.given(runtime) == "/somewhere"
+  end
+
+  test "each change for the provider is announced, and nothing else", %{m: m} do
+    changed = Path.join(m.options.runtime, "changed")
+    # As the host does before it starts the provider again.
+    seen = fn -> File.rm(changed) == :ok end
+    m = start(m)
+    refute seen.()
+    put(m)
+    assert seen.()
+    compare(m)
+    put(m, %{"revision" => 13, "projects" => []})
+    refute seen.()
+    put(m, %{"revision" => 14, "generation" => 2})
+    assert seen.()
+    Incus.edit(m.incus, own(m)["fingerprint"], nil)
+    compare(m)
+    assert seen.()
+    compare(m)
+    refute seen.()
   end
 
   test "a list is answered in time with the state so far", %{m: m} do

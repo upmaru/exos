@@ -167,6 +167,8 @@ jobs:
         run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.router
       - name: Exercise on-demand Caddy ingress and persistent local CA
         run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.ingress
+      - name: Keep the certificate of ExOS in a real Incus and give it to the provider
+        run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.incus-access
       - name: Send Macus's signed uploads through the packaged Caddy
         run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.uploads
       - name: Verify Macus's signed uploads in core and in a provider

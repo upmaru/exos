@@ -125,7 +125,8 @@ defmodule ExOS.Incus.AuthorityTest do
 
   test "a server with another certificate gets no request" do
     incus = Incus.start()
-    provider = provider(incus, env: %{"EXOS_INCUS_FINGERPRINT" => String.duplicate("0", 64)})
+    Incus.name(incus, %{"fingerprint" => String.duplicate("0", 64)})
+    provider = provider(incus)
     assert {422, _, %{"error" => %{"refusal" => refusal}}} = plan(provider)
     assert refusal["kind"] == "incus_unavailable"
     assert Incus.requests(incus) == []
@@ -134,24 +135,35 @@ defmodule ExOS.Incus.AuthorityTest do
   test "the provider does not start with the Unix socket or without a setting" do
     incus = Incus.start()
 
+    # The message names the setting and shows no other.
+    assert_raise ArgumentError, "EXOS_PROVIDER_PEERS is not set", fn ->
+      Provider.options(incus.env)
+    end
+
     for url <- [
           "/var/lib/incus/unix.socket",
           "unix:///var/lib/incus/unix.socket",
           "http://localhost"
         ] do
-      assert_raise ArgumentError, ~r/HTTPS/, fn ->
-        provider(incus, env: %{"EXOS_INCUS_URL" => url})
-      end
+      Incus.name(incus, %{"url" => url})
+      assert_raise ArgumentError, ~r/HTTPS/, fn -> provider(incus) end
     end
 
-    assert_raise ArgumentError, fn ->
-      provider(incus, env: %{"EXOS_INCUS_FINGERPRINT" => ""})
+    file = Path.join(incus.env["CREDENTIALS_DIRECTORY"], "incus.json")
+
+    for text <- [
+          "",
+          "[]",
+          ~s({"url":"https://localhost:1"}),
+          ~s({"url":"https://localhost:1","fingerprint":""}),
+          ~s({"url":"https://localhost:1","fingerprint":"0"})
+        ] do
+      File.write!(file, text)
+      assert_raise ArgumentError, fn -> provider(incus) end
     end
 
-    # The message names the setting and shows no other.
-    assert_raise ArgumentError, "EXOS_PROVIDER_PEERS is not set", fn ->
-      Provider.options(incus.env)
-    end
+    File.rm!(file)
+    assert_raise ArgumentError, ~r/incus.json/, fn -> provider(incus) end
   end
 
   test "a caller that is not listed reaches neither the provider nor Incus" do

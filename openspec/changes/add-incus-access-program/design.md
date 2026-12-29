@@ -231,7 +231,8 @@ A loopback address is the recommendation. Whoever has a copy of the key can then
 `services.exos.incusAccess` has these options: `enable`, `package`, `url`, `socket` (the Unix socket of Incus), `stateDirectory`, and `authority`, which is now only the ID of a gateway in the seed.
 
 - The program starts after Incus and only if the seed exists.
-- When a certificate is ready, it writes `/run/exos-incus-access/provider.json` with the URL and the fingerprint of Incus. `pair` beside it is a link to the directory with `client.crt` and `client.key`. The file is removed before the link changes and is written after it. The unit of `exos-incus` starts when this file appears and restarts when it changes.
+- When a certificate is ready, it writes `/run/exos-incus-access/provider.json` with the URL and the fingerprint of Incus. `pair` beside it is a link to the directory with `client.crt` and `client.key`. The file is removed before the link changes and is written after it. The unit of `exos-incus` starts when this file appears, restarts when it changes and stops when it goes.
+- After each change of that file the program leaves an empty file `changed`. A path unit of systemd sees it, and its service removes it before it looks after the provider. A path unit that watches `provider.json` itself can miss a change that comes while the provider restarts.
 - **The provider gets this file and the current pair as credentials of its unit.** systemd reads them as root, so the user of the provider needs no access to either directory. The provider reads address and fingerprint from there, instead of the two variables of today.
 - **ExOS core does not depend on it.** If the program or the provider is off, core, other providers, Incus and all workloads run on.
 
