@@ -623,8 +623,9 @@ defmodule ExOS.Provider.UploadTest do
 
   test "a refusal is still sent when its outcome cannot be reported, and no body is logged",
        context do
+    name = make_ref()
     provider = [outcomes: :no_such_store]
-    socket = listener(routed: {CowboyBackend, self()}, provider: provider)
+    socket = listener(name: name, routed: {CowboyBackend, self()}, provider: provider)
     context = Map.put(context, :socket, socket)
     # Without a store no change gets this far.
     opts = [method: "GET"] ++ inline(context, "secreT")
@@ -640,6 +641,8 @@ defmodule ExOS.Provider.UploadTest do
         :ok = :gen_tcp.send(client, binary_part(wire, 0, byte_size(wire) - 1))
         :ok = :gen_tcp.shutdown(client, :write)
         assert read_to_end(client) == ""
+        # This client ended its connection itself, and the SDK reports only after that.
+        eventually(fn -> :ranch.procs(name, :connections) == [] end)
       end)
 
     assert [_, _, _] = String.split(log, "The outcome of request 4211 could not be reported.")
@@ -716,12 +719,12 @@ defmodule ExOS.Provider.UploadTest do
     {client, binary_part(wire, byte_size(wire), -1)}
   end
 
-  # The outcome is reported before the connection ends.
+  # The outcome is reported before the SDK ends the connection.
   defp finish({client, last}) do
     :ok = :gen_tcp.send(client, last)
-    refusal = refusal(client)
+    {status, error} = open_answer(client)
     assert read_to_end(client) == ""
-    refusal
+    {status, error["code"]}
   end
 
   defp refusal(client) do
@@ -772,10 +775,16 @@ defmodule ExOS.Provider.UploadTest do
   end
 
   defp answer(client) do
+    answer = open_answer(client)
+    :gen_tcp.close(client)
+    answer
+  end
+
+  # The connection stays open.
+  defp open_answer(client) do
     {"HTTP/1.1 " <> <<status::binary-size(3), _::binary>> = head, rest} = read_head(client)
     [size] = Regex.run(~r/content-length: (\d+)/, head, capture: :all_but_first)
     answer = read(client, rest, String.to_integer(size))
-    :gen_tcp.close(client)
     {String.to_integer(status), answer != "" && Jason.decode!(answer)["error"]}
   end
 
