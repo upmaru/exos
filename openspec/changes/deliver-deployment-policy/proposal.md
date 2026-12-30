@@ -8,7 +8,9 @@ A create needs one more thing that no packaged host can set: an entry in the hos
 
 ## What Changes
 
-- **The host's provisioner puts the document into a directory,** which systemd hands to ExOS as a credential. ExOS activates it when it starts, before it takes requests. This works for `baseline` and `standalone`.
+- **The host's provisioner puts the document into a directory** that ExOS can only read. ExOS activates it when it starts, before it takes requests. This works for `baseline` and `standalone`.
+- **A new document takes effect while ExOS runs,** within five seconds. Another project can be opened without a restart, and waiting requests stay.
+- **The journal says which project was opened or closed,** and which agents got it or lost it.
 - **ExOS writes a small report** of what became of the document, so that the provisioner can correct it without a policy in force.
 - **A document that has not changed is no refresh.** Restarting does not lift a stop because of the clock.
 - **In `baseline` mode the baseline is the only list of projects for creates.** The entry in the host configuration is no longer read there.
@@ -17,7 +19,8 @@ A create needs one more thing that no packaged host can set: an entry in the hos
 
 - What a baseline contains and where its content comes from. That belongs to each host. For Macus it is the change `deliver-exos-baseline` in upmaru/macus.
 - `enrolled` mode. Its documents come from an authority and are signed.
-- Activating a new document without a restart.
+- How an agent asks for a project and how the owner decides. That belongs to the host, because only the host can make the project.
+- When a create needs no person. That is the change [`add-approved-normals`](../add-approved-normals/proposal.md).
 
 ## Capabilities
 
@@ -29,5 +32,6 @@ A create needs one more thing that no packaged host can set: an entry in the hos
 ## Impact
 
 - `ExOS.Policy.Store`, `ExOS.Capability.Policy`, `config/runtime.exs` and the NixOS module. No new table and no new route.
+- The entries for projects use the field of [`record-journal-projects`](../record-journal-projects/proposal.md).
 - It needs the options for the policy mode, [upmaru/exos#138](https://github.com/upmaru/exos/pull/138).
 - It replaces one decision of `add-governed-incus-providers` for `baseline` mode, see [choice 1](design.md#what-the-owner-chooses).

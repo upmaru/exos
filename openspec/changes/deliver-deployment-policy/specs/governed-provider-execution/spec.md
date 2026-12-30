@@ -15,7 +15,7 @@ Otherwise ExOS SHALL refuse the request without creating an execution and SHALL 
 
 If only the project is missing from the input, ExOS SHALL answer `project_required` in the form that “One project per read” defines. For a write, `projects` SHALL hold the projects that the policy allows for this caller and operation, and in the modes with a host entry only those that the entry has too. ExOS SHALL NOT choose the project of a write, even if there is only one. If there is none, it SHALL refuse without naming the reason.
 
-Every governed write SHALL need an approval by another principal, also where the policy asks for none. ExOS SHALL use only the decision it recorded for that execution and plan. The host configuration SHALL NOT name approvals or dispatch IDs for governed writes. ExOS SHALL check the scopes, the policy and, in the modes that need one, the host entry again at admission. Writes of ExOS core SHALL keep the list of exact inputs and the approval entry in the host configuration.
+Every governed write SHALL need a recorded approval of its exact plan, also where the policy asks for none. Another principal SHALL give it. Only where the active policy lets an approved normal give it, as `add-approved-normals` defines, MAY ExOS record it without asking a person. ExOS SHALL use only the decision it recorded for that execution and plan. The host configuration SHALL NOT name approvals or dispatch IDs for governed writes. ExOS SHALL check the scopes, the policy and, in the modes that need one, the host entry again at admission. Writes of ExOS core SHALL keep the list of exact inputs and the approval entry in the host configuration.
 
 #### Scenario: Agent chooses the name
 

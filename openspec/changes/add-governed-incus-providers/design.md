@@ -436,7 +436,7 @@ An approver finds a waiting request in the feed or in the `GET /executions` snap
 
 #### The decision
 
-`POST /executions/{id}/approvals` has exactly these three fields. `decision` is `approve` or `deny`.
+`POST /executions/{id}/approvals` has exactly these three fields. `decision` is `approve` or `deny`. [`add-approved-normals`](../add-approved-normals/design.md#6-the-decision) adds one optional field, with which the owner makes this the new normal.
 
 ```json
 { "step_id": "create", "plan_sha256": "9c1f…", "decision": "approve" }
@@ -468,7 +468,7 @@ ExOS checks in this order, inside one journal transaction:
 Today the host configuration must name an approver as well as the policy, and an approver whom only the policy names sees no request. The metadata of `approval_requested` holds only a keyed digest of the project, not its name. For governed writes this changes:
 
 - The policy alone names approvers. Every active document must name them for the target, operation and project, as today.
-- To find out whether an approver may see a request, ExOS computes the digest for each project that the policy gives this approver, and compares. The entry stays as it is, and no project name is added to the journal.
+- To find out whether an approver may see a request, ExOS computes the digest for each project that the policy gives this approver, and compares. *Replaced by [`record-journal-projects`](../record-journal-projects/design.md#4-approvers-of-a-waiting-request): every entry has its project in a field of its own, and ExOS compares that.*
 - The approver sees the request in the feed and the snapshot, and can open this one preview, with the scope `approvals.decide` alone. This lasts while they can decide it. `journal.content.read` stays necessary for all other content.
 - Visibility is checked at each delivery, and a policy change counts as a change of read grants.
 - If the policy names nobody but the requester for this target, operation and project, nobody is asked. The write ends at once as `not_submitted` with the reason `not_permitted`, instead of waiting five minutes for nobody. ExOS checks this in the transaction that would record the request. The agent does not learn the cause. The journal has it for the owner, as `no_approver` in a `capability_denied` entry. That entry has the correlation ID and not the execution ID, so the submitter cannot read it. If the last approver is withdrawn while a request waits, the request expires as usual, because the owner can name another in that time.
@@ -479,7 +479,7 @@ Today the host configuration must name an approver as well as the policy, and an
 | What restarts | What happens |
 | --- | --- |
 | **The gateway** | Nothing is lost. The request waits in ExOS. The gateway reads the snapshot, opens the preview at its sequence and relays the decision for the same execution. It has to store nothing about it. The five minutes go on |
-| **ExOS** | Every write that waits ends. At start, before it serves a request, ExOS ends each one as `not_submitted` with the reason `restarted`, also one that was approved and had not started. Nothing was sent to Incus. The agent learns it from the status and asks again with a new idempotency key, and the owner approves again. A first decision that arrives after the restart gets `403 approval_refused`, because ExOS can no longer match the request to its approvers. The feed shows an operator that the request has ended |
+| **ExOS** | Every write that waits ends. At start, before it serves a request, ExOS ends each one as `not_submitted` with the reason `restarted`, also one that was approved and had not started. Nothing was sent to Incus. The agent learns it from the status and asks again with a new idempotency key, and the owner approves again. A first decision that arrives after the restart gets `403 approval_refused`, because ExOS can no longer match the request to its approvers. With `record-journal-projects` it can, and a named approver gets `409 approval_closed`. The feed shows an operator that the request has ended |
 | **The provider** | A plan is valid only until the provider restarts. The provider refuses an older one, so the write ends as `not_submitted` with the reason `provider_refused` when it is approved. ExOS does not ask again by itself |
 
 ExOS cannot continue a waiting write, because it has the input and the plan only in memory. It stores both sealed to the gateway's key and cannot open them. The key of `plan_sha256` is also only in memory. The [journal's design](../add-execution-journal/design.md) expected provider plans to survive a restart with a random value of their own. This replaces that, and 2.16 corrects the sentence there.
@@ -487,7 +487,7 @@ ExOS cannot continue a waiting write, because it has the input and the plan only
 **Choices for the owner.** Merging this plan accepts them.
 
 - *A restart of ExOS ends the waiting requests.* The cost: the agent has to ask again, and the owner to approve again, for at most five minutes of waiting. Rejected: storing the input and the plan so that ExOS can read them. Passwords would then lie in its database next to the key that opens them, to save a repeat that is rare. The provider's plan would often be void as well, because the whole appliance restarts together.
-- *For governed writes the policy alone says who may approve.* The host's list would have to name the same person again and needs a new host generation for each change. The provisioner's baseline still limits who can be named, and the gateway signs `approvals.decide` only for a person. The cost: on a host with one policy document (`standalone`), a mistake in it is enough to name a wrong approver. Rejected: naming approvers in both places, and copying the project's name into the journal.
+- *For governed writes the policy alone says who may approve.* The host's list would have to name the same person again and needs a new host generation for each change. The provisioner's baseline still limits who can be named, and the gateway signs `approvals.decide` only for a person. The cost: on a host with one policy document (`standalone`), a mistake in it is enough to name a wrong approver. Rejected: naming approvers in both places. Copying the project's name into the journal was rejected here too. The owner later decided for it, see [`record-journal-projects`](../record-journal-projects/design.md).
 - *Nobody is asked to approve a restricted setting that they cannot see.* Most hidden values, such as `environment.*` and `cloud-init.*`, act inside the instance, so the name is enough. `raw.*`, `volatile.*` and `linux.kernel_modules` can affect the host. A plan in which such a value, or an option of a restricted device, would be hidden ends as `not_submitted`, even if the policy lists the key. The cost: such an instance can be created only by the owner with the native client. Rejected: showing these values, because `raw.*` can also hold a password, and asking with the name alone, because the approver would sign what they do not know.
 
 The execution host’s database is authoritative for governed requests and requester identities, prepared plans, approval requests and decisions, step transitions, progress events, provider receipts and results (including indeterminate outcomes). Gateway routing records and UI caches can reference the execution ID. The native operator route and host-owned VM operations have their own audit sources.
@@ -514,11 +514,11 @@ Publish a reconciliation window. Retain unfinished and indeterminate executions,
 | Check | Set by | When |
 | --- | --- | --- |
 | Signed scopes: `executions.submit`, `executions.read`, `executions.mutate` and `incus.write` | Gateway | Before anything is recorded, and at admission |
-| An entry for the gateway, target, operation, contract version and project. It names no caller | Host configuration | The same |
+| An entry for the gateway, target, operation, contract version and project. It names no caller. In `baseline` mode [the baseline takes its place](../deliver-deployment-policy/design.md#5-one-list-of-projects-for-creates) | Host configuration | The same |
 | The operation is listed for this caller | Policy | The same |
 | Contract's schema and the size limit of 64 KiB, with the project always named | Provider's contract | Before anything is recorded |
 | The whole plan: image, profiles, network, config, devices and limits | Policy | Before the approval request, at the decision and at admission |
-| Approval of exactly this plan, by another principal whom the policy names | Approver | At admission |
+| Approval of exactly this plan, by another principal whom the policy names, or later by [a normal that the owner approved](../add-approved-normals/design.md) | Approver | At admission |
 | Restricted certificate and project | Incus | Before the plan and before the submission |
 
 **A repeated submission is looked up first.** ExOS looks for the dispatch ID before it checks the scopes, the host entry, the policy, the project or the contract. This holds for every submission, not only for writes.
@@ -549,7 +549,7 @@ The status is `403`. This covers a missing scope, a project that the policy or t
 - *An agent may choose the input of a create, within the contract and the policy.* The cost: no host entry limits the name or any other value except the project.
 - *A write keeps a second check in the host configuration, which does not name the agent.* It is set once, when the provider is enabled. A mistake in the policy alone therefore opens no other operation or project. The cost: it does not catch a policy that names the wrong agent. The approval of each create does. Rejected: an entry for each caller, because the host would have to change whenever the owner connects an agent, and the policy alone, because a write needs the stricter rule.
 - *A caller can always read its own governed executions while the gateway signs for it.* This replaces `read_own` for governed reads and writes. After its grant is withdrawn, an agent can still learn how its last create ended, but it finds and starts nothing. The cost: withdrawing the grant does not hide past results, and an agent connected again under an old name sees that name's executions. To end this, the owner removes the agent at the gateway. Rejected: losing access together with the grant, because a create that was already admitted would finish without its caller learning the outcome.
-- *Every governed create needs an approval.* This is today's rule for all writes. The cost: a policy with `approval: "restricted"` still asks a person each time. Rejected for now: creates without an approval, until the first slice has run with real agents.
+- *Every governed create needs a recorded approval.* A person gives it, also where a policy has `approval: "restricted"`. The first version stays like this. [`add-approved-normals`](../add-approved-normals/design.md) adds the one exception: limits that the owner approved before can give the approval. It stays off until the first slice has run with a real agent.
 
 ### 7. Close alternative write paths in governed mode
 

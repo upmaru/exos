@@ -4,9 +4,11 @@
 
 ### Requirement: Policy document delivered by the host
 
-In `baseline` and `standalone` mode, a host SHALL be able to give ExOS its document as a read-only file. ExOS SHALL look at the file each time it opens the policy, and before it accepts requests after a start. It SHALL check the file like every other document of that mode. A document with a revision that is higher than all used ones SHALL become active together with a journal entry that names its revision and digest. ExOS SHALL NOT accept a baseline or a standalone document through a gateway request.
+In `baseline` and `standalone` mode, a host SHALL be able to give ExOS its document as a read-only file. ExOS SHALL look at the file each time it opens the policy, before it accepts requests after a start, and at least every five seconds while it runs. It SHALL refuse a file that an account other than root owns or can write. It SHALL check the file like every other document of that mode. A document with a revision that is higher than all used ones SHALL become active together with a journal entry that names its revision and digest. ExOS SHALL NOT accept a baseline or a standalone document through a gateway request.
 
 A file that is missing, damaged or refused SHALL NOT stop ExOS and SHALL NOT change the stored policy.
+
+A new document SHALL take effect without a restart and SHALL NOT end a waiting request by itself. ExOS SHALL check a waiting request against the policy in force at its decision and at admission. No operation that an agent can call SHALL change the file or activate a document.
 
 #### Scenario: First baseline
 
@@ -17,6 +19,16 @@ A file that is missing, damaged or refused SHALL NOT stop ExOS and SHALL NOT cha
 
 - **WHEN** ExOS restarts with the document that is already active
 - **THEN** nothing is activated and the journal gets no entry
+
+#### Scenario: Another project while a request waits
+
+- **WHEN** a create waits for approval in `web`, and the host delivers a baseline that also names `api`
+- **THEN** `api` is open within five seconds without a restart, and the create in `web` can still be approved
+
+#### Scenario: Project taken away while a request waits
+
+- **WHEN** a create waits in `api`, and the host delivers a baseline without `api`
+- **THEN** the create can no longer be admitted and ends as `not_submitted`, and a request in `web` goes on waiting
 
 #### Scenario: Restored database
 
@@ -35,12 +47,21 @@ A file that is missing, damaged or refused SHALL NOT stop ExOS and SHALL NOT cha
 
 ### Requirement: Unchanged document is no refresh
 
-ExOS SHALL NOT lift a stop because of an unreliable clock when it finds the document that is already active. Only a document with a higher revision SHALL lift it.
+ExOS SHALL NOT lift a stop because of an unreliable clock when it finds the document that is already active, at a start or while it runs. Only a document with a higher revision SHALL lift it.
 
 #### Scenario: Clock turned back
 
 - **WHEN** an owner grant has expired, the clock is turned back and ExOS restarts with the same baseline
 - **THEN** the policy stays stopped, and the expired grant allows nothing
+
+### Requirement: Projects opened and closed in the journal
+
+When a policy document becomes active, ExOS SHALL record in the same transaction one entry for each project that the new baseline opens or closes, and one for each project in which the owner grants allow something to other principals than before. Each SHALL name the project in its own field. An entry about access SHALL name the principals that were added and removed, at most 32 of each, with the number of the others. The entry for owner grants SHALL have the owner who signed them as principal.
+
+#### Scenario: Project for one agent
+
+- **WHEN** the owner approves the project `api` for `agent:build`, and the host delivers the baseline and then the owner grants
+- **THEN** the journal has one entry that `api` was opened and one that `agent:build` got access to it, the second with the owner as principal
 
 ### Requirement: Report of the delivered document
 
@@ -58,7 +79,7 @@ ExOS SHALL report for the host whether the delivered document is active, refused
 
 ### Requirement: Projects for governed writes in baseline mode
 
-In `baseline` mode ExOS SHALL take the projects in which a governed write is open from the active baseline, and SHALL NOT need or use an entry in the host configuration for it. The policy SHALL still decide on the caller, the project and the exact plan at the submission and at admission, and every governed write SHALL still need an approval. A principal that the baseline allows only through `new_principals` SHALL be able to submit a governed write only through the gateway that the entry names. A principal that the baseline lists by name counts from every gateway of the seed. The other modes SHALL keep the entry.
+In `baseline` mode ExOS SHALL take the projects in which a governed write is open from the active baseline, and SHALL NOT need or use an entry in the host configuration for it. The policy SHALL still decide on the caller, the project and the exact plan at the submission and at admission, and every governed write SHALL still need a recorded approval. A principal that the baseline allows only through `new_principals` SHALL be able to submit a governed write only through the gateway that the entry names. A principal that the baseline lists by name counts from every gateway of the seed. The other modes SHALL keep the entry.
 
 #### Scenario: Project only in the baseline
 

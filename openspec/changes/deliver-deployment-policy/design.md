@@ -1,13 +1,14 @@
 # Design
 
-**Status: proposed.** Merging this plan accepts the two recommendations below. What it says about systemd comes from its manual and was not run. Task 1.5 checks it.
+**Status: proposed.** Merging this plan accepts the three recommendations below. Nothing of it was run. Task 1.5 checks it in a VM.
 
 ## What the owner chooses
 
 | # | Question | Recommendation | What it costs |
 | --- | --- | --- | --- |
-| 1 | Today two lists must both open a project for creates: the policy, and an entry in the host configuration. Is one enough? | **Yes, in `baseline` mode: the baseline.** The same provisioner writes both, so a second list can only disagree with the first | The entry also names two things that a baseline does not always name: **the version of the operation and the gateway.** Without it, a new version of the create is open as soon as an image has it. And a principal that the baseline lists by name may create through every gateway of the seed. With `new_principals` it stays one gateway. Every create still needs an approval |
-| 2 | The new document is missing, damaged or refused at a start. What counts? | **The last one that ExOS accepted.** The report says what is wrong | Until the provisioner corrects it, an older baseline can allow more than the new one would. The owner grants still limit every agent |
+| 1 | Today two lists must both open a project for creates: the policy, and an entry in the host configuration. Is one enough? | **Yes, in `baseline` mode: the baseline.** The same provisioner writes both, so a second list can only disagree with the first | The entry also names two things that a baseline does not always name: **the version of the operation and the gateway.** Without it, a new version of the create is open as soon as an image has it. And a principal that the baseline lists by name may create through every gateway of the seed. With `new_principals` it stays one gateway. Every create still needs a recorded approval |
+| 2 | The new document is missing, damaged or refused. What counts? | **The last one that ExOS accepted.** The report says what is wrong | Until the provisioner corrects it, an older baseline can allow more than the new one would. The owner grants still limit every agent |
+| 3 | How does another project get into ExOS while agents work? | **ExOS reads the provisioner's file again when it changes,** within five seconds. No restart, and waiting requests stay | A wider baseline can take effect at any time and not only at a start. Only root on the host can write the file. [Compared below](#6-more-projects-while-exos-runs) |
 
 Choice 1 changes a decision of [`add-governed-incus-providers`](../add-governed-incus-providers/design.md): "A write keeps a second check in the host configuration". Its reason was that a mistake in the policy alone should open no other project. In `baseline` mode there are two documents anyway, and owner grants can never open more than the baseline does.
 
@@ -16,11 +17,11 @@ Choice 1 changes a decision of [`add-governed-incus-providers`](../add-governed-
 ### 1. A file from the provisioner, not a request
 
 ```text
-provisioner (root) ──► directory ──► systemd credential ──► ExOS, read-only
+provisioner (root) ──► directory ──► ExOS, read-only, at its start and after each change
 ```
 
 - **Whoever can write the directory is root on the host.** Root can already change the seed, ExOS and its data.
-- **ExOS cannot change it.** It gets a read-only copy at each start.
+- **ExOS cannot change it.** Its account may read the file and nothing more.
 - **It is not a signed request like the owner grants.** Whoever has the gateway's key can sign as the owner, but gets no further than the baseline. If the same key could replace the baseline, it would no longer limit anything.
 - **It has no signature.** A signature would be checked with a key that the same root user can replace.
 
@@ -30,18 +31,19 @@ provisioner (root) ──► directory ──► systemd credential ──► Ex
 
 | Rule | Value |
 | --- | --- |
-| Owner and mode | `root`, `0700`. The module creates it if it is missing |
+| Owner and mode of the directory | `root:exos`, `0750`. The module creates it if it is missing |
+| Owner and mode of the file | `root:exos`, `0640`. ExOS refuses a file that another account than root owns, that somebody else can write, or that is no regular file, with `document_unreadable` |
 | Name of the file | `baseline.json` in `baseline` mode, `standalone.json` in `standalone` mode. ExOS ignores every other file |
 | Content | The exact bytes of one `exos-policy/1` document, at most 256 KiB |
-| Replacing it | Write a temporary file **in another directory** of the same file system, sync it, then rename it. systemd passes on every file in the directory, also a half-written one |
+| Replacing it | Write a temporary file on the same file system, sync it, then rename it |
 
-The unit gets `LoadCredential=policy:<directory>`. systemd names each credential after the ID and the file, so ExOS finds `policy_baseline.json` in `$CREDENTIALS_DIRECTORY`. The module passes that path as `EXOS_POLICY_FILE`. Other releases can set this variable to any file. Without it ExOS looks for no document and writes no report.
+The module passes the path of the file as `EXOS_POLICY_FILE`. Other releases can set this variable to any file. Without it ExOS looks for no document and writes no report.
 
-**Why a directory:** with `LoadCredential=` for a single file, the service does not start while the file is missing. A missing policy must not stop ExOS. If the VM test shows that an empty directory stops it too, the module puts an empty file `README` there, which ExOS ignores.
+**Why no systemd credential:** systemd hands credentials over when a service starts. A new document would need a restart, which ends every waiting request. The document holds no secret, so ExOS can read it where it is.
 
-### 3. What happens at a start
+### 3. What happens with a file
 
-ExOS looks at the file each time it opens the policy: at the start, before the listener opens, and again if the seed names another host or the database was not available before.
+ExOS looks at the file each time it opens the policy: at the start, before the listener opens, and again if the seed names another host or the database was not available before. **While it runs, it checks every five seconds whether the file was replaced,** by its inode, size and times, and reads it only then. The table holds in every case.
 
 | The file | What ExOS does | `document.state` |
 | --- | --- | --- |
@@ -52,15 +54,19 @@ ExOS looks at the file each time it opens the policy: at the start, before the l
 | Is damaged, too large, or for another mode, issuer or host | Keeps the stored document | `refused` |
 | Is not there | Keeps the stored document | `missing` |
 
-If nothing is stored, governed operations stay off. ExOS itself starts in every case.
+If nothing is stored, governed operations stay off. ExOS itself starts and runs on in every case.
 
-**The journal entry** has the kind `policy`, the event `baseline` or `standalone`, the principal `system:exos`, the revision and the digest. It has no content. The owner can read the document with `GET /policy`.
+**A waiting request stays.** An approval belongs to this installation of the policy and not to one revision. ExOS checks the present policy again at the decision and at admission. So a request that the new document still allows goes on, and one that it does not allow ends as `not_submitted`.
 
-**An unchanged file is no refresh.** Activating a local document again lifts a stop because of the clock, since only the provisioner can do it. A file that is simply still there proves nothing. If each start lifted the stop, turning the clock back and restarting would revive an owner grant that has expired. So ExOS skips an equal file, and only a higher revision lifts the stop.
+**The journal entries.** The activation has the kind `policy`, the event `baseline` or `standalone`, the principal `system:exos`, the revision and the digest. It has no content. The owner can read the document with `GET /policy`. In the same transaction, ExOS compares the projects of the new document with those of the one before, and writes one more entry for each difference: the event `project_opened` or `project_closed`, with the project in [the field for it](../record-journal-projects/design.md). ExOS makes these entries itself, so a provisioner cannot open a project without one.
+
+**Who asked for it** is not in the file. It is in the owner grants that name the agent. They are signed, and their entry has the owner as principal. For each project in which another set of principals may do something, ExOS adds the event `project_access` with the names that were added and removed, at most 32 of each and the number of the others.
+
+**An unchanged file is no refresh.** Activating a local document again lifts a stop because of the clock, since only the provisioner can do it. A file that is simply still there proves nothing. If each look lifted the stop, turning the clock back and restarting would revive an owner grant that has expired. So ExOS skips an equal file, also one that was written again with the same content. Only a higher revision lifts the stop, at a start and while ExOS runs.
 
 ### 4. The report
 
-After each look at the file ExOS replaces `/run/exos/policy.json` in one step. The file belongs to `exos` with mode `0600`, so only root and ExOS can read it. systemd removes it when ExOS stops, so a report is never from an earlier run.
+ExOS replaces `/run/exos/policy.json` in one step after each time that it read the file or found it gone, and when the active document changes. The file belongs to `exos` with mode `0600`, so only root and ExOS can read it. systemd removes it when ExOS stops, so a report is never from an earlier run.
 
 ```json
 {
@@ -108,14 +114,32 @@ The requirement “Governed writes at the intake” of `add-governed-incus-provi
 
 `standalone` and `enrolled` keep the entry. In `enrolled` mode another party writes the policy, so the entry is a limit of its own there.
 
+### 6. More projects while ExOS runs
+
+An agent never causes any of this by itself. It can only ask its host for a project. The host asks the owner, and changes the file after a yes. ExOS offers no operation for it.
+
+| | **Recommended: ExOS reads a wider baseline** | The baseline lets the gateway open projects, like `new_principals` for agents |
+| --- | --- | --- |
+| Who can open a project | Whoever can write as root on the host | Whoever has the signing key of the gateway |
+| What a stolen signing key can do | Give agents more within the projects that are open. No other project | Open any project. The key also signs the [list for the Incus certificate](../add-incus-access-program/design.md), so nothing would be left that stops it |
+| What the baseline still says | Every project by name | Only that projects exist, not which |
+| Work | ExOS looks at one file | A new field, and rules for how it combines with owner grants |
+| Restart, waiting requests | None, they stay | None, they stay |
+
+In both cases somebody who has taken over the gateway's own server can ask for what the owner could ask for. The first keeps a second wall when only the key is lost.
+
+**Limits.** A list in a policy has at most 256 items, and the list for the certificate at most 64 projects. A host with one project for each repository reaches 64 first. A host opens the project on the certificate before it writes the baseline, so an admitted create never meets a closed certificate.
+
 ## Alternatives considered
 
 - *A signed route for the baseline.* Rejected in decision 1.
+- *A restart for each new document.* Rejected in choice 3: it ends every waiting request of every agent.
+- *A private socket for root.* Left out: the file is needed at a start anyway, and a second way in would need its own checks.
 - *The baseline as a part of the seed.* Rejected: each change of a project would change the identity of the host, and the seed is limited to 64 KiB.
-- *Reading the file again while ExOS runs.* Left out: systemd passes credentials on when the service starts. Agents lose a project at once through the owner grants, which need no restart.
 - *Stopping all governed operations when the file is missing.* Rejected in choice 2: a host that has just got a new root would refuse everything until its provisioner answers.
 
 ## Risks
 
-- **A narrower baseline waits for the next start.** Until then only the owner grants keep a closed project closed. A host that needs it at once restarts ExOS, which ends the requests that wait for approval.
+- **Five seconds.** A document is not in force at the moment it is written. The provisioner reads the report and does not say that something is allowed before the report has the hash of the new file.
+- **Refused owner grants.** ExOS refuses a new owner document with an entry beyond the baseline. A provisioner that shortens the baseline first withdraws the owner grants for what goes away.
 - **A restored database can hold old owner grants.** They count only within the present baseline, which ExOS activates before it takes requests. The provisioner compares the owner grants as before.

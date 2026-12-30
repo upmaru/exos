@@ -98,7 +98,7 @@ ExOS's own recovery never needs content. Reconciliation uses native operation ID
 
 ### 4. Make the journal tamper-evident
 
-Keep the existing `exos-journal/1` hash format. Hash the domain followed by a zero byte and the canonical JSON object with SHA-256. Include `sequence`, `recorded_at`, `kind`, `target`, `principal`, `gateway`, `metadata`, `content_sha256` and `previous_hash`, omitting absent optional fields. Put `execution_id` and `step_id` in the hashed metadata whenever applicable. Cover the content reference, length and reader key ID there too. Derive ownership, execution links and access checks from verified entries. Reject or rebuild any conflicting projection before using it.
+Keep the existing `exos-journal/1` hash format. Hash the domain followed by a zero byte and the canonical JSON object with SHA-256. Include `sequence`, `recorded_at`, `kind`, `target`, `principal`, `gateway`, `metadata`, `content_sha256` and `previous_hash`, omitting absent optional fields. [`record-journal-projects`](../record-journal-projects/design.md) adds `project`, which is always there and is `null` for an entry of no project. Put `execution_id` and `step_id` in the hashed metadata whenever applicable. Cover the content reference, length and reader key ID there too. Derive ownership, execution links and access checks from verified entries. Reject or rebuild any conflicting projection before using it.
 
 Every few minutes and on request, the host signs its identity, sequence and chain hash with its identity key. The gateway keeps its last verified checkpoint off the host. It checks the host and signature, rejects a lower sequence or a different hash at the same sequence, and verifies the intervening links before advancing. A later signature alone cannot prove continuity. Verification requires an authorized complete chain view. A visibility-filtered feed cannot establish that proof. If evidence is missing, keep the previous checkpoint and report that continuity could not be verified.
 
@@ -108,7 +108,7 @@ Removing sealed bytes leaves their digest in the entry. Before removing an eligi
 
 ### 5. Record changes ExOS did not make
 
-An Incus event follower in ExOS subscribes to lifecycle and operation events for the governed projects with a read-only Incus credential. When an event matches a native operation that ExOS submitted, ExOS links it to that step. Otherwise ExOS appends an `ungoverned_change` entry with the action, the entity, the project, the requester user, protocol and address, and the event as content. The gateway's native route can attach the identity it authenticated to requests it forwards, so Incus reports it as the requester.
+An Incus event follower in ExOS subscribes to lifecycle and operation events for the governed projects with a read-only Incus credential. When an event matches a native operation that ExOS submitted, ExOS links it to that step. Otherwise ExOS appends an `ungoverned_change` entry with the project in its field, the action, the entity, the requester user, protocol and address, and the event as content. The gateway's native route can attach the identity it authenticated to requests it forwards, so Incus reports it as the requester.
 
 Incus doesn't replay events. If the follower disconnects, ExOS appends a `journal` entry for the gap with its start and end time. After reconnecting it reads current state for the governed projects and records the differences it can attribute as `ungoverned_change` entries marked as reconstructed.
 

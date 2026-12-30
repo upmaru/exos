@@ -286,7 +286,7 @@ Otherwise ExOS SHALL refuse the request without creating an execution and SHALL 
 
 If only the project is missing from the input, ExOS SHALL answer `project_required` in the form that “One project per read” defines. For a write, `projects` SHALL hold the projects that both the policy and the host's entries allow for this caller and operation. ExOS SHALL NOT choose the project of a write, even if there is only one. If there is none, it SHALL refuse without naming the reason.
 
-Every governed write SHALL need an approval by another principal, also where the policy asks for none. ExOS SHALL use only the decision it recorded for that execution and plan. The host configuration SHALL NOT name approvals or dispatch IDs for governed writes. ExOS SHALL check the scopes, the host entry and the policy again at admission. Writes of ExOS core SHALL keep the list of exact inputs and the approval entry in the host configuration.
+Every governed write SHALL need a recorded approval of its exact plan, also where the policy asks for none. Another principal SHALL give it, except where `add-approved-normals` lets a normal of the owner give it. ExOS SHALL use only the decision it recorded for that execution and plan. The host configuration SHALL NOT name approvals or dispatch IDs for governed writes. ExOS SHALL check the scopes, the host entry and the policy again at admission. Writes of ExOS core SHALL keep the list of exact inputs and the approval entry in the host configuration.
 
 #### Scenario: Agent chooses the name
 
@@ -670,7 +670,7 @@ ExOS SHALL NOT ask for an approval if the provider returned no preview, or if th
 
 ### Requirement: Approval decisions
 
-`POST /executions/{id}/approvals` SHALL accept a JSON object with exactly `step_id`, `plan_sha256` and `decision`, where `decision` is `approve` or `deny`. The request SHALL carry the signed scope `approvals.decide`. A gateway SHALL sign that scope only for a person whom it authenticated for this decision, and SHALL NOT sign it for an agent, an MCP call or a schedule.
+`POST /executions/{id}/approvals` SHALL accept a JSON object with exactly `step_id`, `plan_sha256` and `decision`, where `decision` is `approve` or `deny`. `add-approved-normals` adds one optional field for a new normal. The request SHALL carry the signed scope `approvals.decide`. A gateway SHALL sign that scope only for a person whom it authenticated for this decision, and SHALL NOT sign it for an agent, an MCP call or a schedule.
 
 ExOS SHALL decide in one journal transaction, by the first case that applies:
 
@@ -854,11 +854,11 @@ ExOS SHALL use one list of stages in its database, on every route, in the feed a
 | `denied` | Terminal. A read or an operation of ExOS core was refused. A governed write SHALL NOT have this stage. |
 | `indeterminate` | The work may have taken effect and the outcome requires reconciliation. |
 
-A governed write that ends without having been sent SHALL be `not_submitted`, with one of these reasons: `approval_denied`, `expired`, `not_permitted`, `plan_refused`, `provider_refused`, `provider_unavailable`, `limit_exceeded`, `refusal_limit` or `restarted`. `not_permitted` SHALL NOT say what was missing. ExOS SHALL give the `reason` beside the `stage` in the answers of `POST /executions` and `GET /executions/{id}`, in their steps, in the snapshot, in the `execution` event and in `governance`, whenever the stage is `not_submitted` and only then. It SHALL NOT give a more precise cause in anything that the submitter can read.
+A governed write that ends without having been sent SHALL be `not_submitted`, with one of these reasons: `approval_denied`, `expired`, `not_permitted`, `plan_refused`, `provider_refused`, `provider_unavailable`, `limit_exceeded`, `refusal_limit` or `restarted`. `add-approved-normals` adds `capacity_exceeded`. `not_permitted` SHALL NOT say what was missing. ExOS SHALL give the `reason` beside the `stage` in the answers of `POST /executions` and `GET /executions/{id}`, in their steps, in the snapshot, in the `execution` event and in `governance`, whenever the stage is `not_submitted` and only then. It SHALL NOT give a more precise cause in anything that the submitter can read.
 
 For a governed write `POST /executions` SHALL answer once the write waits for its approval or has ended. The status SHALL be `202` for every stage of a recorded write, also when the submission is repeated.
 
-Entering and leaving `awaiting_approval` SHALL be transitions of the execution's lifecycle, each with its journal entry in the same transaction. The approval request SHALL be recorded in the transaction that enters it. When a write ends while its request is still pending, the same transaction SHALL close the request, and a denial SHALL end the write in the transaction that records it.
+Entering and leaving `awaiting_approval` SHALL be transitions of the execution's lifecycle, each with its journal entry in the same transaction. The approval request SHALL be recorded in the transaction that enters it. A write that a normal approves, as `add-approved-normals` defines, does not wait and does not enter it. When a write ends while its request is still pending, the same transaction SHALL close the request, and a denial SHALL end the write in the transaction that records it.
 
 #### Scenario: Create waits for its approval
 
