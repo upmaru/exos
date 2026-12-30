@@ -53,6 +53,15 @@ assert !acceptsWith { authority = ""; };
 assert !accepts { incusAccess = removeAttrs enabled [ "url" ]; };
 assert !acceptsWith { url = "http://127.0.0.1:8443"; };
 assert !acceptsWith { url = "https://127.0.0.1:8443/1.0"; };
+assert !acceptsWith { url = "https://127.0.0.1:99999"; };
+assert !acceptsWith { url = "https://127.0.0.1:0"; };
+assert !acceptsWith { url = "https://127.0.0.1:"; };
+assert lib.all (url: acceptsWith { inherit url; })
+  [ "https://127.0.0.1:65535/" "https://[::1]:8443" "https://[::1]" "https://incus.internal" ];
+# What ProtectHome hides from the unit.
+assert !accepts { incusAccess = enabled; seedFile = "/root/exos/seed.json"; };
+assert !acceptsWith { stateDirectory = "/home/exos"; };
+assert acceptsWith { stateDirectory = "/homes/exos"; };
 # A key in the store, which every user can read.
 assert !acceptsWith { stateDirectory = "${provider}/state"; };
 assert !acceptsWith { stateDirectory = "exos-incus-access"; };

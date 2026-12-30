@@ -42,6 +42,8 @@ The host also sets up two things in Incus, because the program changes neither:
 | `stateDirectory` | For the key, the certificate and the record. `/var/lib/exos-incus-access` by default. One outside `/var/lib` has to exist, belong to root and have mode 0700. It cannot be in the Nix store |
 | `package` | The release. The one of this repository by default |
 
+Neither the seed nor the state directory can be below `/home`, `/root` or `/run/user`. The unit has no access there, and the build refuses it.
+
 A host that replaces its root keeps the state directory. `services.exos.state` [lists it](state-versions.md#what-a-host-reads). If its disk is missing, do not start the program: it would make a new key.
 
 ## What runs
@@ -133,7 +135,7 @@ While `state` is `refused`, the provider has no certificate, except as noted.
 | `entry_removed` | Somebody removed the certificate from Incus, or a list revoked it. It is not added again | Send a list with a higher generation, if ExOS should work there again |
 | `entry_exchanged` | Another certificate had the name of this one, so somebody else had its key. It was removed | Find out who changed it. Then send a list with a higher generation |
 | `not_valid` | The certificate is not valid at the time of the machine | Check the clock. If it is right, send a list with a higher generation |
-| `state_damaged` | The record or the key cannot be read, does not fit together, or others can use it. All projects are closed | Check who wrote there. If others can use the directory, repair its owner and mode. Otherwise send a list with a higher generation |
+| `state_damaged` | The record or the key cannot be read, does not fit together, or others can use it. Or the program cannot write its files, also below `/run`. All projects are closed | Read the log of the program, and check who wrote there. If others can use the directory, repair its owner and mode. Otherwise send a list with a higher generation |
 
 Every reason that needs no higher generation ends by itself within a minute after the repair.
 
@@ -164,7 +166,7 @@ systemctl stop exos-incus-access
 exos-incus-access remove
 ```
 
-It refuses while the program runs. If Incus does not answer, the files stay, because only they say which certificate it is. Then turn `services.exos.incusAccess` off, or the program starts again with the machine.
+It refuses while the program runs. If Incus does not answer, the files stay, because only they say which certificate it is. Then turn off both `services.exos.incusAccess` and the provider `services.exos.providers.exos-incus`. Otherwise the program starts again with the machine. The provider alone has neither a package nor a certificate.
 
 ## Checks
 

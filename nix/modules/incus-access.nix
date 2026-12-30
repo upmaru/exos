@@ -11,6 +11,17 @@ let
   stop = import ./stop.nix { inherit pkgs; };
 
   runtimeDirectory = "/run/exos-incus-access";
+  # ProtectHome hides these directories from the unit.
+  hidden = path: lib.any (home: lib.hasPrefix "${home}/" "${toString path}/") [ "/home" "/root" "/run/user" ];
+  # The program refuses any other port when it starts.
+  hasPort = url:
+    let
+      parts = lib.splitString ":" (lib.removeSuffix "/" (lib.removePrefix "https://" url));
+      port = lib.last parts;
+      number = lib.toIntBase10 port;
+    in
+    lib.length parts == 1 || lib.hasSuffix "]" port
+    || builtins.match "[0-9]{1,5}" port != null && number >= 1 && number <= 65535;
   underVarLib = lib.hasPrefix "/var/lib/" cfg.stateDirectory;
 
   # The release reads all of its settings here, as a service and for the command.
@@ -57,7 +68,7 @@ in
     };
 
     url = mkOption {
-      type = types.strMatching "https://[^/?#@[:space:]]+/?";
+      type = types.addCheck (types.strMatching "https://[^/?#@[:space:]]+/?") hasPort;
       example = "https://127.0.0.1:8443";
       description = ''
         The HTTPS origin of Incus for the provider. The host sets `core.https_address` to it.
@@ -98,6 +109,10 @@ in
       {
         assertion = seedFile != null;
         message = "services.exos.incusAccess needs services.exos.seedFile, which has the key of the gateway that signs access lists.";
+      }
+      {
+        assertion = !hidden seedFile && !hidden cfg.stateDirectory;
+        message = "services.exos.incusAccess has no access to a seedFile or stateDirectory below /home, /root or /run/user.";
       }
     ];
 
