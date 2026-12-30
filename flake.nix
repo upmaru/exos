@@ -27,6 +27,9 @@
         router = import ./nix/tests/router.nix {
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         };
+        stop = import ./nix/tests/stop.nix {
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+        };
         service = import ./nix/tests/service.nix {
           inherit (self.packages.x86_64-linux) lua53 lua54;
           packageIndex = self.packages.x86_64-linux.package-index;

@@ -21,6 +21,9 @@ defmodule ExOS.Capability.Governance do
   alias ExOS.Policy.{Request, Store}
   alias ExOS.Providers.Writes
 
+  # Nobody knows what the policy grants, but it is kept and can be read again later.
+  @unreadable [:policy_unavailable, :policy_host_unknown]
+
   @type evidence :: %{optional(String.t()) => term()}
   @typedoc """
   What a provider resolved a call to. Only a write has a preview. `submission` is what is
@@ -97,7 +100,7 @@ defmodule ExOS.Capability.Governance do
   def named?(caller) do
     case Store.current() do
       {:ok, policy} -> Policy.named?(policy, Map.take(caller, [:gateway, :principal, :target]))
-      {:error, :policy_unavailable} -> raise Policy.UnavailableError
+      {:error, reason} when reason in @unreadable -> raise Policy.UnavailableError
       {:error, _} -> false
     end
   end
@@ -106,7 +109,8 @@ defmodule ExOS.Capability.Governance do
   Whether the active policy lets this caller read all activity on the target, under
   the signed `journal.read` scope. Host configuration can grant the same without it.
 
-  Raises `ExOS.Policy.UnavailableError` if the policy cannot be read. Answering `false`
+  Raises `ExOS.Policy.UnavailableError` if the policy cannot be read, or if a damaged seed
+  hides the host that it is for. Both can pass, and the policy is kept. Answering `false`
   would narrow the view of an operator, who would then miss events without noticing.
   """
   @spec operator_reader?(map()) :: boolean()
@@ -114,7 +118,7 @@ defmodule ExOS.Capability.Governance do
     "journal.read" in scopes and
       case Store.current() do
         {:ok, policy} -> Policy.operator_reader?(policy, principal, target)
-        {:error, :policy_unavailable} -> raise Policy.UnavailableError
+        {:error, reason} when reason in @unreadable -> raise Policy.UnavailableError
         {:error, _} -> false
       end
   end
@@ -139,7 +143,7 @@ defmodule ExOS.Capability.Governance do
         installation: installation(policy)
       }
     else
-      {:error, :policy_unavailable} -> raise Policy.UnavailableError
+      {:error, reason} when reason in @unreadable -> raise Policy.UnavailableError
       _ -> nil
     end
   end

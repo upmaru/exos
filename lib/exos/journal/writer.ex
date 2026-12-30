@@ -4,7 +4,8 @@ defmodule ExOS.Journal.Writer do
   each entry's hash depends on the previous one.
 
   Every failure, including this process being down, is reported as
-  `:journal_unavailable` so callers fail closed.
+  `:journal_unavailable` so callers fail closed. The log says which kind it was, without
+  any content.
 
   The writer checks the local caller is alive before starting work and again
   before returning from the transaction callback. Each job also carries two
@@ -80,7 +81,7 @@ defmodule ExOS.Journal.Writer do
     case :atomics.compare_exchange(decision, 1, @pending, @cancelled) do
       :ok ->
         _ = :gen_server.receive_response(request, 0)
-        {:error, :journal_unavailable}
+        refuse("the writer did not answer in time")
 
       @committing ->
         outcome(:gen_server.receive_response(request, :infinity))
@@ -88,17 +89,28 @@ defmodule ExOS.Journal.Writer do
   end
 
   defp outcome({:reply, result}), do: result
-  defp outcome({:error, _}), do: {:error, :journal_unavailable}
+  defp outcome({:error, _}), do: refuse("the writer is not running")
+
+  defp refuse(reason) do
+    Logger.error("Journal write refused: #{reason}")
+    {:error, :journal_unavailable}
+  end
 
   @impl true
   def init(:ok), do: {:ok, nil}
 
   @impl true
   def handle_call({:run, fun, start_by, commit_by, decision}, {caller, _}, state) do
-    if waiting?(caller, start_by) do
-      {:reply, transact(fun, caller, commit_by, decision), state}
-    else
-      {:reply, {:error, :journal_unavailable}, state}
+    cond do
+      waiting?(caller, start_by) ->
+        {:reply, transact(fun, caller, commit_by, decision), state}
+
+      alive?(caller) and :atomics.get(decision, 1) == @pending ->
+        {:reply, refuse("the writer was busy until its start deadline"), state}
+
+      # Nobody waits for the answer: the caller ended, or gave up and has logged that.
+      true ->
+        {:reply, {:error, :journal_unavailable}, state}
     end
   end
 
@@ -117,12 +129,25 @@ defmodule ExOS.Journal.Writer do
       # Log the exception type only: messages can quote statement parameters.
       Logger.error("Journal write failed with #{inspect(exception.__struct__)}")
       {:error, :journal_unavailable}
+  catch
+    # The pool exits a process that waits for a connection if the pool ends meanwhile. This
+    # process stays, because it would take all jobs behind this one with it.
+    :exit, reason ->
+      Logger.error("Journal write failed with an exit#{origin(reason)}")
+      {:error, :journal_unavailable}
   end
 
-  defp waiting?(caller, deadline) do
-    System.monotonic_time(:millisecond) < deadline and node(caller) == node() and
-      Process.alive?(caller)
-  end
+  # The arguments of the call can hold content.
+  defp origin({_, {module, function, arguments}})
+       when is_atom(module) and is_atom(function) and is_list(arguments),
+       do: " in #{inspect(module)}.#{function}"
+
+  defp origin(_), do: ""
+
+  defp waiting?(caller, deadline),
+    do: System.monotonic_time(:millisecond) < deadline and alive?(caller)
+
+  defp alive?(caller), do: node(caller) == node() and Process.alive?(caller)
 
   defp commit_if_waiting(value, caller, commit_by, decision) do
     if waiting?(caller, commit_by) and

@@ -4,6 +4,7 @@ let
   cfg = config.services.exos;
   key = cfg.checkpointKey;
   package = pkgs.callPackage ../package.nix {};
+  stop = import ./stop.nix { inherit pkgs; };
 
   publicDirectory = dirOf key.publicKeyFile;
   runtimeDirectory = lib.removePrefix "/run/" publicDirectory;
@@ -127,6 +128,27 @@ in
       '';
     };
 
+    policy = {
+      mode = lib.mkOption {
+        type = lib.types.nullOr (lib.types.enum [ "baseline" "standalone" ]);
+        default = null;
+        example = "baseline";
+        description = ''
+          The deployment policy mode of this host. The policy is for the host ID of the
+          seed, so hosts with the same configuration each have their own. Null means that
+          there is no policy, and ExOS refuses every governed operation. See
+          docs/deployment-policy.md.
+        '';
+      };
+
+      issuer = lib.mkOption {
+        type = lib.types.nullOr (lib.types.strMatching "[A-Za-z0-9._:@/+-]{1,256}");
+        default = null;
+        example = "macus";
+        description = "Who issues the baseline or the standalone policy of this host.";
+      };
+    };
+
     # Without a value ExOS uses its own default.
     journal = with lib.types.ints; {
       contentMiB = limit positive "Budget for sealed journal content, in MiB. The default is 1024.";
@@ -137,7 +159,12 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = lib.optionals key.create [
+    assertions = [
+      {
+        assertion = (cfg.policy.mode == null) == (cfg.policy.issuer == null);
+        message = "services.exos.policy needs both mode and issuer, or neither.";
+      }
+    ] ++ lib.optionals key.create [
       {
         assertion = cfg.checkpointKeyFile != null
           && lib.hasPrefix "/" cfg.checkpointKeyFile
@@ -213,8 +240,10 @@ in
         EXOS_JOURNAL_CONTENT_DAYS = cfg.journal.contentDays;
         EXOS_JOURNAL_METADATA_DAYS = cfg.journal.metadataDays;
         EXOS_JOURNAL_FREE_MIB = cfg.journal.freeMiB;
+        EXOS_POLICY_MODE = cfg.policy.mode;
+        EXOS_POLICY_ISSUER = cfg.policy.issuer;
       });
-      serviceConfig = {
+      serviceConfig = stop // {
         ExecStart = "${package}/bin/exos start";
         User = "exos";
         Group = "exos";

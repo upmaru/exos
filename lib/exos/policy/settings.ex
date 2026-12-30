@@ -10,6 +10,10 @@ defmodule ExOS.Policy.Settings do
         keys: %{"k1" => <<raw ML-DSA-65 public key>>},
         continuity: {MyContinuity, []}
 
+  `target` names the host that the policy is for. In `:baseline` and `:standalone` mode it
+  can be left out. `ExOS.Policy.Store` then takes the host ID of the seed. An enrollment
+  names its target itself.
+
   `generation` and `keys` are required in `:enrolled` mode and refused in the others.
   `continuity` is optional and only for `:enrolled`. See `ExOS.Policy.Continuity`.
   """
@@ -22,7 +26,7 @@ defmodule ExOS.Policy.Settings do
   @type t :: %__MODULE__{
           mode: ExOS.Policy.mode(),
           issuer: String.t(),
-          target: String.t(),
+          target: String.t() | nil,
           generation: non_neg_integer(),
           keys: %{String.t() => <<_::15_616>>},
           continuity: {module(), term()} | nil
@@ -32,13 +36,16 @@ defmodule ExOS.Policy.Settings do
   def parse(options) do
     settings = struct!(__MODULE__, options)
 
-    if matches?(settings.issuer, @principal) and matches?(settings.target, @identifier) and
+    if matches?(settings.issuer, @principal) and target?(settings) and
          mode?(settings),
        do: {:ok, settings},
        else: {:error, :policy_settings_invalid}
   rescue
     _ -> {:error, :policy_settings_invalid}
   end
+
+  defp target?(%{mode: mode, target: nil}), do: mode != :enrolled
+  defp target?(%{target: target}), do: matches?(target, @identifier)
 
   defp mode?(%{mode: :enrolled, generation: generation, keys: keys} = settings) do
     is_integer(generation) and generation > 0 and is_map(keys) and map_size(keys) > 0 and
