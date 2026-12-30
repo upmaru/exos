@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Lets the owner of a host say what is normal for one agent in one project, so that a person is asked only about creates that go beyond it, and nothing beyond what the host can safely give is made.
+Lets the owner of a host say what is normal for one agent in one namespace, so that a person is asked only about creates that go beyond it, and nothing beyond what the host can safely give is made.
 
 ## ADDED Requirements
 
@@ -11,7 +11,7 @@ Lets the owner of a host say what is normal for one agent in one project, so tha
 For a governed create that the active policy allows, ExOS SHALL come to one of three results:
 
 1. **Refused**, if it goes beyond what the host can safely give. ExOS SHALL ask nobody. The write SHALL end as `not_submitted` with the reason `capacity_exceeded`, which is added to the reasons of “Governed outcome stages”.
-2. **Approved by the normal**, if the policy lets a normal approve, the create is inside the active normal of this agent, project, operation and target, and nothing of it always asks.
+2. **Approved by the normal**, if the policy lets a normal approve, the create is inside the active normal of this agent, namespace, operation and target, and nothing of it always asks.
 3. **Asked**, in every other case. The request SHALL wait for a person as “Plan-bound approvals” says.
 
 A normal SHALL NOT allow anything that the policy does not allow.
@@ -38,7 +38,7 @@ A normal SHALL NOT allow anything that the policy does not allow.
 
 ### Requirement: Content of an approved normal
 
-A normal SHALL be a list of explicit limits: the images, instance types, profiles, networks, config keys and device types of one instance, its most CPUs, memory and disk, and the most instances, CPUs, memory and disk of the whole project. It SHALL hold for one agent of one gateway, one project, one operation and one target. It SHALL NOT list a restricted setting, a restricted device or a path of the host.
+A normal SHALL be a list of explicit limits: the images, instance types, profiles, networks, config keys and device types of one instance, its most CPUs, memory and disk, and the most instances, CPUs, memory and disk of the whole namespace. It SHALL hold for one agent of one gateway, one operation, one target and one namespace, which the contract of the operation declares. For Incus the namespace is the project. It SHALL NOT list a restricted setting, a restricted device or a path of the host.
 
 ExOS SHALL compare a create only with the active normal. It SHALL NOT use earlier approvals of any kind, a score or an average. Every part of a plan that the policy judges SHALL be compared.
 
@@ -54,7 +54,7 @@ ExOS SHALL compare a create only with the active normal. It SHALL NOT use earlie
 
 ### Requirement: Creates that always ask
 
-ExOS SHALL ask a person, also inside the normal, for a create with a restricted setting or device, a privileged container, a path of the host, or a setting whose value the preview does not show. It SHALL also ask if the project has an instance without a fixed limit, or if the machine would have less memory or disk free than the host wants to keep, or cannot say how much is free. The preview SHALL name every reason.
+ExOS SHALL ask a person, also inside the normal, for a create with a restricted setting or device, a privileged container, a path of the host, or a setting whose value the preview does not show. It SHALL also ask if the namespace has an instance without a fixed limit, or if the machine would have less memory or disk free than the host wants to keep, or cannot say how much is free. The preview SHALL name every reason.
 
 #### Scenario: Restricted setting inside the normal
 
@@ -70,9 +70,9 @@ ExOS SHALL ask a person, also inside the normal, for a create with a restricted 
 
 Only a principal whom the active baseline names as owner SHALL be able to set, change or withdraw a normal, with a decision on a waiting request or directly. No operation SHALL let an agent do it. ExOS SHALL NOT change a normal because of an automatic approval or an approval that was given once.
 
-A change SHALL name the revision that the owner saw. If another one is active, ExOS SHALL refuse it and change nothing. When an agent may no longer create in a project, ExOS SHALL withdraw its normal there in the transaction of the new policy.
+A change SHALL name the revision that the owner saw. If another one is active, ExOS SHALL refuse it and change nothing. When an agent may no longer create in a namespace, ExOS SHALL withdraw its normal there in the transaction of the new policy.
 
-A normal SHALL be stored in plain text, as a projection of journal entries that have its complete content, its project and the principal who set it. Its state SHALL change only through Eventful in the transaction of the entry.
+A normal SHALL be stored in plain text, as a projection of journal entries that have its complete content, its namespace and the principal who set it. Its state SHALL change only through Eventful in the transaction of the entry.
 
 #### Scenario: Agent tries to set a normal
 
@@ -91,7 +91,7 @@ A normal SHALL be stored in plain text, as a projection of journal entries that 
 
 ### Requirement: Decision with a new normal
 
-The decision on a waiting create MAY have, with `approve`, a complete new normal in the field `normal`. ExOS SHALL record both in one transaction, or neither. It SHALL take the agent, the project, the operation and the target from the request. Without the field an approval SHALL count once and change no normal.
+The decision on a waiting create MAY have, with `approve`, a complete new normal in the field `normal`. ExOS SHALL record both in one transaction, or neither. It SHALL take the agent, the namespace, the operation and the target from the request. Without the field an approval SHALL count once and change no normal.
 
 ExOS SHALL refuse the decision with `409 normal_not_possible` if the request has a setting that always asks or does not fit inside the new normal, and with `409 normal_changed` if the owner saw another revision. The request SHALL keep waiting in both cases.
 
@@ -119,9 +119,9 @@ ExOS SHALL record an approval by a normal with the principal `system:exos`, the 
 - **WHEN** an operator reader opens an execution that a normal approved
 - **THEN** it names the normal's revision and no person, and its preview can be opened like any other
 
-### Requirement: Total of a project under concurrent requests
+### Requirement: Total of a namespace under concurrent requests
 
-ExOS SHALL compare the total with every instance in the project, whoever made it, stopped ones included. It SHALL take the use from the provider again before each admission, also after a person approved, and SHALL reserve the size of each admitted create until its end. The check and the reservation SHALL be one transaction. A request that waits SHALL reserve nothing. Without a fresh answer of the provider ExOS SHALL admit nothing.
+ExOS SHALL compare the total with every instance in the namespace, whoever made it, stopped ones included. It SHALL take the use from the provider again before each admission, also after a person approved, and SHALL reserve the size of each admitted create until its end. The check and the reservation SHALL be one transaction. A request that waits SHALL reserve nothing. Without a fresh answer of the provider ExOS SHALL admit nothing.
 
 #### Scenario: Last place
 

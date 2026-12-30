@@ -32,6 +32,6 @@ A create needs one more thing that no packaged host can set: an entry in the hos
 ## Impact
 
 - `ExOS.Policy.Store`, `ExOS.Capability.Policy`, `config/runtime.exs` and the NixOS module. No new table and no new route.
-- The entries for projects use the field of [`record-journal-projects`](../record-journal-projects/proposal.md).
+- The entries for projects use the field `namespace` of [`record-journal-namespaces`](../record-journal-namespaces/proposal.md).
 - It needs the options for the policy mode, [upmaru/exos#138](https://github.com/upmaru/exos/pull/138).
 - It replaces one decision of `add-governed-incus-providers` for `baseline` mode, see [choice 1](design.md#what-the-owner-chooses).

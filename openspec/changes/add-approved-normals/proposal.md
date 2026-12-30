@@ -8,7 +8,7 @@ The owner of a host should be able to say once what is normal for one agent in o
 
 ## What Changes
 
-- **An approved normal:** explicit limits for one agent in one project. They cover the images, the CPUs, memory and disk of one container, the networks, and a total for the project. Only the owner sets or changes it.
+- **An approved normal:** explicit limits for one agent in one namespace, which for Incus is a project. They cover the images, the CPUs, memory and disk of one container, the networks, and a total for the project. Only the owner sets or changes it.
 - **Three results for a create.** Inside the normal it is approved automatically, recorded and visible. Above it, the owner is asked and sees exactly what differs. Above what the host can safely give, it is refused.
 - **Three answers of the owner:** deny, approve once, or approve and make this the new normal.
 - **Some things always ask,** also inside the normal: restricted settings, privileged containers, paths of the host, and settings whose value the owner cannot see.
@@ -37,4 +37,4 @@ The owner of a host should be able to say once what is normal for one agent in o
 - `ExOS.Policy`, the approvals and the admission of governed writes, the journal's projections, one route for the owner, and a new optional field in the decision.
 - `opsmaru_incus` reports the size of disks and the amounts of an existing instance. `exos-incus` reports what the projects use. Both are changes of their own.
 - It changes a rule of [`add-governed-incus-providers`](../add-governed-incus-providers/design.md): that every create needs an approval by a person.
-- It needs [`record-journal-projects`](../record-journal-projects/proposal.md) and [`deliver-deployment-policy`](../deliver-deployment-policy/proposal.md).
+- It needs [`record-journal-namespaces`](../record-journal-namespaces/proposal.md) and [`deliver-deployment-policy`](../deliver-deployment-policy/proposal.md).

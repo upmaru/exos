@@ -56,7 +56,7 @@ ExOS SHALL NOT lift a stop because of an unreliable clock when it finds the docu
 
 ### Requirement: Projects opened and closed in the journal
 
-When a policy document becomes active, ExOS SHALL record in the same transaction one entry for each project that the new baseline opens or closes, and one for each project in which the owner grants allow something to other principals than before. Each SHALL name the project in its own field. An entry about access SHALL name the principals that were added and removed, at most 32 of each, with the number of the others. The entry for owner grants SHALL have the owner who signed them as principal.
+When a policy document becomes active, ExOS SHALL record in the same transaction one entry for each target and project that the new baseline opens or closes, and one for each in which the owner grants allow something to other principals than before. Each SHALL have the project as its namespace. An entry about access SHALL name the principals that were added and removed, at most 32 of each, with the number of the others. The entry for owner grants SHALL have the owner who signed them as principal.
 
 #### Scenario: Project for one agent
 

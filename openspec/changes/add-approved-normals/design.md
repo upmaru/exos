@@ -2,6 +2,8 @@
 
 **Status: proposed.** Merging this plan accepts the recommendations below. Nothing of it was run.
 
+**A word first:** ExOS core binds a normal to a [`namespace`](../record-journal-namespaces/design.md). For Incus that is a project. The table for the owner says "project", because that is what they see.
+
 ## What the owner chooses
 
 | # | Question | Recommendation | What it costs |
@@ -32,18 +34,19 @@
 {
   "format": "exos-normal/1",
   "gateway": "macus", "principal": "agent:build", "target": "tgt_7c1f9e",
-  "operation": "incus_instance_create", "project": "web", "revision": 3,
+  "operation": "incus_instance_create", "namespace": "web", "revision": 3,
   "instance": {
     "images": [{"remote": "local", "fingerprint": "…"}],
     "instance_types": ["container"], "profiles": ["default"], "networks": ["incusbr0"],
     "config_keys": ["limits.cpu", "limits.memory"], "device_types": ["disk", "nic"],
     "limits": {"cpu": 2, "memory_bytes": 1073741824, "disk_bytes": 2147483648}
   },
-  "project_total": {"instances": 4, "cpu": 8, "memory_bytes": 4294967296, "disk_bytes": 8589934592}
+  "namespace_total": {"instances": 4, "cpu": 8, "memory_bytes": 4294967296, "disk_bytes": 8589934592}
 }
 ```
 
-- **One for each agent, project, operation and target.** Two agents in one project have two normals. The total of each counts the whole project, not only what that agent made.
+- **One for each agent, namespace, operation and target.** Two agents in one namespace have two normals. The total of each counts the whole namespace, not only what that agent made.
+- **Why the namespace and not the policy's `projects`:** a normal, the execution and their entries in the journal then have the same key, and another provider can use normals without a new record. The operation's contract says which input it is. What a normal limits, such as images and networks, has the words of the policy, because it is compared with the same plan.
 - **`instance` has every part that the policy knows,** also profiles, config keys and device types. Otherwise a create could be approved automatically although it has a part that the owner never saw.
 - **`limits` are the most for one instance.** Less is always inside.
 - **It cannot list** a restricted setting, a restricted device or a host path. ExOS refuses such a normal.
@@ -57,10 +60,10 @@ ExOS cannot compare with an earlier approval. Its preview is sealed for the gate
 | --- | --- |
 | One revision of a normal | `active` → `replaced`; `active` → `withdrawn` |
 
-- **The journal is the source.** Setting a normal is an entry of the kind `normal` with the complete document in its metadata and the project in its field. The table is a projection of these entries, as for executions and approvals. It changes only through Eventful in the transaction that writes the entry, and there is no table of events. Replay restores it. When old entries are removed, the snapshot keeps the active revisions.
+- **The journal is the source.** Setting a normal is an entry of the kind `normal` with the complete document in its metadata and the namespace in its field. The table is a projection of these entries, as for executions and approvals. It changes only through Eventful in the transaction that writes the entry, and there is no table of events. Replay restores it. When old entries are removed, the snapshot keeps the active revisions.
 - **The entry names who set it,** always a person who may, and the execution if it came with a decision.
 - **It has no passwords.** It lists the names of settings and never a value other than the three amounts.
-- At most one revision is active for each agent, project, operation and target. The database refuses a second.
+- At most one revision is active for each agent, namespace, operation and target. The database refuses a second.
 
 ### 3. Who can set one
 
@@ -83,13 +86,13 @@ A create is inside if all of this is true:
 
 1. Each image, type, profile, network, config key and device type of the plan is in the normal's list.
 2. CPUs, memory and disk are each stated and at most the limit for one instance.
-3. The project's use with this create is at most each number of the total.
+3. The use of the namespace with this create is at most each number of the total.
 
 **What always asks,** also inside the normal:
 
 - a restricted setting or device, which includes every privileged container, and a path of the host,
 - a setting whose value the preview does not show, such as `cloud-init.user-data`: the owner has agreed to a name, and the value can be another one each time,
-- an instance in the project whose size has no fixed limit, because then nobody knows the total,
+- an instance in the namespace whose size has no fixed limit, because then nobody knows the total,
 - too little free memory or disk at this moment (choice 5).
 
 The result goes into the sealed preview beside the part of the provider, and `plan_sha256` covers it:
@@ -101,23 +104,23 @@ The result goes into the sealed preview beside the part of the provider, and `pl
   "asks_because": ["above_normal"],
   "differs": [
     {"field": "instance.limits.memory_bytes", "normal": 1073741824, "request": 2147483648},
-    {"field": "project_total.instances", "normal": 4, "request": 5}
+    {"field": "namespace_total.instances", "normal": 4, "request": 5}
   ],
   "use": {"instances": 4, "cpu": 8, "memory_bytes": 4294967296, "disk_bytes": 8589934592},
-  "suggested": {"instance": {}, "project_total": {}}
+  "suggested": {"instance": {}, "namespace_total": {}}
 }
 ```
 
 - `normal` is `null` if there is none, and `asks_because` then has `no_normal`. The others are `above_normal`, `restricted`, `hidden_value`, `unlimited_instance`, `low_memory`, `low_disk` and `automatic_off`.
 - `suggested` is the smallest normal that covers the active one and this request. The example leaves its content out. The host may show larger totals, and the owner decides.
 
-### 5. The use of the projects
+### 5. The use of the namespaces
 
-The provider answers what its projects use. ExOS core knows nothing of Incus.
+The provider answers what its namespaces use, which for Incus are its projects. ExOS core knows nothing of Incus.
 
 ```json
 {
-  "projects": {"web": {"instances": 4, "running": 3, "cpu": 8, "memory_bytes": 4294967296,
+  "namespaces": {"web": {"instances": 4, "running": 3, "cpu": 8, "memory_bytes": 4294967296,
     "memory_running_bytes": 3221225472, "disk_bytes": 8589934592, "unlimited": 0}},
   "free": {"memory_bytes": 1932735283, "disk_bytes": 21474836480}
 }
@@ -136,7 +139,7 @@ The provider answers what its projects use. ExOS core knows nothing of Incus.
 
 ```json
 { "step_id": "create", "plan_sha256": "9c1f…", "decision": "approve",
-  "normal": { "base_revision": 3, "instance": {}, "project_total": {} } }
+  "normal": { "base_revision": 3, "instance": {}, "namespace_total": {} } }
 ```
 
 | The owner's choice | Body |
@@ -145,7 +148,7 @@ The provider answers what its projects use. ExOS core knows nothing of Incus.
 | Approve once | `approve` without `normal`. The normal stays as it is |
 | Approve, and this is the new normal | `approve` with the complete `normal` that the owner saw |
 
-ExOS records the decision and the new normal in one transaction. The agent, project, operation and target come from the request and not from the body.
+ExOS records the decision and the new normal in one transaction. The agent, namespace, operation and target come from the request and not from the body.
 
 | Case, after those that exist already | Answer |
 | --- | --- |

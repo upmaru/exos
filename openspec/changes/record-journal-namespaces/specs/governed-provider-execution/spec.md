@@ -1,12 +1,33 @@
 # Spec Delta
 
+## ADDED Requirements
+
+### Requirement: Namespace declared by the contract
+
+The contract of every operation SHALL say which field of its input is the namespace, or that it has none. The field SHALL be a string at the top level of the input and one of those that select a protected resource. A contract with the input `project` SHALL declare that field, so that the policy and the journal mean the same. A governed write SHALL have a namespace. ExOS SHALL refuse a contract that breaks one of these rules, and SHALL NOT guess the field from its name.
+
+#### Scenario: Incus provider
+
+- **WHEN** ExOS activates a provider whose create declares `project` as its namespace
+- **THEN** the entries of a create in `web` have the namespace `web`
+
+#### Scenario: Provider with another word
+
+- **WHEN** the contract of another provider's read declares the field `site`
+- **THEN** its entries have the value of `site` as their namespace, without a change in ExOS core
+
+#### Scenario: Declaration that does not match
+
+- **WHEN** a contract has the input `project` and declares another field
+- **THEN** the provider does not become active
+
 ## MODIFIED Requirements
 
 ### Requirement: Approvers named by the policy
 
 For governed writes the active policy alone SHALL name approvers. ExOS SHALL NOT need or use an approval entry in the host configuration for them. Operations of ExOS core SHALL keep that entry.
 
-With the signed scope `approvals.decide`, an approver whom the policy names SHALL receive a pending request of another principal in the feed and the snapshot, and SHALL be able to read the sealed preview at its sequence without `journal.content.read`. This SHALL hold only while they can decide it, and SHALL open no other entry or content. ExOS SHALL match a request to the approver's projects by the project of its journal entry, also after a restart. A change of the policy SHALL count as a change of read grants.
+With the signed scope `approvals.decide`, an approver whom the policy names SHALL receive a pending request of another principal in the feed and the snapshot, and SHALL be able to read the sealed preview at its sequence without `journal.content.read`. This SHALL hold only while they can decide it, and SHALL open no other entry or content. ExOS SHALL match a request to the approver's projects by the target and the namespace of its journal entry, also after a restart. A change of the policy SHALL count as a change of read grants.
 
 If the active policy names no principal other than the requester as approver for the target, operation and project, ExOS SHALL NOT record an approval request. The write SHALL end at once as `not_submitted` with the reason `not_permitted`, and nothing that the submitter can read SHALL say that an approver is missing. ExOS SHALL record that cause in the journal for an operator reader. It SHALL decide this in the transaction that would record the request.
 
