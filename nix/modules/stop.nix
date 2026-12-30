@@ -1,6 +1,6 @@
 { pkgs }:
 
-# How systemd stops a release: ExOS itself and each provider.
+# How systemd stops a release: ExOS itself, each provider and the Incus access program.
 #
 # Erlang drops a SIGTERM that arrives before its kernel application runs, and a release first
 # loads all of its modules. systemd sends only one, so the release would run on until systemd

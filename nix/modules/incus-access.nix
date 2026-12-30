@@ -8,6 +8,7 @@ let
   cfg = config.services.exos.incusAccess;
   inherit (config.services.exos) seedFile;
   provider = config.services.exos.providers.exos-incus;
+  stop = import ./stop.nix { inherit pkgs; };
 
   runtimeDirectory = "/run/exos-incus-access";
   underVarLib = lib.hasPrefix "/var/lib/" cfg.stateDirectory;
@@ -123,7 +124,7 @@ in
           RequiresMountsFor = [ cfg.stateDirectory ];
         };
         environment = environment // { RELEASE_TMP = "/tmp"; };
-        serviceConfig = {
+        serviceConfig = stop // {
           ExecStart = "${cfg.package}/bin/exos_incus_access start";
           Restart = "on-failure";
           RestartSec = "2s";
