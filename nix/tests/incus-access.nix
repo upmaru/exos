@@ -192,9 +192,9 @@ pkgs.testers.runNixOSTest {
             paths += [f"{kind}?recursion=1&project={project}" for kind in ["instances", "images", "profiles"]]
         return {path: json.loads(machine.succeed(f"incus query {shlex.quote('/1.0/' + path)}")) for path in paths}
 
-    def ask(route, body, digest=""):
+    def ask(route, body, *digest):
         return json.loads(machine.succeed(
-            f"runuser -u exos -- ${ask} {provider} /provider/{route} {shlex.join([json.dumps(body), digest])}"
+            f"runuser -u exos -- ${ask} {provider} /provider/{route} {shlex.join([json.dumps(body), *digest])}"
         ))
 
     def plan(name):
@@ -543,12 +543,12 @@ pkgs.testers.runNixOSTest {
         operation = start_create("closing")
         t.assertEqual(hand_over(revision=10, generation=5, projects=["more"])["projects"], ["more"])
         t.assertIn("error", instances("agents"))
-        # The provider that follows it may also be another run.
-        machine.succeed("systemctl restart exos-incus")
-        wait_for_provider(fingerprint)
         # One that was admitted before and arrives now is not sent.
         refused = ask("submissions", *late)["receipt"]
         t.assertEqual((refused["stage"], refused["error"]["kind"]), ("not_submitted", "project_not_allowed"))
+        # The provider that follows it may also be another run.
+        machine.succeed("systemctl restart exos-incus")
+        wait_for_provider(fingerprint)
         thaw("closing", operation)
         machine.fail("incus query '/1.0/instances/late?project=agents'")
 
