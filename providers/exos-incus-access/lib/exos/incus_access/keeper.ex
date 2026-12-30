@@ -322,7 +322,10 @@ defmodule ExOS.IncusAccess.Keeper do
 
     # Nobody knows what Incus made of the last request.
     known = %{state.known | projects: nil}
-    finish(%{state | reason: reason, detail: detail, known: known}, state.options.retry)
+    state = %{state | reason: reason, detail: detail, known: known}
+    # A pass closes everything before it ends with this one.
+    state = if reason == :state_damaged, do: %{state | projects: [], skipped: []}, else: state
+    finish(state, state.options.retry)
   end
 
   defp ended({:ok, found}, _, state) do

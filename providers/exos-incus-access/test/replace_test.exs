@@ -691,6 +691,79 @@ defmodule ExOS.IncusAccess.ReplaceTest do
     end
   end
 
+  describe "if nothing can be written below the runtime directory, every project is closed:" do
+    for what <- [:first_list, :replacement, :two_replacements, :damaged_record, :start_over],
+        how <- [:announcement, :all] do
+      test "#{what}, #{how}", %{m: m} do
+        m = if unquote(what) == :first_list, do: start(m), else: ready(m)
+        block(m, unquote(how))
+        Incus.requests(m.incus)
+
+        log =
+          capture_log(fn ->
+            change(m, unquote(what))
+            closed!(m, unquote(how))
+          end)
+
+        assert log =~ "Could not write below the runtime directory"
+        refute log =~ "change by hand"
+
+        unblock(m, unquote(how))
+        # The number of the generation is that of the last list or the next one.
+        generation = Map.get(%{first_list: 1, two_replacements: 3}, unquote(what), 2)
+
+        assert {:ok, %{state: "ready"}} =
+                 put(m, %{"revision" => 11 + generation, "generation" => generation})
+
+        whole!(m, generation)
+      end
+    end
+
+    # A directory in the place of the file, which nobody removed yet.
+    defp block(m, :announcement) do
+      changed = Path.join(m.options.runtime, "changed")
+      File.rm(changed)
+      File.mkdir!(changed)
+    end
+
+    defp block(m, :all), do: File.chmod!(m.options.runtime, 0o500)
+    defp unblock(m, :announcement), do: File.rmdir!(Path.join(m.options.runtime, "changed"))
+    defp unblock(m, :all), do: File.chmod!(m.options.runtime, 0o700)
+
+    defp change(m, :first_list), do: put(m)
+    defp change(m, :replacement), do: put(m, @next)
+
+    # The first of the two never reaches Incus, so the present entry is that of the oldest.
+    defp change(m, :two_replacements) do
+      Incus.hook(m.incus, fn _, _ -> :lost end)
+      assert {:ok, %{reason: :incus_unavailable}} = put(m, @next)
+      Incus.hook(m.incus, fn _, _ -> :ok end)
+      put(m, %{"revision" => 14, "generation" => 3})
+    end
+
+    defp change(m, :damaged_record) do
+      damage(m, "record.json")
+      compare(m)
+    end
+
+    defp change(m, :start_over) do
+      damage(m, "record.json")
+      put(m, @next)
+    end
+
+    # Now and after the next comparison.
+    defp closed!(m, how) do
+      assert %{state: "refused", reason: :state_damaged, projects: [], skipped: []} = status(m)
+      assert Enum.all?(entries(m), &(&1["projects"] == [] and &1["restricted"]))
+      Incus.requests(m.incus)
+
+      assert %{reason: :state_damaged, projects: []} = compare(m)
+      assert Enum.all?(entries(m), &(&1["projects"] == []))
+      # A change that waits for its announcement opens nothing in between.
+      if how == :announcement, do: assert(Incus.writes(m.incus) == [])
+    end
+  end
+
   test "a list is answered in time with the state so far", %{m: m} do
     m = m |> ready() |> restart(:program, %{answer: 1})
     test = self()

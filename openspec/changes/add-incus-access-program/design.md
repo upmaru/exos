@@ -167,7 +167,7 @@ The states have to be stored. Incus alone cannot tell an entry that was never ad
 - If the record cannot be read, the program removes the entries whose names it knows from the directories, then the record and the pairs, and starts over. The generation has to be higher than every one in the names of the directories. If there are none, it has to be higher than that of the first list that arrived with the damage.
 - A state directory that others can use is for root to repair. Nothing in it is changed.
 
-If the disk takes nothing, a list still counts until the next start of the machine, so that it can close a project. If it asks for a higher generation, the old certificate covers nothing, and the reason is `state_damaged`.
+If the disk takes nothing, a list still counts until the next start of the machine, so that it can close a project. If it asks for a higher generation, the old certificate covers nothing, and the reason is `state_damaged`. The same holds if the program cannot write what the provider needs below `/run`.
 
 If everything is gone, the program no longer knows its old entry. It cannot guess, so the old entry stays until a list names its fingerprint in `revoked`. A host that keeps the fingerprints it has seen, as Macus will, sends that with the next list.
 
