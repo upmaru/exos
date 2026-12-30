@@ -4,7 +4,7 @@
 
 The program is in [`providers/exos-incus-access`](../providers/exos-incus-access). Its [design](../openspec/changes/add-incus-access-program/design.md) gives the reasons for what follows.
 
-**Status.** Tested against a scripted Incus. The NixOS test runs it with a real one, but does not yet cover every case of a real Incus. No host uses it yet.
+**Status.** Tested against a scripted Incus, and in the NixOS test with a real one, Incus 7.0.2. No host uses it yet.
 
 ## Turn it on
 

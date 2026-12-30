@@ -2,7 +2,7 @@
 
 **Status: accepted.** The owner merged the plan unchanged on 2026-12-29 ([upmaru/exos#130](https://github.com/upmaru/exos/pull/130)). The part of Macus is [a change of its own](https://github.com/upmaru/macus/pull/182).
 
-What this says about Incus was read in the source of [7.0.1](https://github.com/lxc/incus/tree/v7.0.1), not run. Task 3.2 checks it against a real Incus.
+What this says about Incus was read in the source of [7.0.1](https://github.com/lxc/incus/tree/v7.0.1). Task 3.2 then checked it against a real Incus 7.0.2, and corrected what was different.
 
 ## What the owner accepted
 
@@ -286,7 +286,7 @@ Not planned here in detail. Listed so that this design does not stand in its way
 ## Risks
 
 - **A new service with administrator's access.** That is the price of keeping it out of core and the provider. It has two requests, both for root only, and one of them needs a signature.
-- **Facts read and not run.** If a real Incus behaves differently in task 3.2, the design changes before a host uses it.
+- **Another version of Incus can behave differently**, as 7.0.2 did after 7.0.1. The NixOS test runs with the Incus of the pinned packages, so it shows that when they change.
 - **Up to a minute** in which a change by hand or an exchanged certificate holds. The projects stay limited by their own restrictions in that time.
 - **The gateway's key now signs two things.** Whoever has it could ask for creates before, and can now also open restricted projects. On Macus both belong to the same owner and the same program. The owner's approval of creates by agents is checked by core and does not depend on it.
 - **systemd and a current pair behind one path.** The provider's credentials need a fixed path while pairs change. Task 2.1 tests that systemd reads the new one after a replacement.
