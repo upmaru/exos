@@ -89,6 +89,22 @@ defmodule ExOS.Policy.Delivery do
 
   defp trusted(_, _, _), do: @unreadable
 
+  @doc """
+  What tells the present file from one that replaced it, at `now` in Unix milliseconds.
+
+  The times of a file are in whole seconds, and a file system gives the inode of a removed
+  file to the next one. So two files of one second can look the same. A file from about now
+  therefore has no mark yet, and the next look reads it again.
+  """
+  @spec mark(Path.t(), integer()) :: term() | nil
+  def mark(path, now) do
+    case File.lstat(path, time: :posix) do
+      {:ok, %{ctime: changed}} when abs(changed - div(now, 1000)) <= 1 -> nil
+      {:ok, stat} -> Map.take(stat, [:major_device, :inode, :type, :size, :mtime, :ctime])
+      {:error, reason} -> reason
+    end
+  end
+
   # One byte more than the limit is enough to know that the file is too large.
   defp collect(file, bytes) do
     limit = Document.max_bytes()
