@@ -12,17 +12,16 @@ defmodule ExOS.Providers.WritesTest do
 
   setup do
     [{_, create}] = operations()
-    read = Map.merge(create, ProviderFixture.read())
-    everywhere = Map.merge(create, ProviderFixture.input(%{"type" => "string"}))
-    others = [{"instance_read", read}, {"host_write", everywhere}]
-    provider = scripted(operations: operations() ++ others)
+    read = ProviderFixture.read() |> Map.merge(create)
+    provider = scripted(operations: operations() ++ [{"instance_read", read}])
     {:ok, {descriptor, write}} = Writes.resolve(host_id(), operation())
     {:ok, provider: provider, descriptor: descriptor, write: write}
   end
 
   test "a write is governed, needs an approval and acts in one project", c do
     assert %{governed: true, effects: :destructive, approval: :required} = c.descriptor
-    assert %{resource_fields: ["project"], idempotent: false} = c.descriptor
+    assert %{resource_fields: ["project"], namespace_field: "project"} = c.descriptor
+    refute c.descriptor.idempotent
     assert [{descriptor, _}] = Writes.active(host_id())
     assert descriptor == c.descriptor
     assert Writes.resolve("other", operation()) == :error
@@ -31,12 +30,9 @@ defmodule ExOS.Providers.WritesTest do
     assert Writes.active("other") == []
   end
 
-  test "an operation with the mark of a read, or without a project, is no write", _ do
-    for other <- ["instance_read", "host_write"] do
-      assert {:ok, _, _} = ExOS.Providers.resolve(host_id(), other)
-      assert Writes.resolve(host_id(), other) == :error
-    end
-
+  test "an operation with the mark of a read is no write", _ do
+    assert {:ok, _, _} = ExOS.Providers.resolve(host_id(), "instance_read")
+    assert Writes.resolve(host_id(), "instance_read") == :error
     assert [{%{operation_id: "incus_instance_create"}, _}] = Writes.active(host_id())
   end
 

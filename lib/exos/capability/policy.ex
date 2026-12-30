@@ -4,7 +4,7 @@ defmodule ExOS.Capability.Policy do
   for a single grant. Never combine permissions or fields from different grants.
 
   A governed write has another kind of entry, for a gateway, target, operation, contract
-  version and project. It names no caller, because the deployment policy does.
+  version and namespace. It names no caller, because the deployment policy does.
   """
 
   alias ExOS.{Capability, Dispatcher}
@@ -32,10 +32,10 @@ defmodule ExOS.Capability.Policy do
   defp host_bindings(caller, %{governed: true, effects: :destructive} = descriptor, Dispatcher) do
     with {:ok, %{gateway: gateway, target: target}} <- identity(caller),
          key = {gateway, target, descriptor.operation_id, descriptor.contract_version},
-         %{^key => projects} when length(projects) in 1..64 <-
+         %{^key => namespaces} when length(namespaces) in 1..64 <-
            Application.get_env(:exos, Governance, %{}) do
-      for project <- projects,
-          resources = %{"project" => project},
+      for namespace <- namespaces,
+          resources = %{descriptor.namespace_field => namespace},
           valid_binding?(resources, descriptor),
           do: resources
     else

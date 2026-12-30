@@ -33,6 +33,7 @@ defmodule ExOS.Journal.EntryContentTest do
         description: "Run a command in the selected profile.",
         permissions: ["fixture.command"],
         resource_fields: ["profile"],
+        namespace_field: nil,
         input_schema: object(%{"profile" => text, "stdin" => text}),
         result_schema: object(Map.put(output, "exit_status", %{"type" => "integer"})),
         effects: Application.get_env(:exos, __MODULE__, :read_only),

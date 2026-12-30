@@ -136,6 +136,9 @@ defmodule ExOS.Providers.EnabledSetTest do
     end
 
     test "are refused for one contract that breaks core's rules", %{root: root} do
+      long = ProviderFixture.input(%{"type" => "string", "pattern" => String.duplicate("a", 257)})
+      too_long = Map.merge(ProviderFixture.read(), long)
+
       for {id, marks} <- [
             # IDs with a dot belong to ExOS.
             {"thing.get", ProviderFixture.read()},
@@ -147,12 +150,64 @@ defmodule ExOS.Providers.EnabledSetTest do
             {"thing_get", Map.put(ProviderFixture.read(), "x-tama-destructive", true)},
             {"thing_get", %{"x-tama-scopes" => ["Thing.Use"]}},
             # Valid for the profile, but longer than core accepts.
-            {"thing_get", ProviderFixture.input(%{"pattern" => String.duplicate("a", 257)})}
+            {"thing_get", too_long}
           ] do
         ProviderFixture.enable(root, @id, operations: [{"thing_ok", %{}}, {id, marks}])
         {:ok, entry} = entry(root)
         assert {marks, {:error, {:invalid_contract, id}}} == {marks, Bundle.load(entry)}
       end
+    end
+
+    test "are refused for a namespace that is not declared as it has to be", %{root: root} do
+      text = %{"type" => "string"}
+      number = %{"type" => "integer"}
+      inner = %{"type" => "object", "properties" => %{"site" => text}}
+      input = &ProviderFixture.input(&1, [], &2)
+      write = & &1
+      read = &Map.merge(ProviderFixture.read(), &1)
+
+      load = fn marks ->
+        ProviderFixture.enable(root, @id, operations: [{"thing_get", marks}])
+        {:ok, entry} = entry(root)
+        Bundle.load(entry)
+      end
+
+      for kind <- [read, write], field <- ["project", "site"] do
+        assert {:ok, bundle} = load.(kind.(input.(%{field => text}, field)))
+        assert bundle.contracts["thing_get"].namespace_field == field
+      end
+
+      assert {:ok, bundle} = load.(read.(input.(%{"site" => text}, nil)))
+      assert bundle.contracts["thing_get"].namespace_field == nil
+
+      # A write has to have one.
+      refused = [write.(input.(%{"site" => text}, nil))]
+
+      refused =
+        refused ++
+          for kind <- [read, write],
+              {properties, field} <- [
+                # Not there, no name, no string, or not at the top level.
+                {%{"site" => text}, "other"},
+                {%{"site" => text}, 1},
+                {%{"site" => text}, ["site"]},
+                {%{"site" => number}, "site"},
+                {%{"project" => number}, "project"},
+                {%{"site" => %{"type" => ["string", "null"]}}, "site"},
+                {%{"site" => true}, "site"},
+                {%{"where" => inner}, "site"},
+                # An input `project` is always the namespace, whatever its type.
+                {%{"project" => text}, nil},
+                {%{"project" => text, "site" => text}, "site"},
+                {%{"project" => number}, nil}
+              ],
+              do: kind.(input.(properties, field))
+
+      # Without a declaration nobody knows.
+      missing = for kind <- [read, write], do: kind.(input.(%{"site" => text}, :missing))
+
+      for marks <- refused ++ missing,
+          do: assert({marks, {:error, {:invalid_contract, "thing_get"}}} == {marks, load.(marks)})
     end
   end
 end

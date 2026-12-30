@@ -8,7 +8,8 @@ defmodule ExOS.Policy.Request do
   something the operation does not touch.
 
     * `namespace` is the part of the target that the operation acts in. Core gives the
-      name no meaning. For Incus it is the project, from the input property `project`.
+      name no meaning. The contract declares which field of the input has it. For Incus it
+      is `project`.
     * `scopes` are the caller's verified scopes and `required_scopes` those the
       operation declares.
     * `image` holds the full fingerprint and the remote name. An image already in

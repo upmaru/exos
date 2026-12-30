@@ -26,6 +26,7 @@ defmodule ExOS.Environment.Describe do
           "operations" => Environment.identifiers()
         }),
       resource_fields: ["environment"],
+      namespace_field: nil,
       permissions: ["environment.read"],
       effects: :read_only,
       approval: :none,

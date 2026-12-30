@@ -57,6 +57,7 @@ defmodule CatalogComparison do
       description: description,
       usage: usage,
       resource_fields: [resource],
+      namespace_field: nil,
       permissions: [base],
       failure_codes: [:failed],
       effects: if(destructive, do: :destructive, else: :read_only),

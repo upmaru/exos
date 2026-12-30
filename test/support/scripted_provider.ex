@@ -2,7 +2,7 @@ defmodule ExOS.ScriptedProvider do
   @moduledoc """
   A provider with a create, as a script. It keeps receipts like the SDK does and creates
   nothing. Each contact arrives at the test as `{:planned, body}`,
-  `{:submitted, body, headers}` or `{:asked, receipt_id}`.
+  `{:submitted, body, headers}`, `{:asked, receipt_id}` or `{:read, body}`.
   """
   import ExOS.DataCase, only: [between_queries: 1]
   import ExOS.GatewayFixtures, only: [host_id: 0]
@@ -164,6 +164,7 @@ defmodule ExOS.ScriptedProvider do
        %{
          "requestBody" => %{"required" => true, "content" => content},
          "description" => "Create an instance.",
+         "x-exos-namespace" => "project",
          "x-tama-scopes" => ["incus.write"]
        }}
     ]
@@ -190,6 +191,12 @@ defmodule ExOS.ScriptedProvider do
          "preview" => preview(input, state.effects)
        }}
     )
+  end
+
+  defp answer(%{request_path: "/provider/reads"} = conn, state, _, _) do
+    {:ok, bytes, _} = Plug.Conn.read_body(conn)
+    send(state.test, {:read, Jason.decode!(bytes)})
+    {200, %{"result" => %{"item" => "marked-item"}}}
   end
 
   # Only the first submission of a step claims it. A refusal leaves no receipt, because

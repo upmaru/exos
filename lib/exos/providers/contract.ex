@@ -8,6 +8,8 @@ defmodule ExOS.Providers.Contract do
       never take the place of a capability of ExOS.
     * The schemas are full JSON Schemas, within the limits of `ExOS.Providers.Schema`.
     * A read declares its largest result, up to 256 KiB.
+    * Every operation declares with `x-exos-namespace` which field of its input is the
+      namespace that the policy decides with, or `null` for none. Only a read can have none.
   """
   alias ExOS.Capability
   alias ExOS.Providers.Schema
@@ -28,6 +30,7 @@ defmodule ExOS.Providers.Contract do
     :max_result_bytes,
     :input_schema,
     :result_schema,
+    :namespace_field,
     :input,
     :result
   ]
@@ -49,6 +52,7 @@ defmodule ExOS.Providers.Contract do
           max_result_bytes: pos_integer() | nil,
           input_schema: map(),
           result_schema: map(),
+          namespace_field: String.t() | nil,
           input: Schema.t(),
           result: Schema.t()
         }
@@ -62,6 +66,7 @@ defmodule ExOS.Providers.Contract do
          true <- is_binary(version) and Regex.match?(~r/\A[A-Za-z0-9._:-]{1,128}\z/, version),
          true <- Capability.permissions?(operation.scopes),
          {:ok, effects, max} <- effects(operation),
+         {:ok, namespace} <- namespace(operation, effects),
          {:ok, input} <- Schema.compile(operation.input_schema),
          {:ok, result} <- Schema.compile(operation.success_schema) do
       {:ok,
@@ -76,6 +81,7 @@ defmodule ExOS.Providers.Contract do
          max_result_bytes: max,
          input_schema: operation.input_schema,
          result_schema: operation.success_schema,
+         namespace_field: namespace,
          input: input,
          result: result
        }}
@@ -84,13 +90,25 @@ defmodule ExOS.Providers.Contract do
     end
   end
 
-  @doc "Checks the size of an input, then whether it fits the contract."
+  @doc """
+  Checks the name of the namespace and the size of an input, then whether it fits the
+  contract. A schema can allow properties that it does not list. So an input `project` that
+  the contract does not declare is refused here, because the policy would not see it.
+  """
   @spec check_input(t(), term()) :: :ok | {:error, :invalid_input}
   def check_input(contract, input) do
-    if Schema.accepts?(contract.input, input, @max_value),
-      do: :ok,
-      else: {:error, :invalid_input}
+    if namespace?(contract.namespace_field, input) and
+         Schema.accepts?(contract.input, input, @max_value),
+       do: :ok,
+       else: {:error, :invalid_input}
   end
+
+  defp namespace?(field, %{"project" => _}) when field != "project", do: false
+
+  defp namespace?(field, %{} = input) when is_map_key(input, field),
+    do: Capability.namespace?(input[field])
+
+  defp namespace?(_, _), do: true
 
   @doc "Checks the size of a result, then whether it fits the contract."
   @spec check_result(t(), term()) :: :ok | {:error, :failed}
@@ -110,4 +128,14 @@ defmodule ExOS.Providers.Contract do
   end
 
   defp effects(_), do: {:ok, :planned, nil}
+
+  # A missing declaration is an error too, not an operation without a namespace.
+  defp namespace(%{extensions: %{"x-exos-namespace" => field}} = operation, effects) do
+    if Capability.namespace_field?(field, operation.input_schema) and
+         (is_binary(field) or effects == :read_only),
+       do: {:ok, field},
+       else: :error
+  end
+
+  defp namespace(_, _), do: :error
 end
