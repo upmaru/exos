@@ -305,6 +305,9 @@ defmodule ExOS.Policy.Store do
     :ok
   rescue
     _ -> :ok
+  catch
+    # Also after an activation has committed, which must not look like a failure then.
+    :exit, _ -> :ok
   end
 
   defp signature(%Revision{key_id: nil}), do: nil
@@ -440,15 +443,22 @@ defmodule ExOS.Policy.Store do
       safely(fn ->
         with {:ok, document} <- Document.parse(bytes),
              :ok <- provisioned(state.settings, document),
-             # An unchanged document is no refresh. `install/5` would make one of it.
-             {:ok, :activated} <- newer(state, document),
-             do: install(state, document, bytes, nil, &delivered(document, &1))
+             {:ok, change} <- newer(state, document),
+             :ok <- take(change, state, document, bytes),
+             do: {:ok, document}
       end)
 
     case result do
-      {:ok, _} -> :active
+      {:ok, document} -> {:active, document}
       {:error, reason} -> {:refused, reason}
     end
+  end
+
+  # An unchanged document is no refresh. `install/5` would make one of it.
+  defp take(:unchanged, _, _, _), do: :ok
+
+  defp take(:activated, state, document, bytes) do
+    with {:ok, _} <- install(state, document, bytes, nil, &delivered(document, &1)), do: :ok
   end
 
   # Runs in the transaction of the activation.
@@ -468,12 +478,7 @@ defmodule ExOS.Policy.Store do
   end
 
   defp report(%{options: options} = state, outcome, sha256) do
-    {outcome, stored} =
-      case safely(fn -> {:ok, stored(state)} end) do
-        {:ok, stored} -> {outcome, stored}
-        # What is stored is not known now. The next tick looks again.
-        _ -> {{:refused, :policy_unavailable}, stored(nil)}
-      end
+    {outcome, stored} = known(state, outcome)
 
     report =
       Map.merge(stored, %{
@@ -486,6 +491,21 @@ defmodule ExOS.Policy.Store do
     if state.delivered != outcome, do: note(outcome)
     write_report(options, report)
     %{state | delivered: outcome}
+  end
+
+  # An active document is the stored one and has the highest revision. This needs no read,
+  # which could fail and make an activation that has committed look like a refusal.
+  defp known(_, {:active, document}) do
+    active = Map.take(document, [:revision, :digest])
+    {:active, %{active: active, highest_revision: document.revision}}
+  end
+
+  defp known(state, outcome) do
+    case safely(fn -> {:ok, stored(state)} end) do
+      {:ok, stored} -> {outcome, stored}
+      # What is stored is not known now. The next tick looks again.
+      _ -> {{:refused, :policy_unavailable}, stored(nil)}
+    end
   end
 
   defp stored(%{settings: %{mode: mode} = settings, installation: id}) do
@@ -701,6 +721,8 @@ defmodule ExOS.Policy.Store do
     end
   rescue
     _ -> true
+  catch
+    :exit, _ -> true
   end
 
   defp raise_mark(id, now) do

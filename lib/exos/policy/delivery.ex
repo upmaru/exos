@@ -15,6 +15,7 @@ defmodule ExOS.Policy.Delivery do
   @format "exos-policy-report/1"
   @root 0
   @unreadable {:error, :document_unreadable}
+  @patience :timer.seconds(5)
 
   @type outcome :: :active | :missing | {:refused, atom()}
   @type report :: %{
@@ -37,27 +38,56 @@ defmodule ExOS.Policy.Delivery do
           {:ok, binary()} | :missing | {:error, :document_unreadable | :document_too_large}
   def read(path, owner \\ @root) do
     # Opening a pipe would wait for its writer, and opening a link would follow it.
-    with {:ok, %{type: :regular}} <- File.lstat(path),
-         {:ok, file} <- :file.open(path, [:raw, :read, :binary]) do
-      try do
-        # Of the file that is open now, whatever has its name in the meantime.
-        with {:ok, info} <- :file.read_file_info(file),
-             :ok <- trusted(File.Stat.from_record(info), owner) do
-          collect(file, "")
-        else
-          _ -> @unreadable
-        end
-      after
-        :file.close(file)
-      end
-    else
+    case File.lstat(path) do
+      {:ok, %{type: :regular} = checked} -> read_checked(path, checked, owner)
       {:error, :enoent} -> :missing
       _ -> @unreadable
     end
   end
 
-  defp trusted(%{uid: owner, mode: mode}, owner) when band(mode, 0o022) == 0, do: :ok
-  defp trusted(_, _), do: @unreadable
+  @doc false
+  # The path can lead to something else since the check, and Erlang cannot open a file
+  # without following a link or waiting for a pipe. So another process opens it, for which
+  # nobody waits longer than `patience`, and reads only the file that was checked. A process
+  # that waits for a pipe keeps its thread. Only root can bring that about.
+  def read_checked(path, checked, owner, patience \\ @patience) do
+    {pid, ref} = spawn_monitor(fn -> exit({:read, open(path, checked, owner)}) end)
+
+    receive do
+      {:DOWN, ^ref, _, _, {:read, result}} -> result
+      {:DOWN, ^ref, _, _, _} -> @unreadable
+    after
+      patience ->
+        Process.demonitor(ref, [:flush])
+        Process.exit(pid, :kill)
+        @unreadable
+    end
+  end
+
+  defp open(path, checked, owner) do
+    case :file.open(path, [:raw, :read, :binary]) do
+      {:ok, file} ->
+        with {:ok, info} <- :file.read_file_info(file),
+             :ok <- trusted(File.Stat.from_record(info), checked, owner),
+             do: collect(file, ""),
+             else: (_ -> @unreadable)
+
+      # The file was there a moment ago. One that is replaced is never missing.
+      _ ->
+        @unreadable
+    end
+  end
+
+  # What is open is the file that was checked, and nobody but its owner can write it.
+  defp trusted(
+         %{major_device: device, inode: inode, uid: owner, mode: mode},
+         %{major_device: device, inode: inode},
+         owner
+       )
+       when band(mode, 0o022) == 0,
+       do: :ok
+
+  defp trusted(_, _, _), do: @unreadable
 
   # One byte more than the limit is enough to know that the file is too large.
   defp collect(file, bytes) do

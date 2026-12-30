@@ -14,7 +14,7 @@ defmodule ExOS.Policy.DeliveryTest do
   alias ExOS.{CanonicalJSON, Journal, Policy}
   alias ExOS.Gateway.Keys
   alias ExOS.Journal.Entry
-  alias ExOS.Policy.{Delivery, Installation, Revision, Store}
+  alias ExOS.Policy.{Delivery, Document, Installation, Revision, Store}
 
   @moduletag :tmp_dir
 
@@ -357,6 +357,71 @@ defmodule ExOS.Policy.DeliveryTest do
       assert length(entries()) == 2
     end
 
+    test "is active once it is stored, whatever fails after that", context do
+      deliver(context.document, json("baseline"))
+      start(options(context))
+
+      # The tables are away from the commit on, or no connection answers this process.
+      for {revision, break, repair} <- [
+            {2, &rename_after_commit/0,
+             fn -> Repo.query!("ALTER TABLE away RENAME TO policy_revisions") end},
+            {3, &disconnect_before_commit/0, fn -> :ok end}
+          ] do
+        bytes = deliver(context.document, json("baseline", %{"revision" => revision}))
+        {:ok, %{digest: digest}} = Document.parse(bytes)
+
+        stop_supervised!(Store)
+        break.()
+        log = capture_log(fn -> start(options(context)) end)
+        :telemetry.detach("break")
+
+        assert outcome(context) == active()
+
+        assert %{"highest_revision" => ^revision, "active" => active} = report(context)
+        assert active == %{"revision" => revision, "digest" => digest}
+        refute log =~ "refused"
+        repair.()
+        restart(options(context))
+        assert [%{revision: ^revision}] = stored()
+        assert outcome(context) == active()
+        assert length(entries()) == revision
+      end
+    end
+
+    # The writer renames the table right after it has stored the document.
+    defp rename_after_commit do
+      on_query(fn query ->
+        cond do
+          query =~ ~s(INSERT INTO "policy_revisions") -> Process.put(:stored, true)
+          query == "commit" and Process.delete(:stored) -> rename()
+          true -> :ok
+        end
+      end)
+    end
+
+    defp rename, do: Repo.query!("ALTER TABLE policy_revisions RENAME TO away")
+
+    # From its last read before the activation on, the store asks a pool that is not there.
+    defp disconnect_before_commit do
+      {:ok, repo} = Repo.start_link(name: nil, database: ":memory:", pool_size: 1)
+      [{pool, _, _, _}] = Supervisor.which_children(repo)
+      :ok = Supervisor.terminate_child(repo, pool)
+
+      on_query(fn query ->
+        if self() == Process.whereis(Store) and query =~ "LIMIT 1" and
+             query =~ ~s(FROM "policy_revisions") do
+          # It asks for the highest revision before the activation and again in it.
+          if Process.put(:asked, true), do: Repo.put_dynamic_repo(repo)
+        end
+      end)
+    end
+
+    defp on_query(fun) do
+      run = fn _, _, %{query: query}, _ -> fun.(query) end
+      :ok = :telemetry.attach("break", [:ex_os, :repo, :query], run, nil)
+      on_exit(fn -> :telemetry.detach("break") end)
+    end
+
     test "is refused with settings that are not valid", context do
       deliver(context.document, json("baseline"))
       start(options(context, :baseline, issuer: "two words"))
@@ -444,6 +509,57 @@ defmodule ExOS.Policy.DeliveryTest do
         assert report(context)["document"]["sha256"] == nil
         File.rm_rf!(file)
       end
+    end
+
+    test "cannot be a pipe either whose writer has a document", context do
+      %{document: file, uid: uid} = context
+      deliver(file <> ".source", json("baseline"))
+      {_, 0} = System.cmd("mkfifo", ["-m", "600", file])
+      write = ["-c", "cat \"$0.source\" > \"$0\"", file]
+      writer = Task.async(fn -> System.cmd("sh", write) end)
+      assert {:error, :document_unreadable} = Delivery.read(file, uid)
+      # ExOS did not even open it, so the document is still there.
+      assert {document, 0} = System.cmd("cat", [file])
+      assert document == json("baseline")
+      assert {_, 0} = Task.await(writer)
+    end
+
+    test "that is open has to be the one that was checked", context do
+      %{document: file, uid: uid} = context
+      deliver(file, json("baseline"))
+      checked = File.lstat!(file)
+      assert {:ok, _} = Delivery.read_checked(file, checked, uid)
+
+      # Each of them came after the check. The link leads to a file that would be accepted.
+      other = file <> ".other"
+      deliver(other, json("baseline", %{"revision" => 2}))
+      assert {:ok, _} = Delivery.read(other, uid)
+      File.rename!(file, file <> ".old")
+      assert {:error, :document_unreadable} = Delivery.read_checked(file, checked, uid)
+      File.ln_s!(other, file)
+      assert {:error, :document_unreadable} = Delivery.read_checked(file, checked, uid)
+      File.rename!(other, file)
+      assert {:error, :document_unreadable} = Delivery.read_checked(file, checked, uid)
+      assert {:ok, _} = Delivery.read(file, uid)
+
+      # The same number on another device is another file.
+      File.rename!(file <> ".old", file)
+      elsewhere = %{checked | major_device: checked.major_device + 1}
+      assert {:error, :document_unreadable} = Delivery.read_checked(file, elsewhere, uid)
+      assert {:ok, _} = Delivery.read_checked(file, checked, uid)
+    end
+
+    test "that became a pipe after the check stops nobody", context do
+      %{document: file, uid: uid} = context
+      deliver(file, json("baseline"))
+      checked = File.lstat!(file)
+      File.rm!(file)
+      {_, 0} = System.cmd("mkfifo", ["-m", "600", file])
+      # Nobody writes, so it would wait for ever, however long this is.
+      assert {:error, :document_unreadable} = Delivery.read_checked(file, checked, uid, 100)
+      refute_received _
+      # A writer lets the thread go that waits for one.
+      {_, 0} = System.cmd("sh", ["-c", ": > \"$0\"", file])
     end
 
     test "that ExOS may not open is refused, not missing", context do

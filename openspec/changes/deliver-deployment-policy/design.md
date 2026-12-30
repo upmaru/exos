@@ -54,6 +54,8 @@ ExOS looks at the file each time it opens the policy: at the start, before the l
 | Is damaged, too large, or for another mode, issuer or host | Keeps the stored document | `refused` |
 | Is not there | Keeps the stored document | `missing` |
 
+**ExOS reads only the file that it checked.** It compares the device and inode of the open file with those of the check, so a link that takes its place in between is refused. Another process opens the file, and ExOS waits at most five seconds for it, so a pipe in its place cannot stop ExOS. Only root can exchange the file, because the directory belongs to root.
+
 If nothing is stored, governed operations stay off. ExOS itself starts and runs on in every case.
 
 **A waiting request stays.** An approval belongs to this installation of the policy and not to one revision. ExOS checks the present policy again at the decision and at admission. So a request that the new document still allows goes on, and one that it does not allow ends as `not_submitted`.
@@ -98,6 +100,8 @@ ExOS replaces `/run/exos/policy.json` in one step after each time that it read t
 | `highest_revision` | The highest revision used for this issuer, kind and host, or `null`. A new document needs a higher one |
 
 **Reasons:** `document_unreadable`, `document_too_large`, `policy_malformed`, `policy_format_unsupported`, `policy_wrong_mode`, `policy_wrong_issuer`, `policy_wrong_target`, `policy_not_valid`, `policy_older`, `policy_revision_conflict`, `policy_host_unknown`, `policy_settings_invalid` and `policy_unavailable`. A reader treats an unknown reason as `refused` without a known cause.
+
+`policy_unavailable` says nothing about the document: ExOS could not read or save at that moment, and tries again within 30 seconds. Once the document is stored, the report says `active`, whatever fails after that.
 
 - All fields are always there. ExOS adds a field only with a new format.
 - **It has no names** of projects, images, agents or owners.
