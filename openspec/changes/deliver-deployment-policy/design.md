@@ -6,7 +6,7 @@
 
 | # | Question | Recommendation | What it costs |
 | --- | --- | --- | --- |
-| 1 | Today two lists must both open a project for creates: the policy, and an entry in the host configuration. Is one enough? | **Yes, in `baseline` mode: the baseline.** The same provisioner writes both, so a second list can only disagree with the first | The entry also names the version of the operation. Without it, a new version of the create is open as soon as an image has it. Every create still needs an approval |
+| 1 | Today two lists must both open a project for creates: the policy, and an entry in the host configuration. Is one enough? | **Yes, in `baseline` mode: the baseline.** The same provisioner writes both, so a second list can only disagree with the first | The entry also names two things that a baseline does not always name: **the version of the operation and the gateway.** Without it, a new version of the create is open as soon as an image has it. And a principal that the baseline lists by name may create through every gateway of the seed. With `new_principals` it stays one gateway. Every create still needs an approval |
 | 2 | The new document is missing, damaged or refused at a start. What counts? | **The last one that ExOS accepted.** The report says what is wrong | Until the provisioner corrects it, an older baseline can allow more than the new one would. The owner grants still limit every agent |
 
 Choice 1 changes a decision of [`add-governed-incus-providers`](../add-governed-incus-providers/design.md): "A write keeps a second check in the host configuration". Its reason was that a mistake in the policy alone should open no other project. In `baseline` mode there are two documents anyway, and owner grants can never open more than the baseline does.
@@ -100,7 +100,11 @@ After each look at the file ExOS replaces `/run/exos/policy.json` in one step. T
 
 ### 5. One list of projects for creates
 
-In `baseline` mode, `ExOS.Capability.Policy` takes the projects of a governed write from the active baseline: all projects of the grants that name the operation and the target. It does not read `ExOS.Capability.Governance`, also if it is set. The full decision for the caller, the gateway, the project and the plan stays with the policy, at the submission and again at admission.
+In `baseline` mode, `ExOS.Capability.Policy` takes the projects of a governed write from the active baseline: all projects of the grants that name the operation and the target. It does not read `ExOS.Capability.Governance`, also if it is set. The full decision for the caller, the project and the plan stays with the policy, at the submission and again at admission.
+
+**The gateway counts only where the policy names one.** An entry of `new_principals` belongs to one gateway. The list `principals` has names without a gateway, so such a name counts from every gateway that the seed trusts. Reads work like that already. A host with more than one gateway leaves `principals` of its create grants empty and uses `new_principals`. Then no other gateway can submit a create.
+
+The requirement “Governed writes at the intake” of `add-governed-incus-providers` asks for the host entry in every mode. This change [modifies it](specs/governed-provider-execution/spec.md), so that one rule holds for the intake and for admission.
 
 `standalone` and `enrolled` keep the entry. In `enrolled` mode another party writes the policy, so the entry is a limit of its own there.
 

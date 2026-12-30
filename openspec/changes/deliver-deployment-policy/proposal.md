@@ -24,6 +24,7 @@ A create needs one more thing that no packaged host can set: an entry in the hos
 ### Modified Capabilities
 
 - `deployment-policy`: delivery of a document by the host, the report, and the projects for governed writes in `baseline` mode.
+- `governed-provider-execution`: the requirement “Governed writes at the intake” asks for an entry in the host configuration only in the other modes. `add-governed-incus-providers` adds that requirement, so it is archived first.
 
 ## Impact
 

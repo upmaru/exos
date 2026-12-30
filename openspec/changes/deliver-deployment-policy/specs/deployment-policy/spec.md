@@ -58,12 +58,17 @@ ExOS SHALL report for the host whether the delivered document is active, refused
 
 ### Requirement: Projects for governed writes in baseline mode
 
-In `baseline` mode ExOS SHALL take the projects in which a governed write is open from the active baseline, and SHALL NOT need or use an entry in the host configuration for it. The policy SHALL still decide on the caller, the gateway, the project and the exact plan at the submission and at admission, and every governed write SHALL still need an approval. The other modes SHALL keep the entry.
+In `baseline` mode ExOS SHALL take the projects in which a governed write is open from the active baseline, and SHALL NOT need or use an entry in the host configuration for it. The policy SHALL still decide on the caller, the project and the exact plan at the submission and at admission, and every governed write SHALL still need an approval. A principal that the baseline allows only through `new_principals` SHALL be able to submit a governed write only through the gateway that the entry names. A principal that the baseline lists by name counts from every gateway of the seed. The other modes SHALL keep the entry.
 
 #### Scenario: Project only in the baseline
 
 - **WHEN** the baseline and the owner grants allow an agent to create in `agents`, and the host configuration has no entry
 - **THEN** ExOS records the request, and it waits for approval
+
+#### Scenario: Another gateway
+
+- **WHEN** the seed has the gateways `macus` and `other`, the baseline allows creates only for new principals of `macus`, and `other` submits a create for a principal that the owner grants name
+- **THEN** ExOS refuses it without asking the provider
 
 #### Scenario: Project only in the host configuration
 
