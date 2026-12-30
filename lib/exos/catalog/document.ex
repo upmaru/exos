@@ -4,7 +4,7 @@ defmodule ExOS.Catalog.Document do
   operations profile.
   """
 
-  alias ExOS.Providers.{Contract, Reads}
+  alias ExOS.Providers.Contract
 
   @failures [:not_found, :unavailable, :limit_exceeded, :failed]
 
@@ -71,17 +71,16 @@ defmodule ExOS.Catalog.Document do
   end
 
   # The fields of a core descriptor, so that a gateway reads both in the same way.
-  def public(%Contract{} = contract) do
-    project? = Reads.project?(contract)
-
+  def public(%Contract{namespace_field: field} = contract) do
     contract
     |> Map.take(
-      ~w(operation_id contract_version description permissions effects input_schema result_schema)a
+      ~w(operation_id contract_version description permissions effects input_schema result_schema
+         namespace_field)a
     )
     |> Map.merge(%{
       governed: true,
-      usage: call(contract) <> if(project?, do: project(), else: ""),
-      resource_fields: if(project?, do: ["project"], else: []),
+      usage: call(contract) <> if(field, do: namespace(field), else: ""),
+      resource_fields: List.wrap(field),
       approval: :none,
       idempotent: true,
       failure_codes: @failures,
@@ -102,8 +101,8 @@ defmodule ExOS.Catalog.Document do
     "Call #{d.operation_id} with contract version #{d.contract_version} and an input object matching input_schema."
   end
 
-  defp project do
-    " It acts in one project. Without project in the input ExOS uses the only one you may read, or answers project_required and names them."
+  defp namespace(field) do
+    " It acts in one #{field}. Without #{field} in the input ExOS uses the only one you may read, or answers project_required and names them."
   end
 
   defp path(descriptor) do

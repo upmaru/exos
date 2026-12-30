@@ -18,6 +18,7 @@ defmodule ExOS.ApprovalsTest do
         description: "Remove a document from the selected profile.",
         permissions: ["document.delete"],
         resource_fields: ["profile"],
+        namespace_field: nil,
         input_schema: object(%{"profile" => text, "document" => text}),
         result_schema: object(%{"removed" => %{"type" => "boolean"}}),
         effects: :destructive,

@@ -17,7 +17,8 @@ defmodule ExOS.ProviderFixture do
 
   @doc """
   Packages a provider and enables it in `root`. Returns its entry. `:operations` are the
-  arguments of `operation/2`, and `:entry` replaces parts of the entry.
+  arguments of `operation/2`, where a mark `:missing` is left out, and `:entry` replaces
+  parts of the entry.
   """
   def enable(root, id, opts \\ []) do
     package = Path.join(root, "pkg-#{System.unique_integer([:positive])}")
@@ -64,14 +65,32 @@ defmodule ExOS.ProviderFixture do
     File.write!(entry["manifest"], Jason.encode!(manifest))
   end
 
-  @doc "The marks of a read-only operation."
-  def read(max \\ 262_144),
-    do: %{"x-exos-effects" => "read_only", "x-tama-bounds" => %{"max_output_bytes" => max}}
+  @doc "The marks of a read-only operation without a namespace."
+  def read(max \\ 262_144) do
+    %{
+      "x-exos-effects" => "read_only",
+      "x-exos-namespace" => nil,
+      "x-tama-bounds" => %{"max_output_bytes" => max}
+    }
+  end
 
   @doc "Replaces the input of an operation by an object with one property of this schema."
   def input(schema) do
     input = %{"type" => "object", "properties" => %{"name" => schema}}
     %{"requestBody" => %{"required" => true, "content" => json(input)}}
+  end
+
+  @doc "Replaces the input by one with these properties, and declares its namespace."
+  def input(properties, required, namespace) do
+    schema = %{
+      "type" => "object",
+      "properties" => properties,
+      "required" => required,
+      "additionalProperties" => false
+    }
+
+    body = %{"required" => true, "content" => json(schema)}
+    %{"requestBody" => body, "x-exos-namespace" => namespace}
   end
 
   defp package(directory, id, operations, cassette) do
@@ -135,6 +154,7 @@ defmodule ExOS.ProviderFixture do
         "x-tama-scopes" => ["thing.use"],
         "x-tama-destructive" => false,
         "x-exos-contract-version" => "1",
+        "x-exos-namespace" => "name",
         "requestBody" => %{"required" => true, "content" => json(input)},
         "responses" => %{
           "200" => %{"description" => "Done", "content" => json(%{"type" => "object"})}
@@ -142,6 +162,7 @@ defmodule ExOS.ProviderFixture do
       },
       marks
     )
+    |> Map.reject(fn {_, mark} -> mark == :missing end)
   end
 
   defp json(schema), do: %{"application/json" => %{"schema" => schema}}

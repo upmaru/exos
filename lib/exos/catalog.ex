@@ -115,7 +115,7 @@ defmodule ExOS.Catalog do
     # The intake asks the same question about a write.
     writes =
       for {descriptor, _} <- Writes.active(caller.target),
-          Governance.projects(caller, descriptor) != [],
+          Governance.namespaces(caller, descriptor) != [],
           do: descriptor
 
     provided = Map.new(Reads.list(caller) ++ writes, &{Document.scope(caller.target, &1), &1})

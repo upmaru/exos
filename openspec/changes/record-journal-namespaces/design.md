@@ -56,6 +56,7 @@ The contract of an operation does, once and before any call.
 - **The same field decides and is recorded.** The policy compares its `namespaces` with the value of the declared field, and the journal records that value. So both always mean the same place. For Incus it is the input `project`.
 - **A contract with the input `project` has to declare it.** Without a namespace, a grant allows a read whatever its `namespaces` say. A provider that forgets the declaration must not escape the limit that way. ExOS cannot see this for a field with another name, so whoever reviews a provider has to look at it.
 - **A governed write has to have a namespace,** as it has to have a project today.
+- **The `effects` of a provider's plan name the namespace under the declared field,** for Incus `project`. ExOS does not use a plan whose namespace is not the one in the input. A write cannot declare a field whose name the `effects` already use for something else, such as `profiles`.
 - **The operations of ExOS core declare none for now.** A workspace could become one later. That would need no change of the journal.
 
 ### 3. Which entry gets which namespace

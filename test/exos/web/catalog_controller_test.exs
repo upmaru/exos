@@ -37,6 +37,7 @@ defmodule ExOS.Web.CatalogControllerTest do
       "Set name to git and profile to your approved profile. Review the plan before approval.",
     permissions: @scopes,
     resource_fields: ["profile"],
+    namespace_field: nil,
     input_schema: @input,
     result_schema: @result,
     effects: :destructive,

@@ -70,6 +70,67 @@ defmodule ExOS.Provider.BundleTest do
     end
   end
 
+  test "an operation is packaged only if it declares its namespace as it has to be" do
+    text = %{"type" => "string"}
+
+    build = fn name, properties, field ->
+      operation = ["paths", "/operations/" <> name, "post"]
+
+      input = %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "properties" => properties
+      }
+
+      body = %{"required" => true, "content" => %{"application/json" => %{"schema" => input}}}
+
+      TestHandler.contracts()
+      |> put_in(operation ++ ["requestBody"], body)
+      |> put_in(operation ++ ["x-exos-namespace"], field)
+      |> Bundle.build(directory(), @identity)
+    end
+
+    for name <- ["thing_create", "thing_get"] do
+      for field <- ["project", "site"],
+          do: assert({:ok, _} = build.(name, %{field => text}, field))
+
+      for {properties, field} <- [
+            # Not there, no name, no string, or not at the top level.
+            {%{"site" => text}, "other"},
+            {%{"site" => text}, 1},
+            {%{"site" => text}, ["site"]},
+            {%{"site" => %{"type" => "integer"}}, "site"},
+            {%{"project" => %{"type" => "integer"}}, "project"},
+            {%{"site" => %{"type" => ["string", "null"]}}, "site"},
+            {%{"site" => true}, "site"},
+            {%{"at" => %{"type" => "object", "properties" => %{"site" => text}}}, "site"},
+            # An input `project` is always the namespace, whatever its type.
+            {%{"project" => text}, nil},
+            {%{"project" => text, "site" => text}, "site"},
+            {%{"project" => %{"type" => "integer"}}, nil}
+          ] do
+        assert {properties, field, {:error, :invalid_namespace}} ==
+                 {properties, field, build.(name, properties, field)}
+      end
+
+      mark = ["paths", "/operations/" <> name, "post", "x-exos-namespace"]
+      {_, missing} = pop_in(TestHandler.contracts(), mark)
+      assert {:error, :invalid_namespace} = Bundle.build(missing, directory(), @identity)
+    end
+
+    # Only a read can have none.
+    assert {:ok, _} = build.("thing_get", %{"site" => text}, nil)
+    assert {:error, :invalid_namespace} = build.("thing_create", %{"site" => text}, nil)
+
+    # The effects of a plan use these names for something else.
+    for field <- ~w(image instance_type profiles networks config devices limits) do
+      assert {:ok, _} = build.("thing_get", %{field => text}, field)
+
+      assert {field, {:error, :invalid_namespace}} ==
+               {field, build.("thing_create", %{field => text}, field)}
+    end
+  end
+
   test "a destructive operation cannot be marked as read-only" do
     destructive = fn name ->
       path = ["paths", "/operations/" <> name, "post", "x-tama-destructive"]
@@ -88,14 +149,16 @@ defmodule ExOS.Provider.BundleTest do
 
     schema = @operation ++ ["requestBody", "content", "application/json", "schema", "required"]
     looser = put_in(TestHandler.contracts(), schema, [])
-    marked = ["paths", "/operations/thing_get", "post", "x-exos-effects"]
-    unmarked = TestHandler.contracts() |> pop_in(marked) |> elem(1)
+    read = ["paths", "/operations/thing_get", "post"]
+    unmarked = TestHandler.contracts() |> pop_in(read ++ ["x-exos-effects"]) |> elem(1)
+    everywhere = put_in(TestHandler.contracts(), read ++ ["x-exos-namespace"], nil)
     newer = put_in(TestHandler.contracts(), @operation ++ ["x-exos-contract-version"], "3")
 
     for {contracts, identity} <- [
           {looser, @identity},
           {newer, @identity},
           {unmarked, @identity},
+          {everywhere, @identity},
           {TestHandler.contracts(), Keyword.put(@identity, :version, "1.2.4")},
           {TestHandler.contracts(), Keyword.put(@identity, :provider, "other")}
         ] do

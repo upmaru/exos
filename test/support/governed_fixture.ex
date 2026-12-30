@@ -70,6 +70,7 @@ defmodule ExOS.GovernedFixture do
       result_schema: object(%{"done" => %{"type" => "boolean"}}),
       permissions: [permission],
       resource_fields: ["project"],
+      namespace_field: "project",
       effects: :read_only,
       idempotent: true,
       failure_codes: [:not_found],

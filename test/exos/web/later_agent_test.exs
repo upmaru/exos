@@ -83,6 +83,7 @@ defmodule ExOS.Web.LaterAgentTest do
       Map.merge(ProviderFixture.read(), %{
         "x-tama-scopes" => ["incus.read"],
         "description" => "Read an instance.",
+        "x-exos-namespace" => "project",
         "requestBody" => %{
           "required" => true,
           "content" => %{"application/json" => %{"schema" => schema}}

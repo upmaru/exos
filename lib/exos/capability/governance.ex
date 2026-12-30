@@ -66,17 +66,17 @@ defmodule ExOS.Capability.Governance do
   defp listed?(_, _, _), do: false
 
   @doc """
-  The projects in which this caller may ask for a governed write, in ascending order:
+  The namespaces in which this caller may ask for a governed write, in ascending order:
   those that the host's entries and the active policy both have. Empty if the caller
   lacks a scope of the contract.
   """
-  @spec projects(map(), Capability.descriptor()) :: [String.t()]
-  def projects(caller, descriptor) do
+  @spec namespaces(map(), Capability.descriptor()) :: [String.t()]
+  def namespaces(caller, %{namespace_field: field} = descriptor) do
     with [_ | _] = bound <- HostPolicy.bindings(caller, descriptor),
          {:ok, policy} <- Store.current() do
       allowed = Policy.granted_namespaces(policy, caller, descriptor.operation_id)
 
-      Enum.sort(for %{"project" => name} <- bound, name in allowed, uniq: true, do: name)
+      Enum.sort(for %{^field => name} <- bound, name in allowed, uniq: true, do: name)
     else
       _ -> []
     end
@@ -151,7 +151,7 @@ defmodule ExOS.Capability.Governance do
 
   @doc """
   Whether this approver may decide the recorded write that an `approval_requested` entry
-  is about. The entry does not name the project, so its digest is compared with that of
+  is about. The entry does not name the namespace, so its digest is compared with that of
   each namespace the policy gives the approver.
   """
   @spec decides?(approver() | nil, Entry.t()) :: boolean()
@@ -163,10 +163,21 @@ defmodule ExOS.Capability.Governance do
     entry.gateway == a.gateway and entry.target == a.target and entry.principal != a.principal and
       is_map_key(m, "execution_id") and under(m) == approver.installation and
       Enum.any?(Map.get(namespaces, m["operation_id"], []), fn namespace ->
-        digest = Approvals.resources_digest(m["approval_id"], %{"project" => namespace})
+        digest = Approvals.resources_digest(m["approval_id"], %{"namespace" => namespace})
         digest == m["resources_sha256"]
       end)
   end
+
+  @doc """
+  What the digest of an approval request covers. For a governed write that is the
+  namespace, whatever the contract calls its field, because `decides?/2` only knows the
+  name in the policy.
+  """
+  @spec resources(Capability.descriptor(), map()) :: map()
+  def resources(%{governed: true, namespace_field: field}, input),
+    do: %{"namespace" => input[field]}
+
+  def resources(descriptor, input), do: Map.take(input, descriptor.resource_fields)
 
   @doc """
   Resolves the plan of a governed call, outside the writer because the provider may be
@@ -197,16 +208,14 @@ defmodule ExOS.Capability.Governance do
     end
   end
 
-  # The approver is found by the project in the input, so the plan cannot name another one.
-  defp complete(%{effects: :destructive}, input, plan, preview) do
+  # The namespace that the contract declares decides, so the plan cannot name another one.
+  defp complete(%{namespace_field: field} = descriptor, input, plan, preview) do
     cond do
-      plan.namespace != input["project"] -> :unavailable
-      is_nil(preview) -> :no_preview
+      plan.namespace != (field && input[field]) -> :unavailable
+      descriptor.effects == :destructive and is_nil(preview) -> :no_preview
       true -> :ok
     end
   end
-
-  defp complete(_, _, _, _), do: :ok
 
   @doc "The resolved plan and its preview, which an approval binds."
   @spec plan(resolved()) :: %{plan: map(), preview: map() | nil}

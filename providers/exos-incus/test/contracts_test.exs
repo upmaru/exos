@@ -54,6 +54,15 @@ defmodule ExOS.Incus.ContractsTest do
     end
   end
 
+  test "each operation declares the project as its namespace" do
+    for name <- ~w(create get list state_get) do
+      operation = operation(name)
+      assert operation["x-exos-namespace"] == "project"
+      schema = operation["requestBody"]["content"]["application/json"]["schema"]
+      assert schema["properties"]["project"]["type"] == "string"
+    end
+  end
+
   test "only the reads are marked as reads, and they say what they leave out" do
     refute Map.has_key?(operation("create"), "x-exos-effects")
 
