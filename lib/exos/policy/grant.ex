@@ -23,6 +23,17 @@ defmodule ExOS.Policy.Grant do
 
   defstruct [:id, :approval, limits: %{}, new_principals: []] ++ Enum.map(@lists, &{&1, []})
 
+  @typedoc """
+  What has to approve a request that the grant covers.
+
+  | Value | A write | A read |
+  | --- | --- | --- |
+  | `:always` | A person | A person, so it is refused |
+  | `:normal` | An approved normal or a person | A person, so it is refused |
+  | `:restricted` | A person | Nobody, unless a setting is restricted |
+  """
+  @type approval :: :always | :normal | :restricted
+
   @type t :: %__MODULE__{
           id: String.t(),
           principals: [String.t()],
@@ -39,7 +50,7 @@ defmodule ExOS.Policy.Grant do
           device_types: [String.t()],
           host_paths: [String.t()],
           limits: %{String.t() => pos_integer()},
-          approval: :always | :restricted
+          approval: approval()
         }
 
   @type violation :: {atom(), [String.t()]}
@@ -47,6 +58,20 @@ defmodule ExOS.Policy.Grant do
   @doc "The list fields, which are also the field names in a document."
   @spec lists() :: [atom()]
   def lists, do: @lists
+
+  @doc """
+  The value that counts for a request that all these grants cover, from every document.
+
+  One counts only if each grant has it. `:normal` and `:restricted` each ask less than the
+  other for one kind of operation, so together they are `:always`.
+  """
+  @spec approval([t(), ...]) :: approval()
+  def approval([_ | _] = grants) do
+    case Enum.uniq_by(grants, & &1.approval) do
+      [%{approval: approval}] -> approval
+      _ -> :always
+    end
+  end
 
   @doc "Whether the grant is about this caller, target and operation at all."
   @spec applies?(t(), Request.t()) :: boolean()

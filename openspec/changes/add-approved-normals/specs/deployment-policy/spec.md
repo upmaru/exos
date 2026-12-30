@@ -4,7 +4,9 @@
 
 ### Requirement: Grants that let a normal approve
 
-A grant SHALL be able to say with `approval: "normal"` that an approved normal may decide on a governed write instead of a person. If several grants or documents cover a request, the strictest value SHALL count, and `always` SHALL be stricter than `normal`. ExOS SHALL refuse an owner grant with `normal` that a baseline grant with `always` covers, and a baseline with `normal` that does not say what the host can safely give.
+A grant SHALL be able to say with `approval: "normal"` that an approved normal may decide on a governed write instead of a person. If several grants or documents cover a request, the strictest value SHALL count, and `always` SHALL be stricter than `normal`. ExOS SHALL refuse an owner grant with `normal` that a baseline grant with `always` covers, and a baseline with `normal` that does not say for each target of the grant what the host can safely give.
+
+A normal SHALL decide only if every grant that covers the request says `normal`. An owner grant with `normal` SHALL NOT fit inside a baseline grant with `restricted`, nor the other way round. ExOS SHALL refuse `normal` in the documents of the modes `enrolled` and `standalone`.
 
 While one document says `always`, ExOS SHALL ask a person for every governed write, and SHALL still compare it with the normal and show the result to the approver.
 

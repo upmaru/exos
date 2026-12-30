@@ -132,7 +132,7 @@ defmodule ExOS.Policy do
       settings = Request.restricted(request)
 
       cond do
-        settings == [] and Enum.all?(grants, &(&1.approval == :restricted)) ->
+        settings == [] and Grant.approval(grants) == :restricted ->
           {:allow, %{grants: ids, approver: nil}}
 
         approved?(policy, request, approval, now) ->
@@ -157,8 +157,9 @@ defmodule ExOS.Policy do
          [] <- Request.restricted(request) do
       covering = Enum.map(policy.layers, &covering(&1, request))
 
-      # One grant that asks for an approval counts, whatever the others say.
-      {asking, free} = covering |> Enum.concat() |> Enum.split_with(&(&1.approval == :always))
+      # One grant that asks for an approval counts, whatever the others say. Only
+      # `:restricted` does not ask, as in `evaluate/4`.
+      {free, asking} = covering |> Enum.concat() |> Enum.split_with(&(&1.approval == :restricted))
       asked = named(asking)
 
       common(covering)
