@@ -250,6 +250,31 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(entries()[first], own)
         t.assertEqual(show("exos-incus", "MainPID"), before)
 
+    with subtest("The program can be stopped at every moment of its start"):
+        unit = "exos-incus-access"
+        # Erlang drops a signal that comes too early, see ../modules/stop.nix.
+        machine.succeed(f"systemctl stop {unit}")
+        whole = float(machine.succeed(
+            f"begin=$(date +%s%N); systemctl start {unit}; "
+            "timeout 120 sh -c 'until ${access} status | grep -q \"^{\"; do sleep 0.02; done' && "
+            "echo $(( ($(date +%s%N) - begin) / 1000000 ))"
+        )) / 1000
+        machine.succeed(f"systemctl stop {unit}")
+        for part in range(12):
+            delay = whole * part / 9
+            machine.succeed(f"systemctl reset-failed {unit}")
+            took = int(machine.succeed(
+                f"systemctl start {unit} && sleep {delay:.3f} && begin=$(date +%s) && "
+                f"systemctl stop {unit} && echo $(( $(date +%s) - begin ))"
+            ))
+            print(f"{unit} stopped {delay:.2f} s after its start, of {whole:.2f} s, in {took} s")
+            t.assertEqual((show(unit, "ActiveState"), show(unit, "Result")), ("inactive", "success"))
+            t.assertLess(took, 30)
+        machine.succeed(f"systemctl reset-failed {unit}; systemctl start {unit}")
+        wait_for_answer()
+        wait_for_state("ready")
+        t.assertEqual(entries()[first], own)
+
     with subtest("After a replacement the provider runs with the new key"):
         hand_over(revision=2, generation=2, projects=["agents"])
         second = wait_for_state("ready")["certificate"]["fingerprint"]
