@@ -79,25 +79,35 @@ defmodule ExOS.Policy.DeliveryTest do
     :sys.get_state(Store)
   end
 
-  # Two readers that wait, as if the disk did not answer. The file itself stays as it is.
-  # Returns what lets them go.
-  defp hang(%{document: file, uid: uid}) do
+  # A read of the file that hangs, as if the disk did not answer. The file itself stays as
+  # it is. Returns what lets the reader go.
+  defp hang(%{document: file, uid: uid}, inside \\ & &1.()) do
     pipe = file <> ".pipe"
     {_, 0} = System.cmd("mkfifo", ["-m", "600", pipe])
     checked = File.lstat!(file)
+    test = self()
 
-    # Nobody writes, so each would wait for ever, however long this is.
-    for _ <- 1..2,
-        do: {:error, :document_unreadable} = Delivery.read_checked(pipe, checked, uid, 100)
+    inside.(fn ->
+      # Nobody writes, so it would wait for ever, however long this is.
+      {:error, :document_unreadable} = Delivery.read_checked(pipe, checked, uid, 100)
+      {reader, _} = Process.get(Delivery)
+      send(test, {:reader, reader})
+    end)
 
-    names = [Delivery.Reader1, Delivery.Reader2]
-    refs = for name <- names, do: Process.monitor(Process.whereis(name))
+    assert_received {:reader, reader}
+    ref = Process.monitor(reader)
 
     fn ->
-      # Both wait for a writer, and one is enough for them.
+      # A writer lets everybody go who waits for one.
       {_, 0} = System.cmd("sh", ["-c", ": > \"$0\"", pipe])
-      for ref <- refs, do: assert_receive({:DOWN, ^ref, _, _, _}, 15_000)
+      assert_receive {:DOWN, ^ref, _, _, _}, 15_000
+      File.rm!(pipe)
     end
+  end
+
+  # The same in the process of the store, which remembers its own reader.
+  defp hang_store(context) do
+    hang(context, fn read -> :sys.replace_state(Store, &(read.() && &1)) end)
   end
 
   # Whether a look read the file. It writes a report each time that it does.
@@ -576,18 +586,39 @@ defmodule ExOS.Policy.DeliveryTest do
       assert {:ok, _} = Delivery.read_checked(file, checked, uid)
     end
 
-    test "that became a pipe after the check stops nobody, and only two readers wait", context do
+    test "that became a pipe after the check stops nobody, and has one reader", context do
       %{document: file, uid: uid} = context
       deliver(file, json("baseline"))
       release = hang(context)
       refute_received _
 
-      # A third one would take another thread. So nobody opens the file now, also a good one.
+      # Another reader would take another thread. So nobody opens this file for now.
       assert {:error, :document_unreadable} = Delivery.read(file, uid)
 
+      # A file that replaces it is another one, and the reader before keeps nobody from it.
+      deliver(file, json("baseline", %{"revision" => 2}))
+      assert {:ok, bytes} = Delivery.read(file, uid)
+      assert bytes == json("baseline", %{"revision" => 2})
+
+      again = hang(%{context | document: deliver_as(file <> ".other", "baseline")})
+      assert {:ok, _} = Delivery.read(file, uid)
+      again.()
+      release.()
+      refute_received _
+    end
+
+    test "is read again by the same process once its reader is gone", context do
+      %{document: file, uid: uid} = context
+      deliver(file, json("baseline"))
+      release = hang(context)
+      assert {:error, :document_unreadable} = Delivery.read(file, uid)
       release.()
       assert {:ok, _} = Delivery.read(file, uid)
-      refute_received _
+    end
+
+    defp deliver_as(file, kind) do
+      deliver(file, json(kind))
+      file
     end
 
     test "that ExOS may not open is refused, not missing", context do
@@ -759,7 +790,7 @@ defmodule ExOS.Policy.DeliveryTest do
 
     test "a file is read again once the disk answers, without anybody replacing it", context do
       deliver(context.document, json("baseline", %{"revision" => 2}))
-      release = hang(context)
+      release = hang_store(context)
       look()
       assert outcome(context) == refused("document_unreadable")
       assert %{"active" => %{"revision" => 1}} = report(context)
@@ -780,6 +811,19 @@ defmodule ExOS.Policy.DeliveryTest do
       refute File.exists?(context.report)
     end
 
+    test "a new file is read at once while a reader still waits for the one before", context do
+      deliver(context.document, json("baseline", %{"revision" => 2}))
+      release = hang_store(context)
+      look()
+      assert outcome(context) == refused("document_unreadable")
+
+      deliver(context.document, json("baseline", %{"revision" => 3}))
+      look()
+      assert outcome(context) == active()
+      assert [%{revision: 3}] = stored()
+      release.()
+    end
+
     test "a file that the disk gives again is no refresh", context do
       grant_as_owner(%{"expires_at" => @now + 10 * @minute})
       advance(11 * @minute)
@@ -790,7 +834,7 @@ defmodule ExOS.Policy.DeliveryTest do
 
       # Another file with the same content, which the store cannot read at first.
       deliver(context.document, json("baseline"))
-      release = hang(context)
+      release = hang_store(context)
       look()
       assert outcome(context) == refused("document_unreadable")
       release.()
@@ -801,7 +845,7 @@ defmodule ExOS.Policy.DeliveryTest do
     end
 
     test "a file is read again also while no policy can be opened", context do
-      release = hang(context)
+      release = hang_store(context)
       Keys.put({:error, :no_seed})
       :sys.get_state(Store)
       assert outcome(context) == refused("document_unreadable")

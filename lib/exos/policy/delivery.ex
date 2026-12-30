@@ -16,8 +16,8 @@ defmodule ExOS.Policy.Delivery do
   @root 0
   @unreadable {:error, :document_unreadable}
   @patience :timer.seconds(5)
-  # One of these names belongs to each process that reads.
-  @readers [__MODULE__.Reader1, __MODULE__.Reader2]
+  # What tells a file from one that replaced it.
+  @identity [:major_device, :inode, :type, :size, :mtime, :ctime]
 
   @type outcome :: :active | :missing | {:refused, atom()}
   @type report :: %{
@@ -53,21 +53,25 @@ defmodule ExOS.Policy.Delivery do
   # nobody waits longer than `patience`, and reads only the file that was checked.
   #
   # A process that waits for a pipe or a disk keeps one of the few threads for files, which
-  # the database needs too. So there are never more than two. They end when the pipe or the
-  # disk answers.
+  # the database needs too, and nothing can end it. So the caller remembers it, and starts no
+  # other one for the same file. Another file has nothing to do with it.
   def read_checked(path, checked, owner, patience \\ @patience) do
-    case Enum.find(@readers, &is_nil(Process.whereis(&1))) do
-      nil -> @unreadable
-      name -> read_as(name, fn -> open(path, checked, owner) end, patience)
+    file = Map.take(checked, @identity)
+
+    if waits_for?(file),
+      do: @unreadable,
+      else: read_apart(file, fn -> open(path, checked, owner) end, patience)
+  end
+
+  defp waits_for?(file) do
+    case Process.get(__MODULE__) do
+      {reader, ^file} -> Process.alive?(reader)
+      _ -> false
     end
   end
 
-  defp read_as(name, read, patience) do
-    {_, ref} =
-      spawn_monitor(fn ->
-        Process.register(self(), name)
-        exit({:read, read.()})
-      end)
+  defp read_apart(file, read, patience) do
+    {reader, ref} = spawn_monitor(fn -> exit({:read, read.()}) end)
 
     receive do
       {:DOWN, ^ref, _, _, {:read, result}} -> result
@@ -75,6 +79,7 @@ defmodule ExOS.Policy.Delivery do
     after
       patience ->
         Process.demonitor(ref, [:flush])
+        Process.put(__MODULE__, {reader, file})
         @unreadable
     end
   end
@@ -115,7 +120,7 @@ defmodule ExOS.Policy.Delivery do
   def mark(path, now) do
     case File.lstat(path, time: :posix) do
       {:ok, %{ctime: changed}} when abs(changed - div(now, 1000)) <= 1 -> nil
-      {:ok, stat} -> Map.take(stat, [:major_device, :inode, :type, :size, :mtime, :ctime])
+      {:ok, stat} -> Map.take(stat, @identity)
       {:error, reason} -> reason
     end
   end
