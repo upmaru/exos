@@ -224,6 +224,10 @@ pkgs.testers.runNixOSTest {
         status, found = machine.execute(f"incus query '/1.0/operations/{operation}?project=agents'")
         return status == 0 and json.loads(found)["status"] == "Running"
 
+    def asked(operation):
+        """The command that counts how often the provider asked Incus to wait for the operation."""
+        return f"grep 'operations/{operation}/wait' /root/requests | grep -vc -e 'timeout=-1' -e 'timeout=0' || true"
+
     def start_create(name):
         """Has a create accepted that cannot end before `thaw`, and one more client that waits for it."""
         planned = plan(name)
@@ -236,11 +240,7 @@ pkgs.testers.runNixOSTest {
             f" ${pkgs.curl}/bin/curl -skv --http1.1 --cert {run}/pair/client.crt --key {run}/pair/client.key"
             f" '${enabled.url}/1.0/operations/{operation}/wait?timeout=-1&project=agents'"
         )
-        # Incus has both requests, this one and the provider's own.
-        for timeout in ["", "-v"]:
-            machine.wait_until_succeeds(
-                f"grep 'operations/{operation}/wait' /root/requests | grep {timeout} -e 'timeout=-1'", timeout=60
-            )
+        machine.wait_until_succeeds(f"grep 'operations/{operation}/wait' /root/requests | grep -e 'timeout=-1'", timeout=60)
         t.assertTrue(running(operation))
         return operation
 
@@ -257,10 +257,6 @@ pkgs.testers.runNixOSTest {
         ended = receipt(name)
         t.assertEqual(ended["native_ref"]["operation_id"], operation)
         return ended
-
-    def completed(ended):
-        t.assertEqual((ended["stage"], ended["error"]), ("completed", None))
-        t.assertEqual(ended["result"]["status"], "completed")
 
     def wait_for_provider(fingerprint):
         """Waits until the running provider has the certificate with this fingerprint."""
@@ -544,11 +540,13 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(status()["state"], "ready")
         for project in ["agents", "more"]:
             t.assertIn("result", instances(project))
-        completed(thaw("adding", operation))
+        ended = thaw("adding", operation)
+        t.assertEqual((ended["stage"], ended["error"]), ("completed", None))
+        t.assertEqual(ended["result"]["status"], "completed")
         t.assertEqual((show("exos-incus", "MainPID"), show("exos-incus", "NRestarts")), (before, "0"))
         t.assertEqual(status()["certificate"]["fingerprint"], fingerprint)
 
-    with subtest("A create that Incus accepted ends after its project was closed, and the provider sees it"):
+    with subtest("A create that Incus accepted ends after its project was closed, but the provider cannot see it"):
         late = plan("late")
         operation = start_create("closing")
         t.assertEqual(hand_over(revision=10, generation=5, projects=["more"])["projects"], ["more"])
@@ -556,20 +554,13 @@ pkgs.testers.runNixOSTest {
         # One that was admitted before and arrives now is not sent.
         refused = ask("submissions", *late)["receipt"]
         t.assertEqual((refused["stage"], refused["error"]["kind"]), ("not_submitted", "project_not_allowed"))
-        # The request with which the provider waits is older than the change, and stays.
-        completed(thaw("closing", operation))
-        machine.fail("incus query '/1.0/instances/late?project=agents'")
-
-    with subtest("A provider that asks again after the project was closed does not learn the end"):
-        t.assertEqual(hand_over(revision=11, generation=5, projects=["agents"])["projects"], ["agents"])
-        operation = start_create("unseen")
-        t.assertEqual(hand_over(revision=12, generation=5, projects=["more"])["projects"], ["more"])
+        # Incus refuses the next question about the operation. The request before it has ended.
         t.assertEqual(request("GET", f"/1.0/operations/{operation}/wait?timeout=0&project=agents")[0], 403)
-        machine.succeed("systemctl restart exos-incus")
-        wait_for_provider(fingerprint)
+        machine.wait_until_succeeds(f"test $({asked(operation)}) -gt {machine.succeed(asked(operation)).strip()}", timeout=60)
         # The instance is there. The receipt does not claim that, and names the operation.
-        ended = thaw("unseen", operation)
+        ended = thaw("closing", operation)
         t.assertEqual((ended["stage"], ended["error"]["kind"]), ("indeterminate", "unknown_outcome"))
+        machine.fail("incus query '/1.0/instances/late?project=agents'")
 
     with subtest("Root can take ExOS off this Incus"):
         machine.fail("exos-incus-access")

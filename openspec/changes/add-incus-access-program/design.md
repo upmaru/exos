@@ -213,7 +213,7 @@ A start of the machine has the same order: the entry is right first, and then th
 
 A stop at any point is finished at the next start. The same list again changes nothing, so a lost answer does no harm. A create that is running ends as `indeterminate` only if the provider misses its end while it restarts, as [today](../../../docs/incus-provider.md#outcome-of-a-create), or if the same list also closes its project.
 
-**A create that runs while its project is closed.** Incus finishes it. The provider learns the end only from a request that waited at Incus before the change, and one waits for up to a minute. If the create takes longer, or the provider restarts, Incus refuses each further question. The receipt then ends as `indeterminate` with the operation as its reference, although the instance may be there. That is true and claims nothing false, so the program does not wait for running creates: closing a project has to hold at once.
+**A create that runs while its project is closed.** Incus finishes it. The provider asks about it again every few seconds, and Incus refuses each question after the change. The receipt then ends as `indeterminate` with the operation as its reference, although the instance may be there. That is true and claims nothing false, so the program does not wait for running creates: closing a project has to hold at once.
 
 **A restored backup with an old certificate** has a lower generation than the next list, so it is replaced with that list. Before it, the certificate covers nothing.
 

@@ -159,7 +159,7 @@ The program looks again once a minute.
 
 ## Take ExOS off an Incus
 
-A project that is off the list is closed at once. A create that Incus is still working on there runs on, but the provider may not learn its end. Its receipt is then `indeterminate`, so look in Incus whether the instance is there.
+A project that is off the list is closed at once. A create that Incus is still working on there runs on, but the provider cannot see its end any more. Its receipt ends as `indeterminate`, so look in Incus whether the instance is there.
 
 An empty list closes all projects and keeps the certificate. To remove the certificate and the files, run this as root:
 
