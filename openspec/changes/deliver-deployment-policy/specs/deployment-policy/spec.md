@@ -30,6 +30,11 @@ A new document SHALL take effect without a restart and SHALL NOT end a waiting r
 - **WHEN** a create waits in `api`, and the host delivers a baseline without `api`
 - **THEN** the create can no longer be admitted and ends as `not_submitted`, and a request in `web` goes on waiting
 
+#### Scenario: Document that comes too early
+
+- **WHEN** the host delivers a document whose `not_before` is still ahead, and does not touch the file again
+- **THEN** ExOS refuses it at first, and takes it within five seconds after that time has come
+
 #### Scenario: Restored database
 
 - **WHEN** the database comes from a backup with an older baseline that names a project which the present file does not name

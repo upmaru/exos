@@ -6,6 +6,7 @@ defmodule ExOS.Capability do
 
   alias ExOS.CanonicalJSON
   alias ExOS.Capability.Schema
+  alias ExOS.Journal.Namespace
   alias ExOS.Providers.{Contract, Writes}
 
   @type context :: %{
@@ -71,9 +72,6 @@ defmodule ExOS.Capability do
               {:ok, map()} | {:ok, map(), preview :: map()} | {:error, failure()}
   @optional_callbacks execute_stream: 4, plan: 2
 
-  # The same names that a policy can list.
-  @namespace ~r/\A[A-Za-z0-9_][A-Za-z0-9._-]{0,254}\z/
-
   @doc false
   def valid?(%{usage: text} = descriptor) do
     is_binary(text) and byte_size(text) in 1..2048 and String.valid?(text) and
@@ -136,10 +134,6 @@ defmodule ExOS.Capability do
     end
   end
 
-  @doc "Whether this can be the name of a namespace."
-  @spec namespace?(term()) :: boolean()
-  def namespace?(name), do: is_binary(name) and Regex.match?(@namespace, name)
-
   @doc """
   Whether `input` fits the contract: its schema, the name of its namespace and, if it has
   one, its size limit.
@@ -154,7 +148,8 @@ defmodule ExOS.Capability do
   @spec accepts?(descriptor(), term()) :: boolean()
   def accepts?(descriptor, input) do
     Schema.accepts?(descriptor.input_schema, input) and
-      (descriptor.namespace_field == nil or namespace?(input[descriptor.namespace_field])) and
+      (descriptor.namespace_field == nil or
+         Namespace.name?(input[descriptor.namespace_field])) and
       case descriptor do
         %{max_input_bytes: max} -> byte_size(CanonicalJSON.encode!(input)) <= max
         _ -> true

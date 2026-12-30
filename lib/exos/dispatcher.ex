@@ -147,7 +147,7 @@ defmodule ExOS.Dispatcher do
 
     # Without a reader key no intent commits, so the receipt has to end as refused.
     result = with {:error, :reader_key_unavailable = code} <- reserved, do: {:rejected, code}
-    conclude(result, caller, contract.operation_id, execution_id, %{id: execution_id}, nil)
+    conclude(result, caller, contract.operation_id, execution_id, %{id: execution_id}, %{})
   end
 
   defp ask(read, deadline, limit) do
@@ -202,14 +202,14 @@ defmodule ExOS.Dispatcher do
         {:error, code} -> {:rejected, refusal(action, code)}
       end
 
-    conclude(result, caller, operation_id, id, receipt, request)
+    conclude(result, caller, operation_id, id, receipt, %{input: input, request: request})
   end
 
-  defp conclude(result, caller, operation_id, id, receipt, request) do
+  defp conclude(result, caller, operation_id, id, receipt, source) do
     case result do
       {:ok, result} -> {:ok, %{correlation_id: id, result: result}}
       {:error, code} when is_atom(code) -> failed(id, code, reason(code, %{}), receipt)
-      refused -> reject(caller, operation_id, id, refused, receipt, request)
+      refused -> reject(caller, operation_id, id, refused, receipt, source)
     end
   end
 
@@ -250,15 +250,15 @@ defmodule ExOS.Dispatcher do
   defp refusal(action, code) when action in [:preview, {:execute, nil}], do: code
   defp refusal(_, _), do: :approval_required
 
-  defp reject(caller, operation_id, id, refused, receipt, request) do
+  defp reject(caller, operation_id, id, refused, receipt, source) do
     {code, evidence} =
       case refused do
         {:rejected, code} -> {code, %{}}
         {:error, {:policy, code, evidence}} -> {code, evidence}
       end
 
-    {:error, recorded} =
-      Audit.reject(caller, operation_id, id, code, linked(receipt), request, evidence)
+    refused = Map.merge(source, %{execution_id: linked(receipt), evidence: evidence})
+    {:error, recorded} = Audit.reject(caller, operation_id, id, code, refused)
 
     failed(id, recorded, reason(code, evidence), receipt)
   end
@@ -484,8 +484,8 @@ defmodule ExOS.Dispatcher do
     end
   end
 
-  defp admit(nil, context, %{effects: :read_only} = descriptor, _, _, content, plan) do
-    with {:ok, intent} <- Audit.intent(context, descriptor, content, plan),
+  defp admit(nil, context, %{effects: :read_only} = descriptor, _, input, content, plan) do
+    with {:ok, intent} <- Audit.intent(context, descriptor, input, content, plan),
          do: {:ok, {intent, nil}}
   end
 

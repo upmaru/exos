@@ -259,6 +259,41 @@ defmodule ExOS.Policy do
     |> Enum.sort()
   end
 
+  @doc """
+  Whether the policy opens a namespace of `target` to anybody: every document grants one same
+  principal one same operation there. A grant that asks for an approval counts too.
+  """
+  @spec open?(t(), String.t(), String.t(), integer()) :: boolean()
+  def open?(%__MODULE__{} = policy, target, namespace, now) do
+    valid(policy, now) == :ok and
+      policy.layers |> Enum.map(&opening(&1, target, namespace)) |> shared?(nil, [])
+  end
+
+  # The grants of one document there, with sets, because each list can have 256 names.
+  defp opening(layer, target, namespace) do
+    for grant <- layer.grants, target in grant.targets, namespace in grant.namespaces do
+      {grant, MapSet.new(grant.operations), MapSet.new(grant.principals)}
+    end
+  end
+
+  # Takes one grant of each document. Together they open it if they have an operation and a
+  # principal in common. Two grants of the same document never combine.
+  defp shared?([], _, chosen) do
+    Enum.any?(chosen, fn {_, _, principals} ->
+      Enum.any?(principals, fn principal -> Enum.all?(chosen, &opens?(&1, principal)) end)
+    end)
+  end
+
+  defp shared?([grants | rest], operations, chosen) do
+    Enum.any?(grants, fn {_, own, _} = grant ->
+      common = if operations, do: MapSet.intersection(operations, own), else: own
+      MapSet.size(common) > 0 and shared?(rest, common, [grant | chosen])
+    end)
+  end
+
+  defp opens?({grant, _, principals}, principal),
+    do: principal in principals or Grant.new_principal?(grant, principal)
+
   @doc "Whether every document lets `principal` read all callers' activity on `target`."
   @spec operator_reader?(t(), String.t(), String.t()) :: boolean()
   def operator_reader?(%__MODULE__{layers: layers}, principal, target) do

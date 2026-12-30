@@ -16,7 +16,7 @@ defmodule ExOS.Capability.Approvals do
   alias ExOS.{CanonicalJSON, Capability, Journal, Repo, UUIDv7}
   alias ExOS.Capability.{Approval, Audit, Budget, Governance, Policy, Registry}
   alias ExOS.Executions.Unsent
-  alias ExOS.Journal.{Content, Projection}
+  alias ExOS.Journal.{Content, Entry, Namespace, Projection}
   alias ExOS.Providers.Writes
 
   @max_ttl_ms 300_000
@@ -68,6 +68,8 @@ defmodule ExOS.Capability.Approvals do
         "resources_sha256" => resources_digest(plan.approval_id, resources)
       })
 
+    namespace = Capability.Namespace.of(descriptor, plan.input)
+
     # The policy check, the request and its evidence share one transaction.
     propose = &Governance.propose(descriptor, governed, &1)
 
@@ -75,7 +77,8 @@ defmodule ExOS.Capability.Approvals do
       plan
       |> shown()
       |> Content.with_sealed(fn content ->
-        Journal.Writer.run(fn -> store_request(context, metadata, content, now, propose) end)
+        attrs = context |> request(metadata, content) |> Namespace.put(namespace)
+        Journal.Writer.run(fn -> store_request(attrs, now, propose) end)
       end)
 
     case saved do
@@ -85,17 +88,17 @@ defmodule ExOS.Capability.Approvals do
     end
   end
 
-  defp store_request(context, metadata, content, issued_at, propose) do
+  defp store_request(%{metadata: metadata} = attrs, issued_at, propose) do
     expiry = metadata["expires_at"]
 
     with {:ok, now} <- reliable_time(),
          true <- issued_at <= now and now < expiry,
          {:ok, evidence} <- propose.(now),
-         metadata = Map.merge(metadata, evidence),
-         {:ok, entry} <- ask(context, metadata, content, now) do
+         attrs = %{attrs | metadata: Map.merge(metadata, evidence)},
+         {:ok, entry} <- Audit.append_and_project(attrs, now) do
       approval =
         Repo.insert!(%Approval{
-          id: context.correlation_id,
+          id: metadata["approval_id"],
           plan_sha256: metadata["plan_sha256"],
           issued_at: issued_at,
           expires_at: expiry,
@@ -110,12 +113,11 @@ defmodule ExOS.Capability.Approvals do
   end
 
   # The request of a recorded write also moves its execution.
-  defp ask(context, metadata, content, now) do
+  defp request(context, metadata, content) do
     context
     |> Map.take([:gateway, :principal, :target])
     |> Map.merge(%{kind: "approval_requested", content: content})
     |> Map.put(:metadata, Audit.link(metadata, context[:execution_id]))
-    |> Audit.append_and_project(now)
   end
 
   @doc "Decide the exact plan as a separately authenticated, authorized local principal."
@@ -199,7 +201,7 @@ defmodule ExOS.Capability.Approvals do
         "plan_sha256" => approval.plan_sha256
       })
 
-    append = fn -> append(approver, "approval_decided", metadata, content, now) end
+    append = fn -> append(approver, approval, {"approval_decided", metadata, content}, now) end
 
     with {:ok, _} <- Projection.move(approval, "approval_decided", metadata, append),
          {:ok, _} <- end_denied(approval.id, decision, now),
@@ -339,7 +341,7 @@ defmodule ExOS.Capability.Approvals do
       "request_sequence" => approval.request_sequence
     }
 
-    append = fn -> append(actor, "approval_expired", metadata, nil, now) end
+    append = fn -> append(actor, approval, {"approval_expired", metadata, nil}, now) end
     Projection.move(approval, "approval_expired", metadata, append)
   end
 
@@ -360,6 +362,7 @@ defmodule ExOS.Capability.Approvals do
       context
       |> Map.take([:gateway, :principal, :target])
       |> Map.merge(%{kind: "capability_intent", metadata: metadata, content: content})
+      |> Namespace.put(namespace(approval))
 
     append = fn -> Audit.append_and_project(attrs, now) end
 
@@ -437,10 +440,14 @@ defmodule ExOS.Capability.Approvals do
     }
   end
 
-  defp append(identity, kind, metadata, content, now) do
+  defp append(identity, approval, {kind, metadata, content}, now) do
     identity
     |> Map.take([:gateway, :principal, :target])
     |> Map.merge(%{kind: kind, metadata: metadata, content: content})
+    |> Namespace.put(namespace(approval))
     |> Journal.append_in_transaction(now)
   end
+
+  # What becomes of a request belongs where the request does.
+  defp namespace(approval), do: Repo.get!(Entry, approval.request_sequence).namespace
 end

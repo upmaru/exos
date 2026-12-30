@@ -7,6 +7,7 @@ defmodule ExOS.Web.ExecutionController do
 
   alias ExOS.Admission
   alias ExOS.Admission.Error
+  alias ExOS.Capability.Namespace
   alias ExOS.Executions
   alias ExOS.Executions.{Events, Execution, Snapshot}
   alias ExOS.Web.{AdmissionController, Cursor}
@@ -41,7 +42,7 @@ defmodule ExOS.Web.ExecutionController do
         |> json(receipt(execution))
 
       {:error, code} ->
-        refuse(conn, code)
+        refuse(conn, code, fn -> Executions.refused_namespace(admission, conn.body_params) end)
     end
   end
 
@@ -62,7 +63,7 @@ defmodule ExOS.Web.ExecutionController do
   def decide(%{assigns: %{admitted: admission}} = conn, _) do
     case Executions.decide(admission, conn.path_params["id"], conn.body_params) do
       {:ok, decision} -> conn |> put_resp_header("cache-control", "no-store") |> json(decision)
-      {:error, code} -> refuse(conn, code)
+      {:error, code} -> refuse(conn, code, fn -> decided_namespace(admission, conn) end)
     end
   end
 
@@ -159,20 +160,32 @@ defmodule ExOS.Web.ExecutionController do
     end
   end
 
-  # The journal gets the evidence and never the names of the projects.
-  defp refuse(conn, %{code: code, evidence: evidence} = refusal) do
-    Admission.refused(conn.assigns.admitted, code, evidence)
+  # What a decision is about says where it belongs, if there is such an execution. Also if the
+  # decision itself is malformed, so nothing has looked at the execution yet.
+  defp decided_namespace(%{assertion: a}, conn) do
+    case Namespace.recorded(a.target, conn.path_params["id"]) do
+      {:ok, namespace} -> namespace
+      :error -> :unknown
+    end
+  end
+
+  # The journal gets the evidence and never the names of the projects. `namespace` finds the
+  # one of the entry.
+  defp refuse(conn, refusal, namespace \\ fn -> :not_checked end)
+
+  defp refuse(conn, %{code: code, evidence: evidence} = refusal, namespace) do
+    Admission.refused(conn.assigns.admitted, code, evidence, namespace.())
     answer(conn, code, Map.take(refusal, [:projects, :more, :decision]))
   end
 
-  defp refuse(conn, code) when is_map_key(@errors, code) do
-    Admission.refused(conn.assigns.admitted, code)
+  defp refuse(conn, code, namespace) when is_map_key(@errors, code) do
+    Admission.refused(conn.assigns.admitted, code, %{}, namespace.())
     answer(conn, code, %{})
   end
 
-  defp refuse(conn, code) do
+  defp refuse(conn, code, namespace) do
     if code in [:assertion_expired, :reader_key_unavailable],
-      do: Admission.refused(conn.assigns.admitted, code)
+      do: Admission.refused(conn.assigns.admitted, code, %{}, namespace.())
 
     AdmissionController.refused(conn, Error.new(code))
   end

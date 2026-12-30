@@ -838,6 +838,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
 
       %{"entries" => [entry]} = json_response(signed(key, "GET", "/journal", nil, claims), 200)
       assert entry["sequence"] == Repo.get!(Approval, mine).request_sequence
+      assert {"agents", entry} = Map.pop!(entry, "namespace")
       refute inspect(entry) =~ "agents"
 
       assert %{"sealed" => _} = json_response(preview(key, mine, claims), 200)

@@ -3,6 +3,7 @@ defmodule ExOS.CapabilityNamespaceTest do
   use ExUnit.Case, async: true
 
   alias ExOS.{Capability, GovernedFixture}
+  alias ExOS.Capability.Namespace
 
   @read GovernedFixture.Read.descriptor()
   @write GovernedFixture.Write.descriptor()
@@ -43,6 +44,17 @@ defmodule ExOS.CapabilityNamespaceTest do
 
     for name <- ["", "-", "-a", ".a", "a/b", "a:b", "a b", "a\n", "ä", String.duplicate("a", 256)],
         do: assert({name, false} == {name, accepts?.(name)})
+  end
+
+  test "an entry gets the declared field, and nothing that cannot be a name" do
+    of = &Namespace.of(%{namespace_field: &1}, &2)
+    input = %{"project" => "agents", "site" => "north"}
+
+    assert {of.("project", input), of.("site", input), of.(nil, input)} ==
+             {"agents", "north", nil}
+
+    for input <- [%{}, %{"site" => "north"}, %{"project" => "a/b"}, %{"project" => 1}, nil, []],
+        do: assert(of.("project", input) == :unknown)
   end
 
   test "no operation of ExOS core has a namespace" do

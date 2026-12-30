@@ -73,6 +73,53 @@ defmodule ExOS.Policy.DeliveryTest do
     :sys.get_state(Store)
   end
 
+  # What the timer does every five seconds.
+  defp look do
+    send(Store, :look)
+    :sys.get_state(Store)
+  end
+
+  # A read of the file that hangs, as if the disk did not answer. The file itself stays as
+  # it is. Returns what lets the reader go.
+  defp hang(%{document: file, uid: uid}, inside \\ & &1.()) do
+    pipe = file <> ".pipe"
+    {_, 0} = System.cmd("mkfifo", ["-m", "600", pipe])
+    checked = File.lstat!(file)
+    test = self()
+
+    inside.(fn ->
+      before = Process.get(Delivery, [])
+      # Nobody writes, so it would wait for ever, however long this is.
+      {:error, :document_unreadable} = Delivery.read_checked(pipe, checked, uid, 100)
+      [{reader, _} | _] = Process.get(Delivery)
+      # Otherwise nobody reads it, because it counted as a file that somebody waits for.
+      false = List.keymember?(before, reader, 0)
+      send(test, {:reader, reader})
+    end)
+
+    assert_received {:reader, reader}
+    ref = Process.monitor(reader)
+
+    fn ->
+      # A writer lets everybody go who waits for one.
+      {_, 0} = System.cmd("sh", ["-c", ": > \"$0\"", pipe])
+      assert_receive {:DOWN, ^ref, _, _, _}, 15_000
+      File.rm!(pipe)
+    end
+  end
+
+  # The same in the process of the store, which remembers its own reader.
+  defp hang_store(context) do
+    hang(context, fn read -> :sys.replace_state(Store, &(read.() && &1)) end)
+  end
+
+  # Whether a look read the file. It writes a report each time that it does.
+  defp read?(%{report: path}) do
+    :ok = Delivery.remove(path)
+    look()
+    File.exists?(path)
+  end
+
   defp json(kind, overrides \\ %{}),
     do:
       kind
@@ -327,18 +374,11 @@ defmodule ExOS.Policy.DeliveryTest do
       deliver(context.document, json("baseline"))
 
       # The policy cannot be opened at all.
-      broken = :atomics.new(1, [])
-      :atomics.put(broken, 1, 1)
-
-      clock = fn ->
-        if self() == Process.whereis(Store) and :atomics.get(broken, 1) == 1, do: exit(:marked)
-        @now
-      end
-
-      start(options(context, :baseline, clock: clock))
+      Repo.query!("ALTER TABLE policy_installations RENAME TO away")
+      start(options(context))
       assert outcome(context) == refused("policy_unavailable")
       assert %{"target" => @host, "active" => nil} = report(context)
-      :atomics.put(broken, 1, 0)
+      Repo.query!("ALTER TABLE away RENAME TO policy_installations")
       tick()
       assert outcome(context) == active()
       assert [%{revision: 1}] = stored()
@@ -549,17 +589,57 @@ defmodule ExOS.Policy.DeliveryTest do
       assert {:ok, _} = Delivery.read_checked(file, checked, uid)
     end
 
-    test "that became a pipe after the check stops nobody", context do
+    test "that became a pipe after the check stops nobody, and has one reader", context do
       %{document: file, uid: uid} = context
       deliver(file, json("baseline"))
-      checked = File.lstat!(file)
-      File.rm!(file)
-      {_, 0} = System.cmd("mkfifo", ["-m", "600", file])
-      # Nobody writes, so it would wait for ever, however long this is.
-      assert {:error, :document_unreadable} = Delivery.read_checked(file, checked, uid, 100)
+      release = hang(context)
       refute_received _
-      # A writer lets the thread go that waits for one.
-      {_, 0} = System.cmd("sh", ["-c", ": > \"$0\"", file])
+
+      # Another reader would take another thread. So nobody opens this file for now.
+      assert {:error, :document_unreadable} = Delivery.read(file, uid)
+
+      # A file that replaces it is another one, and the reader before keeps nobody from it.
+      deliver(file, json("baseline", %{"revision" => 2}))
+      assert {:ok, bytes} = Delivery.read(file, uid)
+      assert bytes == json("baseline", %{"revision" => 2})
+
+      # Of another size, because it can get the inode of the first one in the same second.
+      other = file <> ".other"
+      deliver(other, json("baseline", %{"revision" => 1_000}))
+      again = hang(%{context | document: other})
+      assert {:ok, _} = Delivery.read(file, uid)
+      again.()
+      release.()
+      refute_received _
+    end
+
+    test "is not read while four readers wait, each for another file", context do
+      %{document: file, uid: uid} = context
+      deliver(file, json("baseline"))
+
+      [first | others] =
+        for n <- 1..4 do
+          assert {:ok, _} = Delivery.read(file, uid)
+          # Each has another size, so none is taken for a file before.
+          other = "#{file}.#{n}"
+          deliver(other, json("baseline", %{"revision" => 10 ** n}))
+          hang(%{context | document: other})
+        end
+
+      assert {:error, :document_unreadable} = Delivery.read(file, uid)
+      refute_received _
+      first.()
+      assert {:ok, _} = Delivery.read(file, uid)
+      Enum.each(others, & &1.())
+    end
+
+    test "is read again by the same process once its reader is gone", context do
+      %{document: file, uid: uid} = context
+      deliver(file, json("baseline"))
+      release = hang(context)
+      assert {:error, :document_unreadable} = Delivery.read(file, uid)
+      release.()
+      assert {:ok, _} = Delivery.read(file, uid)
     end
 
     test "that ExOS may not open is refused, not missing", context do
@@ -620,6 +700,281 @@ defmodule ExOS.Policy.DeliveryTest do
       restart(options(context))
       assert outcome(context) == active()
       assert {:allow, _} = decide()
+    end
+  end
+
+  describe "while ExOS runs" do
+    setup context do
+      deliver(context.document, json("baseline"))
+      start(options(context))
+      {:ok, store: Process.whereis(Store)}
+    end
+
+    test "the timer finds each new file, and the process stays", context do
+      for revision <- 2..3 do
+        deliver(context.document, json("baseline", %{"revision" => revision}))
+        # The timer needs five seconds. The limit is only for a test that would never end.
+        assert eventually(fn -> report(context)["active"]["revision"] == revision end, 30_000)
+      end
+
+      assert outcome(context) == active()
+      assert Process.whereis(Store) == context.store
+      assert length(entries()) == 3
+    end
+
+    defp eventually(done, left) when left <= 0, do: done.()
+
+    defp eventually(done, left) do
+      done.() or
+        (
+          Process.sleep(50)
+          eventually(done, left - 50)
+        )
+    end
+
+    test "a file that did not change is not read again", context do
+      refute read?(context)
+      refute read?(context)
+
+      # The same content in a new file is read, and activates nothing.
+      deliver(context.document, json("baseline"))
+      assert read?(context)
+      assert outcome(context) == active()
+      refute read?(context)
+      assert length(entries()) == 1
+    end
+
+    test "the last of two files of the same second counts, whatever the inode", context do
+      # The file system gives times in whole seconds. The store looks within that second.
+      %{ctime: second} = File.stat!(context.document, time: :posix)
+      :atomics.put(Process.get(:clock), 1, second * 1000)
+      assert Delivery.mark(context.document, second * 1000 + 1999) == nil
+      assert Delivery.mark(context.document, second * 1000 - 1000) == nil
+      assert Delivery.mark(context.document, second * 1000 + 2000) != nil
+
+      deliver(context.document, json("baseline", %{"revision" => 2}))
+      deliver(context.document, json("baseline", %{"revision" => 3}))
+      look()
+      assert %{"active" => %{"revision" => 3}, "highest_revision" => 3} = report(context)
+      assert [{:baseline, 1}, {:baseline, 3}] = revisions()
+
+      # So it reads a file of that second again, and once more when the second has passed.
+      :atomics.put(Process.get(:clock), 1, second * 1000)
+      assert read?(context)
+      advance(60 * @minute)
+      assert read?(context)
+      refute read?(context)
+    end
+
+    test "a file that is refused or removed changes nothing, and is read once", context do
+      for {change, expected} <- [
+            {fn -> deliver(context.document, "{}") end, refused("policy_malformed")},
+            {fn -> File.rm!(context.document) end, missing()},
+            {fn -> File.mkdir!(context.document) end, refused("document_unreadable")}
+          ] do
+        change.()
+        look()
+        assert outcome(context) == expected
+        assert %{"active" => %{"revision" => 1}} = report(context)
+        assert [%{revision: 1}] = stored()
+        refute read?(context)
+
+        # Only a file that could not be read may be another one without a change.
+        tick()
+        assert File.exists?(context.report) == (expected == refused("document_unreadable"))
+      end
+
+      File.rmdir!(context.document)
+      deliver(context.document, json("baseline", %{"revision" => 2}))
+      look()
+      assert outcome(context) == active()
+      assert [%{revision: 2}] = stored()
+      assert Process.whereis(Store) == context.store
+    end
+
+    test "a file whose owner or mode was corrected is read again", context do
+      deliver(context.document, json("baseline", %{"revision" => 2}))
+      File.chmod!(context.document, 0o666)
+      # The time of the change is what the correction moves, so it has to be another second.
+      look()
+      assert outcome(context) == refused("document_unreadable")
+      tick()
+      assert outcome(context) == refused("document_unreadable")
+      seen = Delivery.mark(context.document, @now)
+      File.chmod!(context.document, 0o640)
+      File.touch!(context.document, 1_700_000_000)
+      assert Delivery.mark(context.document, @now) != seen
+      look()
+      assert outcome(context) == active()
+      assert [%{revision: 2}] = stored()
+    end
+
+    test "a file is read again once the disk answers, without anybody replacing it", context do
+      deliver(context.document, json("baseline", %{"revision" => 2}))
+      release = hang_store(context)
+      look()
+      assert outcome(context) == refused("document_unreadable")
+      assert %{"active" => %{"revision" => 1}} = report(context)
+      tick()
+      assert outcome(context) == refused("document_unreadable")
+
+      release.()
+      # The file is the same one, so a look does not read it.
+      refute read?(context)
+      tick()
+      assert outcome(context) == active()
+      assert [%{revision: 2}] = stored()
+      assert length(entries()) == 2
+
+      # That is the end of it.
+      :ok = Delivery.remove(context.report)
+      tick()
+      refute File.exists?(context.report)
+    end
+
+    test "a new file is read at once while a reader still waits for the one before", context do
+      deliver(context.document, json("baseline", %{"revision" => 2}))
+      release = hang_store(context)
+      look()
+      assert outcome(context) == refused("document_unreadable")
+
+      deliver(context.document, json("baseline", %{"revision" => 3}))
+      look()
+      assert outcome(context) == active()
+      assert [%{revision: 3}] = stored()
+      release.()
+    end
+
+    test "a file that the disk gives again is no refresh", context do
+      grant_as_owner(%{"expires_at" => @now + 10 * @minute})
+      advance(11 * @minute)
+      tick()
+      advance(-5 * @minute)
+      assert {:error, :clock_unreliable} = Store.current()
+      count = length(entries())
+
+      # Another file with the same content, which the store cannot read at first.
+      deliver(context.document, json("baseline"))
+      release = hang_store(context)
+      look()
+      assert outcome(context) == refused("document_unreadable")
+      release.()
+      tick()
+      assert outcome(context) == active()
+      assert {:error, :clock_unreliable} = Store.current()
+      assert length(entries()) == count
+    end
+
+    test "a file is read again also while no policy can be opened", context do
+      release = hang_store(context)
+      Keys.put({:error, :no_seed})
+      :sys.get_state(Store)
+      assert outcome(context) == refused("document_unreadable")
+      release.()
+      tick()
+      assert outcome(context) == refused("policy_host_unknown")
+    end
+
+    test "a document that is too early is taken when its time has come", context do
+      from = @now + 10 * @minute
+      deliver(context.document, json("baseline", %{"revision" => 2, "not_before" => from}))
+      look()
+      assert outcome(context) == refused("policy_not_valid")
+      refute read?(context)
+
+      advance(10 * @minute - 1)
+      refute read?(context)
+      advance(1)
+      assert read?(context)
+      assert outcome(context) == active()
+      assert [%{revision: 2}] = stored()
+      refute read?(context)
+    end
+
+    test "the time of a document that is gone brings no look", context do
+      from = @now + 10 * @minute
+      deliver(context.document, json("baseline", %{"revision" => 2, "not_before" => from}))
+      look()
+      File.rm!(context.document)
+      look()
+      assert outcome(context) == missing()
+      advance(10 * @minute)
+      refute read?(context)
+    end
+
+    test "a file that is replaced at any moment of a look is found", context do
+      # The store asks for the time at several points of a look. One of them, each in its
+      # own round, replaces the file. The spaces give each file a size of its own.
+      swap = :atomics.new(1, signed: true)
+      %{document: path} = context
+
+      clock = fn ->
+        if self() == Process.whereis(Store) and :atomics.sub_get(swap, 1, 1) == 0 do
+          revision = path |> File.read!() |> Jason.decode!() |> Map.fetch!("revision")
+          deliver(path, String.duplicate(" ", revision) <> next(revision))
+        end
+
+        @now
+      end
+
+      restart(options(context, :baseline, clock: clock))
+
+      for call <- 1..12 do
+        revision = 2 * call
+        deliver(path, String.duplicate(" ", revision - 1) <> next(revision - 1))
+        :atomics.put(swap, 1, call)
+        look()
+        replaced? = :atomics.get(swap, 1) <= 0
+        :atomics.put(swap, 1, 0)
+        look()
+
+        assert report(context)["active"]["revision"] ==
+                 if(replaced?, do: revision + 1, else: revision)
+
+        assert replaced? or call > 3
+      end
+    end
+
+    defp next(revision), do: json("baseline", %{"revision" => revision + 1})
+
+    test "an expired document is not looked at again", context do
+      window = %{"not_before" => @now - 2 * @minute, "expires_at" => @now - @minute}
+      deliver(context.document, json("baseline", Map.put(window, "revision", 2)))
+      look()
+      assert outcome(context) == refused("policy_not_valid")
+      refute read?(context)
+      advance(@minute)
+      refute read?(context)
+    end
+
+    test "a stop because of the clock stays with the same content in a new file", context do
+      grant_as_owner(%{"expires_at" => @now + 10 * @minute})
+      advance(11 * @minute)
+      tick()
+      advance(-5 * @minute)
+      assert {:error, :clock_unreliable} = Store.current()
+      deliver(context.document, json("baseline"))
+      assert read?(context)
+      assert outcome(context) == active()
+      assert {:error, :clock_unreliable} = Store.current()
+
+      deliver(context.document, json("baseline", %{"revision" => 2}))
+      look()
+      assert {:allow, _} = decide()
+    end
+
+    test "a file is found also while no policy can be opened", context do
+      Keys.put({:error, :no_seed})
+      :sys.get_state(Store)
+      File.rm!(context.document)
+      look()
+      assert outcome(context) == missing()
+      deliver(context.document, json("baseline", %{"revision" => 2}))
+      look()
+      assert outcome(context) == refused("policy_host_unknown")
+      host(context.seed, @host)
+      :sys.get_state(Store)
+      assert outcome(context) == active()
     end
   end
 

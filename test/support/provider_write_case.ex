@@ -5,9 +5,10 @@ defmodule ExOS.ProviderWriteCase do
   """
   import ExOS.GatewayFixtures, only: [host_id: 0]
   import ExOS.GovernedWriteCase, only: [body: 2, entries: 1]
+  import ExOS.ScriptedProvider, only: [until: 1]
   import ExUnit.Callbacks
 
-  alias ExOS.Capability.{Approval, Audit, Governance}
+  alias ExOS.Capability.{Approval, Audit, Budget, Governance}
   alias ExOS.{GovernedFixture, Journal, PolicyFixtures, Repo, ScriptedProvider}
   alias ExOS.Policy.Store
   alias ExOS.Providers.Writes
@@ -95,6 +96,31 @@ defmodule ExOS.ProviderWriteCase do
   """
   def journal_expired(id) do
     {:ok, _} = Journal.append(%{kind: "clock_sample"}, now: Repo.get!(Approval, id).expires_at)
+  end
+
+  @doc """
+  Holds what `start` begins at its slot until `change` has run. The budget goes on in any
+  case, also if one of them fails or the test runs out of time.
+  """
+  def held(start, change) do
+    budget = Process.whereis(Budget)
+    resume = fn -> if Process.alive?(budget), do: :sys.resume(budget) end
+    on_exit(resume)
+    :ok = :sys.suspend(budget)
+
+    try do
+      result = start.()
+
+      until(fn ->
+        {:messages, messages} = Process.info(budget, :messages)
+        Enum.any?(messages, &match?({:"$gen_call", _, {:reserve, _, _}}, &1))
+      end)
+
+      change.()
+      result
+    after
+      resume.()
+    end
   end
 
   @doc "The body of a submission of the create."

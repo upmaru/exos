@@ -23,6 +23,7 @@ defmodule ExOS.Executions.Unsent do
       metadata = Map.merge(metadata(execution), given(reason))
       attrs = Map.take(execution, [:gateway, :principal, :target])
       attrs = Map.merge(attrs, %{kind: kind, metadata: metadata})
+      attrs = Journal.Namespace.put(attrs, execution.namespace)
       append = fn -> Journal.append_in_transaction(attrs, now) end
 
       with {:ok, {ended, _}} <- Projection.move(execution, kind, metadata, append),
