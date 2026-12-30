@@ -167,7 +167,7 @@ The states have to be stored. Incus alone cannot tell an entry that was never ad
 - If the record cannot be read, the program removes the entries whose names it knows from the directories, then the record and the pairs, and starts over. The generation has to be higher than every one in the names of the directories. If there are none, it has to be higher than that of the first list that arrived with the damage.
 - A state directory that others can use is for root to repair. Nothing in it is changed.
 
-If the disk takes nothing, a list still counts until the next start of the machine, so that it can close a project. If it asks for a higher generation, the old certificate covers nothing, and the reason is `state_damaged`.
+If the disk takes nothing, a list still counts until the next start of the machine, so that it can close a project. If it asks for a higher generation, the old certificate covers nothing, and the reason is `state_damaged`. The same holds if the program cannot write what the provider needs below `/run`. Before it reports this reason, it closes every entry of its own, also that of a replaced pair. If Incus does not take that, the reason is `incus_unavailable`.
 
 If everything is gone, the program no longer knows its old entry. It cannot guess, so the old entry stays until a list names its fingerprint in `revoked`. A host that keeps the fingerprints it has seen, as Macus will, sends that with the next list.
 
@@ -231,7 +231,9 @@ A loopback address is the recommendation. Whoever has a copy of the key can then
 `services.exos.incusAccess` has these options: `enable`, `package`, `url`, `socket` (the Unix socket of Incus), `stateDirectory`, and `authority`, which is now only the ID of a gateway in the seed.
 
 - The program starts after Incus and only if the seed exists.
-- When a certificate is ready, it writes `/run/exos-incus-access/provider.json` with the URL and the fingerprint of Incus. `pair` beside it is a link to the directory with `client.crt` and `client.key`. The file is removed before the link changes and is written after it. The unit of `exos-incus` starts when this file appears and restarts when it changes.
+- When a certificate is ready, it writes `/run/exos-incus-access/provider.json` with the URL and the fingerprint of Incus. `pair` beside it is a link to the directory with `client.crt` and `client.key`. The file is removed before the link changes and is written after it. The unit of `exos-incus` starts when this file appears, restarts when it changes and stops when it goes.
+- After each change of that file the program leaves an empty file `changed`. A path unit of systemd sees it, and its service removes it before it looks after the provider. A path unit that watches `provider.json` itself can miss a change that comes while the provider restarts. The program makes the file as `changing` before the change and renames it afterwards. So after a stop in between, its next start or comparison still announces the change.
+- Its unit stops like those of ExOS and the providers: it repeats SIGTERM until the program has ended, because a release drops a signal that comes early in its start. The type `simple` that this needs is the default.
 - **The provider gets this file and the current pair as credentials of its unit.** systemd reads them as root, so the user of the provider needs no access to either directory. The provider reads address and fingerprint from there, instead of the two variables of today.
 - **ExOS core does not depend on it.** If the program or the provider is off, core, other providers, Incus and all workloads run on.
 

@@ -9,9 +9,10 @@ defmodule ExOS.Incus.Application do
   | `EXOS_PROVIDER_TARGET`, `EXOS_PROVIDER_GENERATION` | The binding |
   | `EXOS_PROVIDER_BUNDLE` | The directory that `package/1` wrote |
   | `STATE_DIRECTORY` | A directory that only the provider can reach |
-  | `CREDENTIALS_DIRECTORY` | Holds `incus-client.crt` and `incus-client.key` |
-  | `EXOS_INCUS_URL` | The HTTPS origin of Incus |
-  | `EXOS_INCUS_FINGERPRINT` | The SHA-256 of the certificate that Incus serves there |
+  | `CREDENTIALS_DIRECTORY` | Holds `incus.json`, `incus-client.crt` and `incus-client.key` |
+
+  `incus.json` has the `url` of Incus, an HTTPS origin, and the `fingerprint`, which is the
+  SHA-256 of the certificate that Incus serves there. `exos-incus-access` writes it.
   """
   use Application
   alias ExOS.Incus.{Backend, Contracts, Handler}
@@ -37,11 +38,12 @@ defmodule ExOS.Incus.Application do
   @spec options(%{String.t() => String.t()}) :: keyword()
   def options(env) do
     credentials = setting(env, "CREDENTIALS_DIRECTORY")
+    {url, fingerprint} = server(Path.join(credentials, "incus.json"))
 
     backend =
       Backend.new!(
-        url: setting(env, "EXOS_INCUS_URL"),
-        fingerprint: setting(env, "EXOS_INCUS_FINGERPRINT"),
+        url: url,
+        fingerprint: fingerprint,
         certfile: Path.join(credentials, "incus-client.crt"),
         keyfile: Path.join(credentials, "incus-client.key")
       )
@@ -58,6 +60,17 @@ defmodule ExOS.Incus.Application do
       peers: Enum.map(peers, &String.to_integer/1),
       state_directory: setting(env, "STATE_DIRECTORY")
     ]
+  end
+
+  defp server(path) do
+    with {:ok, text} <- File.read(path),
+         {:ok,
+          %{"url" => <<_, _::binary>> = url, "fingerprint" => <<_, _::binary>> = fingerprint}} <-
+           Jason.decode(text) do
+      {url, fingerprint}
+    else
+      _ -> raise ArgumentError, "incus.json does not have the address and fingerprint of Incus"
+    end
   end
 
   # The error of `Map.fetch!/2` would put the whole environment in the log.

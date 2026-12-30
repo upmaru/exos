@@ -24,7 +24,7 @@ defmodule ExOS.IncusAccess.Removal do
          record = State.record(directory, owner),
          pairs = if(record, do: Enum.map(record.pairs, &elem(&1, 0)), else: []),
          names = Enum.map(found ++ pairs, &Pair.name(&1.id)),
-         :ok <- withdraw(runtime),
+         :ok <- withdraw(runtime, done),
          {:ok, incus} <- Incus.connect(options.socket, done),
          {:ok, entries} <- Incus.certificates(incus),
          :ok <- delete(incus, entries, names, Enum.map(pairs, & &1.fingerprint)) do
@@ -33,8 +33,8 @@ defmodule ExOS.IncusAccess.Removal do
   end
 
   # The list too, so that the program does not go on with it if somebody starts it again.
-  defp withdraw(runtime) do
-    with :ok <- Handover.clear(runtime), do: Files.discard(Path.join(runtime, "list"))
+  defp withdraw(runtime, done) do
+    with :ok <- Handover.clear(runtime, done), do: Files.discard(Path.join(runtime, "list"))
   end
 
   defp delete(incus, entries, names, fingerprints) do

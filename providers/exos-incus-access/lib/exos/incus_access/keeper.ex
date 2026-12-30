@@ -22,7 +22,17 @@ defmodule ExOS.IncusAccess.Keeper do
   use GenServer
   require Logger
 
-  alias ExOS.IncusAccess.{AccessList, Authority, Files, Pair, Pass, Record, Start, State}
+  alias ExOS.IncusAccess.{
+    AccessList,
+    Authority,
+    Files,
+    Handover,
+    Pair,
+    Pass,
+    Record,
+    Start,
+    State
+  }
 
   @list "list"
   @defaults %{every: 50_000, retry: 5_000, answer: 20_000}
@@ -66,7 +76,13 @@ defmodule ExOS.IncusAccess.Keeper do
   end
 
   @impl true
-  def handle_continue(:start, state), do: {:noreply, state |> last_list() |> compare()}
+  def handle_continue(:start, state) do
+    # Before the first pass, which may have to wait for Incus.
+    with {:error, reason} <- Handover.announce(state.options.runtime, state.options.done),
+         do: Logger.error("Could not write below the runtime directory: #{reason}")
+
+    {:noreply, state |> last_list() |> compare()}
+  end
 
   # A restart of the program alone goes on with the last list of this start of the machine.
   # It is checked like any other one.
@@ -246,7 +262,9 @@ defmodule ExOS.IncusAccess.Keeper do
     pairs = if(record, do: record.pairs, else: [])
     names = for {pair, _} <- pairs, do: Pair.name(pair)
     fingerprints = for {pair, _} <- pairs, do: pair.fingerprint
-    names = Enum.uniq(names ++ for(%{id: id} <- found, do: Pair.name(id)))
+    # If the files name none any more, there is still the one of the last pass.
+    ids = for(%{id: id} <- found, do: id) ++ List.wrap(state.known.id)
+    names = Enum.uniq(names ++ Enum.map(ids, &Pair.name/1))
     {:damaged, names, fingerprints, over?(record, found, state)}
   end
 
@@ -306,7 +324,10 @@ defmodule ExOS.IncusAccess.Keeper do
 
     # Nobody knows what Incus made of the last request.
     known = %{state.known | projects: nil}
-    finish(%{state | reason: reason, detail: detail, known: known}, state.options.retry)
+    state = %{state | reason: reason, detail: detail, known: known}
+    # A pass that ends with this one has closed all of its own entries.
+    state = if reason == :state_damaged, do: %{state | projects: [], skipped: []}, else: state
+    finish(state, state.options.retry)
   end
 
   defp ended({:ok, found}, _, state) do

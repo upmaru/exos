@@ -35,6 +35,13 @@ let
       inherit (config.users.users.root) uid;
       stateVersion = package.checkpointKeyStateVersion;
     };
+    # A host may use this module without the one for access to Incus.
+  } // lib.optionalAttrs (cfg.incusAccess.enable or false) {
+    exos-incus-access = {
+      path = cfg.incusAccess.stateDirectory;
+      inherit (config.users.users.root) uid;
+      stateVersion = cfg.incusAccess.package.stateVersion or null;
+    };
   } // lib.mapAttrs (name: provider: {
     path = "/var/lib/${name}";
     inherit (provider) uid;
@@ -115,8 +122,9 @@ in
       defaultText = lib.literalMD "the directories of what is enabled";
       description = ''
         The directories whose content has to outlive the root of the host: `exos`, each
-        enabled provider by its ID, and `keys` if `checkpointKey.create` is on. A null means
-        that nobody has set the value. See docs/state-versions.md.
+        enabled provider by its ID, `keys` if `checkpointKey.create` is on, and
+        `exos-incus-access` if `incusAccess.enable` is on. A null means that nobody has set
+        the value. See docs/state-versions.md.
       '';
     };
 

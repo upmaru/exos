@@ -87,6 +87,7 @@ defmodule ExOS.IncusAccess.ReplaceTest do
   describe "a stop after each step of" do
     # Right after the stop, and after the next start with the same list.
     defp survives(m, list, generation) do
+      has = follow(m, nil)
       saved = save(m)
       names = interrupted(m, 0, &put(&1, list))
 
@@ -107,13 +108,97 @@ defmodule ExOS.IncusAccess.ReplaceTest do
         assert given == nil or
                  given["client"] in for(entry <- entries(m), do: entry["fingerprint"])
 
+        # The host acts on what was announced so far. Its provider stops with the machine.
+        has = if what == :program, do: follow(m, has)
         m = restart(m, what)
+        has = follow(m, has)
+        assert has == handover(m)
         assert {:ok, %{state: "ready"}} = put(m, list)
         whole!(m, generation)
+        assert follow(m, has) == handover(m)
         stop(m)
       end
 
       names
+    end
+
+    # What the provider runs with, after the host has looked for an announcement.
+    defp follow(m, has),
+      do: if(File.rm(Path.join(m.options.runtime, "changed")) == :ok, do: handover(m), else: has)
+
+    # Without Incus the program can not go on with the comparison. The announcement is all.
+    for {what, list, first} <- [
+          {"for the provider", %{}, "give the provider its file"},
+          {"away from the provider", @next, "take the file of the provider"}
+        ] do
+      test "a change #{what} is announced at the next start, also without Incus", %{m: m} do
+        first = unquote(first)
+        list = unquote(Macro.escape(list))
+        m = if list == %{}, do: m, else: m |> ready() |> stop()
+        has = follow(m, nil)
+        saved = save(m)
+        names = interrupted(m, 0, &put(&1, list))
+        assert first in names and "announce the change" in names
+
+        for {name, count} <- Enum.with_index(names, 1) do
+          restore(m, saved)
+          assert List.last(interrupted(m, count, &put(&1, list))) == name
+          has = follow(m, has)
+          if name == first, do: assert(has != handover(m))
+          Incus.hook(m.incus, fn _, _ -> 500 end)
+          m = restart(m)
+          has = follow(m, has)
+          assert has == handover(m)
+
+          # And only once.
+          m = restart(m)
+          compare(m)
+          refute File.exists?(Path.join(m.options.runtime, "changed"))
+          stop(m)
+          Incus.hook(m.incus, fn _, _ -> :ok end)
+        end
+      end
+    end
+
+    test "a refusal takes the certificate from the provider", %{m: m} do
+      m = ready(m)
+      has = follow(m, nil)
+      assert has == handover(m) and has
+      Incus.edit(m.incus, own(m)["fingerprint"], nil)
+      stop(m)
+      saved = save(m)
+      look = &(&1 |> compare() |> Map.fetch!(:reason))
+      # The first comparison is already the one at the start.
+      m = start(m)
+      assert look.(m) == :entry_removed
+      stop(m)
+
+      for step <- ["prepare the announcement", "take the file of the provider"] do
+        restore(m, saved)
+        stopped_at_start(m, step)
+        has = follow(m, has)
+        m = start(m)
+        assert follow(m, has) == nil
+        stop(m)
+      end
+    end
+
+    # Kills the program at this step of its first comparison.
+    defp stopped_at_start(m, step) do
+      test = self()
+
+      done = fn name ->
+        if name == step do
+          send(test, :stopped)
+          Process.exit(List.last(Process.get(:"$callers", [self()])), :kill)
+          Process.exit(self(), :kill)
+        end
+      end
+
+      options = m.options |> Map.delete(:control) |> Map.put(:done, done) |> Map.to_list()
+      start_supervised!({Keeper, options}, id: Keeper, restart: :temporary)
+      assert_receive :stopped, 30_000
+      stop(m)
     end
 
     defp new(m, generation),
@@ -139,6 +224,7 @@ defmodule ExOS.IncusAccess.ReplaceTest do
 
     test "a removal leads to nothing after the next one", %{m: m} do
       m = m |> ready() |> stop()
+      follow(m, nil)
       saved = save(m)
       {:ok, names} = Agent.start_link(fn -> [] end)
       remove = fn done -> m.options |> Map.put(:done, done) |> Removal.run() end
@@ -149,6 +235,8 @@ defmodule ExOS.IncusAccess.ReplaceTest do
         Disk.stopped(count, remove)
         assert remove.(fn _ -> :ok end) == :ok
         assert entries(m) == [] and File.ls!(m.options.directory) == []
+        assert File.exists?(Path.join(m.options.runtime, "changed"))
+        refute File.exists?(Path.join(m.options.runtime, "changing"))
         others!(m)
       end
     end
@@ -430,7 +518,7 @@ defmodule ExOS.IncusAccess.ReplaceTest do
       assert entries(m) == []
       others!(m)
       assert File.ls!(m.options.directory) == []
-      assert File.ls!(m.options.runtime) == ["start"]
+      assert Enum.sort(File.ls!(m.options.runtime)) == ["changed", "start"]
       # Again there is nothing to do.
       assert Removal.run(m.options) == :ok
     end
@@ -552,10 +640,258 @@ defmodule ExOS.IncusAccess.ReplaceTest do
     test = self()
     done = fn name -> send(test, {name, File.exists?(file)}) end
     assert Handover.give(runtime, m.options.url, "f", "/somewhere", done) == :ok
-    assert_received {"withdraw what the provider has", false}
+    assert_received {"prepare the announcement", true}
+    assert_received {"take the file of the provider", false}
     assert_received {"link the pair for the provider", false}
     assert_received {"give the provider its file", true}
     assert Handover.given(runtime) == "/somewhere"
+  end
+
+  test "each change for the provider is announced, and nothing else", %{m: m} do
+    changed = Path.join(m.options.runtime, "changed")
+    # As the host does before it starts the provider again.
+    seen = fn -> File.rm(changed) == :ok end
+    m = start(m)
+    refute seen.()
+    put(m)
+    assert seen.()
+    compare(m)
+    put(m, %{"revision" => 13, "projects" => []})
+    refute seen.()
+    put(m, %{"revision" => 14, "generation" => 2})
+    assert seen.()
+    Incus.edit(m.incus, own(m)["fingerprint"], nil)
+    compare(m)
+    assert seen.()
+    compare(m)
+    refute seen.()
+  end
+
+  test "an announcement that fails is made by the next comparison", %{m: m} do
+    m = start(m)
+    changed = Path.join(m.options.runtime, "changed")
+
+    for {change, reason} <- [
+          {fn -> put(m) end, nil},
+          {fn -> Incus.edit(m.incus, own(m)["fingerprint"], nil) end, :entry_removed}
+        ] do
+      # A directory in the place of the file.
+      File.mkdir!(changed)
+
+      log =
+        capture_log(fn ->
+          change.()
+          assert %{state: "refused", reason: :state_damaged} = compare(m)
+        end)
+
+      assert log =~ "Could not write below the runtime directory"
+      File.rmdir!(changed)
+      assert Map.get(compare(m), :reason) == reason
+      assert File.rm(changed) == :ok
+    end
+  end
+
+  describe "if nothing can be written below the runtime directory, every project is closed:" do
+    for what <- [:first_list, :replacement, :two_replacements, :damaged_record, :start_over],
+        how <- [:announcement, :all] do
+      test "#{what}, #{how}", %{m: m} do
+        m = if unquote(what) == :first_list, do: start(m), else: ready(m)
+        block(m, unquote(how))
+        Incus.requests(m.incus)
+
+        log =
+          capture_log(fn ->
+            change(m, unquote(what))
+            closed!(m, unquote(how))
+          end)
+
+        assert log =~ "Could not write below the runtime directory"
+        refute log =~ "change by hand"
+
+        unblock(m, unquote(how))
+        # The number of the generation is that of the last list or the next one.
+        generation = Map.get(%{first_list: 1, two_replacements: 3}, unquote(what), 2)
+
+        assert {:ok, %{state: "ready"}} =
+                 put(m, %{"revision" => 11 + generation, "generation" => generation})
+
+        whole!(m, generation)
+      end
+    end
+
+    # A directory in the place of the file, which nobody removed yet.
+    defp block(m, :announcement) do
+      changed = Path.join(m.options.runtime, "changed")
+      File.rm(changed)
+      File.mkdir!(changed)
+    end
+
+    defp block(m, :all), do: File.chmod!(m.options.runtime, 0o500)
+    defp unblock(m, :announcement), do: File.rmdir!(Path.join(m.options.runtime, "changed"))
+    defp unblock(m, :all), do: File.chmod!(m.options.runtime, 0o700)
+
+    defp change(m, :first_list), do: put(m)
+    defp change(m, :replacement), do: put(m, @next)
+
+    # The first of the two never reaches Incus, so the present entry is that of the oldest.
+    defp change(m, :two_replacements) do
+      Incus.hook(m.incus, fn _, _ -> :lost end)
+      assert {:ok, %{reason: :incus_unavailable}} = put(m, @next)
+      Incus.hook(m.incus, fn _, _ -> :ok end)
+      put(m, %{"revision" => 14, "generation" => 3})
+    end
+
+    defp change(m, :damaged_record) do
+      damage(m, "record.json")
+      compare(m)
+    end
+
+    defp change(m, :start_over) do
+      damage(m, "record.json")
+      put(m, @next)
+    end
+
+    # Now and after the next comparison.
+    defp closed!(m, how) do
+      assert %{state: "refused", reason: :state_damaged, projects: [], skipped: []} = status(m)
+      assert Enum.all?(entries(m), &(&1["projects"] == [] and &1["restricted"]))
+      Incus.requests(m.incus)
+
+      assert %{reason: :state_damaged, projects: []} = compare(m)
+      assert Enum.all?(entries(m), &(&1["projects"] == []))
+      # A change that waits for its announcement opens nothing in between.
+      if how == :announcement, do: assert(Incus.writes(m.incus) == [])
+    end
+  end
+
+  # Right after the POST the new entry is there, and the old one still has its projects.
+  describe "a replacement never says that all is closed while an entry is open, if" do
+    for directory <- [:directory, :runtime], how <- [:goes_on, :starts_again] do
+      test "nothing can be written to the #{directory} after any step, and it #{how}", %{m: m} do
+        m = m |> ready() |> stop()
+        path = m.options[unquote(directory)]
+        saved = save(m)
+        names = interrupted(m, 0, &put(&1, @next))
+        assert "POST /1.0/certificates" in names
+
+        capture_log(fn ->
+          reasons =
+            for count <- 1..length(names) do
+              restore(m, saved)
+              m = blocked(m, unquote(how), count, fn -> File.chmod!(path, 0o500) end)
+              reason = truthful!(m)
+              compare(m)
+              truthful!(m)
+
+              File.chmod!(path, 0o700)
+              assert {:ok, %{state: "ready"}} = put(m, @next)
+              whole!(m, 2)
+              stop(m)
+              reason
+            end
+
+          # Otherwise this shows nothing.
+          assert :state_damaged in reasons
+        end)
+      end
+    end
+
+    test "nothing on the disk names the entry any more", %{m: m} do
+      m = ready(m)
+      damage(m, :gone)
+      File.write!(Path.join(m.options.directory, "record.json"), "{}")
+      capture_log(fn -> assert %{reason: :state_damaged} = compare(m) end)
+      truthful!(m)
+    end
+
+    test "Incus does not take the change that closes it", %{m: m} do
+      m = m |> ready() |> stop()
+      open = own(m)["fingerprint"]
+      saved = save(m)
+      names = interrupted(m, 0, &put(&1, @next))
+      count = 1 + Enum.find_index(names, &(&1 == "POST /1.0/certificates"))
+      restore(m, saved)
+
+      block = fn ->
+        File.chmod!(m.options.directory, 0o500)
+        Incus.hook(m.incus, fn method, _ -> if method == "PUT", do: 500, else: :ok end)
+      end
+
+      capture_log(fn ->
+        m = blocked(m, :goes_on, count, block)
+        # Nobody may take this for closed.
+        assert %{state: "refused", reason: :incus_unavailable, projects: ["agents"]} = status(m)
+        assert %{"projects" => ["agents"]} = Enum.find(entries(m), &(&1["fingerprint"] == open))
+
+        Incus.hook(m.incus, fn _, _ -> :ok end)
+        assert %{reason: :state_damaged} = compare(m)
+        truthful!(m)
+        File.chmod!(m.options.directory, 0o700)
+        assert %{state: "ready"} = compare(m)
+        whole!(m, 2)
+      end)
+    end
+
+    test "the new certificate cannot be read any more", %{m: m} do
+      m = m |> ready() |> stop()
+      saved = save(m)
+      names = interrupted(m, 0, &put(&1, @next))
+      count = 1 + Enum.find_index(names, &(&1 == "POST /1.0/certificates"))
+
+      # The last request before it is the one that did not find the entry.
+      for count <- 1..(count - 1),
+          String.starts_with?(Enum.at(names, count - 1), "GET /1.0/certificates") do
+        restore(m, saved)
+
+        remove = fn ->
+          %{pairs: pairs} = record(m)
+          [new] = for {%{generation: 2} = pair, _} <- pairs, do: Pair.directory(pair)
+          File.rm!(Path.join([m.options.directory, new, "client.crt"]))
+        end
+
+        capture_log(fn ->
+          m = blocked(m, :goes_on, count, remove)
+          assert truthful!(m) == :state_damaged
+          assert {:ok, %{state: "ready"}} = put(m, %{"revision" => 14, "generation" => 3})
+          whole!(m, 3)
+          stop(m)
+        end)
+      end
+    end
+
+    # Calls `block` right after the operation number `count` of the replacement.
+    defp blocked(m, :goes_on, count, block) do
+      steps = :counters.new(1, [])
+      armed = :atomics.new(1, [])
+      once = :atomics.new(1, [])
+      :atomics.put(once, 1, 1)
+
+      done = fn _ ->
+        :counters.add(steps, 1, :atomics.get(armed, 1))
+        if :counters.get(steps, 1) == count and :atomics.exchange(once, 1, 0) == 1, do: block.()
+      end
+
+      m = start(m, %{done: done})
+      :atomics.put(armed, 1, 1)
+      put(m, @next)
+      m
+    end
+
+    defp blocked(m, :starts_again, count, block) do
+      interrupted(m, count, &put(&1, @next))
+      block.()
+      start(m)
+    end
+
+    defp truthful!(m) do
+      %{projects: projects} = status = status(m)
+
+      if status[:reason] == :state_damaged or projects == [],
+        do: assert(Enum.all?(entries(m), &(&1["projects"] == [])), inspect(status))
+
+      if status[:reason] == :state_damaged, do: assert(projects == [])
+      status[:reason]
+    end
   end
 
   test "a list is answered in time with the state so far", %{m: m} do
