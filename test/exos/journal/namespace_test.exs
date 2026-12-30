@@ -303,6 +303,7 @@ defmodule ExOS.Journal.NamespaceTest do
 
     assert "namespace" in columns["journal_entries"]
     assert "namespace" in columns["executions"]
+    assert "namespace" in columns["approved_normals"]
 
     for {table, names} <- columns,
         name <- ~w(project projects),

@@ -142,6 +142,7 @@ defmodule ExOS.Journal.Checkpoint do
     entries
     |> Enum.map(&Marker.from_document/1)
     |> Enum.reject(&is_nil/1)
+    |> Marker.kept()
     |> Enum.reduce(digest, &Marker.digest/2)
   end
 

@@ -1,6 +1,6 @@
 defmodule ExOS.Journal.Replay do
   @moduledoc """
-  Recover the existing single-step execution and approval projections from
+  Recover the projections of single-step executions, approvals and approved normals from
   genesis, or from the latest cut once its snapshot digest is verified. Never
   dispatch, authorize, consume an assertion or call a provider.
   The complete pass runs under the SQLite writer lock. A failure restores the
@@ -9,7 +9,7 @@ defmodule ExOS.Journal.Replay do
   import Ecto.Query
   alias ExOS.Capability.Approval
   alias ExOS.Executions.Execution
-  alias ExOS.{Journal, Repo}
+  alias ExOS.{Journal, Normals, Repo}
   alias ExOS.Journal.{Cut, Entry, Projection, Writer}
 
   @maintenance [start_within: 5_000, timeout: 600_000]
@@ -27,6 +27,7 @@ defmodule ExOS.Journal.Replay do
     reject_orphans!()
     restore(Execution, "execution_recorded", "execution_id", through, mode)
     restore(Approval, "approval_requested", "approval_id", through, mode)
+    :ok = Normals.Projection.restore(mode)
     {:ok, through}
   end
 
