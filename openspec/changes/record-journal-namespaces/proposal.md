@@ -8,7 +8,7 @@ What such a place is called differs. Incus has projects, and another provider ca
 
 ## What Changes
 
-- **A journal entry can have a `namespace`:** one name, in its own field. The hash covers it, and it has an index. ExOS core gives it no meaning. An entry that belongs to none leaves it empty and says so.
+- **A journal entry can have a `namespace`:** one name, in its own field. The hash covers it, and it has an index. Each table that stores it calls the column `namespace`, and the metadata has no second copy. ExOS core gives it no meaning. An entry that belongs to none leaves it empty and says so.
 - **It counts only together with the target.** The same name on two targets means two namespaces.
 - **Each operation declares which field of its input is the namespace,** or that it has none. For the Incus provider it is `project`.
 - **The policy uses the same word and the same field.** Its lists `projects` in grants and approvers become `namespaces`. It decides with the input that the contract declares, so it can also limit another provider with another word. There is no old name beside it and no conversion, because ExOS has not launched.
@@ -35,4 +35,4 @@ What such a place is called differs. Incus has projects, and another provider ca
 - `ExOS.Journal`, its first migration, the projections of executions and approvals, the descriptor of a capability, the readers of the journal and the feed, and the pages for gateways.
 - The policy document, in ExOS and in every host that writes one. Both change together, because ExOS refuses a field that it does not know.
 - The contracts of `exos-incus` and the check of the provider SDK get one more line.
-- **The input of the hash changes.** Whoever verifies the chain outside ExOS has to know the new field. No host has a journal to keep, because ExOS has not launched. So the first migration changes, and there is no conversion.
+- **The input of the hash changes.** Whoever verifies the chain outside ExOS has to know the new field. No host has a journal to keep, because ExOS has not launched. So the migrations that make the two tables change, and there is no conversion.

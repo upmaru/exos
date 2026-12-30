@@ -60,10 +60,10 @@ ExOS cannot compare with an earlier approval. Its preview is sealed for the gate
 | --- | --- |
 | One revision of a normal | `active` → `replaced`; `active` → `withdrawn` |
 
-- **The journal is the source.** Setting a normal is an entry of the kind `normal` with the complete document in its metadata and the namespace in its field. The table is a projection of these entries, as for executions and approvals. It changes only through Eventful in the transaction that writes the entry, and there is no table of events. Replay restores it. When old entries are removed, the snapshot keeps the active revisions.
+- **The journal is the source.** Setting a normal is an entry of the kind `normal` with the document in its metadata. The namespace stands only in the entry's own field, and the metadata has no second copy of it. The table is a projection of these entries, as for executions and approvals. It changes only through Eventful in the transaction that writes the entry, and there is no table of events. Replay restores it. When old entries are removed, the snapshot keeps the active revisions.
 - **The entry names who set it,** always a person who may, and the execution if it came with a decision.
 - **It has no passwords.** It lists the names of settings and never a value other than the three amounts.
-- At most one revision is active for each agent, namespace, operation and target. The database refuses a second.
+- At most one revision is active for each agent, namespace, operation and target. The database refuses a second, with a unique index over the active ones. The table and this index call the column `namespace`.
 
 ### 3. Who can set one
 
