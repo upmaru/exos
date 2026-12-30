@@ -408,11 +408,11 @@ defmodule ExOS.Policy.DeliveryTest do
       :ok = Supervisor.terminate_child(repo, pool)
 
       on_query(fn query ->
-        if self() == Process.whereis(Store) and query =~ "LIMIT 1" and
-             query =~ ~s(FROM "policy_revisions") do
-          # It asks for the highest revision before the activation and again in it.
-          if Process.put(:asked, true), do: Repo.put_dynamic_repo(repo)
-        end
+        highest? = query =~ ~s(FROM "policy_revisions") and query =~ "LIMIT 1"
+
+        # It asks for the highest revision before the activation and again in it.
+        if self() == Process.whereis(Store) and highest? and Process.put(:asked, true),
+          do: Repo.put_dynamic_repo(repo)
       end)
     end
 
