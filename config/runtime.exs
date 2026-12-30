@@ -23,13 +23,16 @@ if config_env() == :prod do
   config :exos, ExOS.Journal.Retention, limits
 
   # The policy mode and its issuer. ExOS.Policy.Store takes the host from the seed, and
-  # refuses every policy if one of the two is missing or wrong.
+  # refuses every policy if one of the two is missing or wrong. The host may also name the
+  # file with its document.
   mode = System.get_env("EXOS_POLICY_MODE")
   issuer = System.get_env("EXOS_POLICY_ISSUER")
+  file = System.get_env("EXOS_POLICY_FILE")
 
-  if mode || issuer do
+  if mode || issuer || file do
     mode = Map.get(%{"baseline" => :baseline, "standalone" => :standalone}, mode, :unknown)
-    config :exos, ExOS.Policy.Store, mode: mode, issuer: issuer
+    delivery = if file, do: [file: file, report: "/run/exos/policy.json"], else: []
+    config :exos, ExOS.Policy.Store, [mode: mode, issuer: issuer] ++ delivery
   end
 
   # NixOS sets this if an enabled provider has `uploadMiB`.
