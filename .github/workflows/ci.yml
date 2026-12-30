@@ -163,6 +163,8 @@ jobs:
         run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.service
       - name: Keep other local processes away from provider sockets
         run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.providers
+      - name: Stop ExOS and a provider while they start
+        run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.stop
       - name: Admit every request through the router
         run: nix build -L --no-link --no-update-lock-file .#checks.x86_64-linux.router
       - name: Exercise on-demand Caddy ingress and persistent local CA
