@@ -31,7 +31,8 @@ defmodule ExOS.Web.JournalController do
   defp read(a, :checkpoint, ""), do: Reader.checkpoint(a)
 
   defp read(a, :index, query) do
-    with {:ok, n} <- Cursor.parse(query), do: Reader.page(a, n)
+    with {:ok, n, filter} <- Cursor.parse(query, ~w(after namespace target)),
+         do: Reader.page(a, n, filter)
   end
 
   defp read(a, {:content, value}, "") do
@@ -46,6 +47,7 @@ defmodule ExOS.Web.JournalController do
 
   defp reply(conn, _, {:error, :forbidden}), do: fail(conn, 403, :journal_forbidden)
   defp reply(conn, _, {:error, :invalid_cursor}), do: fail(conn, 400, :invalid_cursor)
+  defp reply(conn, _, {:error, :invalid_request}), do: fail(conn, 400, :invalid_request)
   defp reply(conn, _, {:error, :not_found}), do: fail(conn, 404, :journal_content_not_found)
 
   defp reply(conn, _, {:error, :content_forbidden}),

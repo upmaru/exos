@@ -1,11 +1,35 @@
 defmodule ExOS.Web.Cursor do
-  @moduledoc "The exclusive journal cursor in the signed query of a replay request."
+  @moduledoc """
+  The signed query of a read: the exclusive journal cursor and the filter by namespace.
+  """
 
-  @doc "Reads `after=17`. No query starts at the beginning."
-  @spec parse(String.t()) :: {:ok, non_neg_integer()} | {:error, :invalid_cursor}
-  def parse(""), do: {:ok, 0}
-  def parse("after=" <> value), do: sequence(value)
-  def parse(_), do: {:error, :invalid_cursor}
+  alias ExOS.Journal.Filter
+
+  @type error :: {:error, :invalid_cursor | :invalid_request}
+
+  @doc """
+  Reads `after=17&namespace=web&target=pi`, in any order. `fields` are the names that the
+  route takes. Without `after` it starts at the beginning, and without `namespace` there is
+  no filter. The values are taken as they are, so nothing may be percent-encoded.
+  """
+  @spec parse(String.t(), [String.t()]) :: {:ok, non_neg_integer(), Filter.t() | nil} | error()
+  def parse(query, fields) do
+    with {:ok, values} <- values(query, fields),
+         {:ok, cursor} <- sequence(Map.get(values, "after", "0")),
+         {:ok, filter} <- Filter.new(values["namespace"], values["target"]),
+         do: {:ok, cursor, filter}
+  end
+
+  defp values("", _), do: {:ok, %{}}
+
+  defp values(query, fields) do
+    pairs = query |> String.split("&") |> Enum.map(&String.split(&1, "=", parts: 2))
+    names = Enum.map(pairs, &hd/1)
+
+    if Enum.all?(pairs, &match?([_, _], &1)) and names -- fields == [],
+      do: {:ok, Map.new(pairs, &List.to_tuple/1)},
+      else: {:error, :invalid_cursor}
+  end
 
   @doc "Reads a canonical journal sequence."
   @spec sequence(String.t()) :: {:ok, non_neg_integer()} | {:error, :invalid_cursor}

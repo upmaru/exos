@@ -2,7 +2,10 @@ defmodule ExOS.Web.GatewayChannelTest do
   use ExOS.DataCase
 
   import Ecto.Query, only: [from: 2]
-  import ExOS.JournalFixtures, only: [cut!: 4, drop_contents: 0, expire_claims: 0, tip: 0]
+
+  import ExOS.JournalFixtures,
+    only: [cut!: 4, drop_contents: 0, execution_in: 2, expire_claims: 0, tip: 0]
+
   import Phoenix.ChannelTest
 
   alias ExOS.{Admission, Assertion, Dispatcher, Executions, GatewayReadFixture, Journal, UUIDv7}
@@ -10,7 +13,7 @@ defmodule ExOS.Web.GatewayChannelTest do
   alias ExOS.Capability.{Approvals, Audit, Registry}
   alias ExOS.Executions.Events
   alias ExOS.Gateway.Keys
-  alias ExOS.Journal.{Entry, Reader}
+  alias ExOS.Journal.{Entry, Reader, Replay}
   alias ExOS.Web.GatewaySocket
 
   defmodule Remove do
@@ -1040,6 +1043,89 @@ defmodule ExOS.Web.GatewayChannelTest do
     for {stage, sequence} <- Enum.zip(~w(recorded running succeeded), (last - 2)..last) do
       assert_push "execution", event, 1_500
       assert event == %{execution_id: id, sequence: sequence, stage: stage}
+    end
+  end
+
+  describe "a join with a namespace" do
+    defp filtered(key, query, params, extra \\ %{}),
+      do: key |> payload(Map.put(extra, "path", "/#{@topic}?#{query}")) |> Map.merge(params)
+
+    # Two rounds of one execution in each namespace. Returns those of `web`.
+    defp mixed do
+      ids = for name <- ["web", "builds", "web", nil], do: {name, execution_in("owner", name)}
+      {:ok, _} = Replay.rebuild()
+      for {"web", id} <- ids, do: id
+    end
+
+    defp progressed(ids) do
+      for id <- ids,
+          stage <- ~w(recorded running succeeded),
+          do: assert_push("execution", %{execution_id: ^id, stage: ^stage}, 1_500)
+
+      refute_push "execution", _, 300
+    end
+
+    test "replays and follows only that one", %{socket: socket, private: key} do
+      first = mixed()
+      params = filtered(key, "after=0&namespace=web", %{"after" => 0, "namespace" => "web"})
+      assert {:ok, _, joined} = join(socket, @topic, params)
+      progressed(first)
+      progressed(mixed())
+
+      # A renewal keeps the filter, named or not, and cannot change it.
+      for named <- [%{}, %{"namespace" => "web"}] do
+        ref = push(joined, "renew", filtered(key, "after=0&namespace=web", named))
+        assert_reply ref, :ok, %{}, 1_000
+      end
+
+      for {query, named} <- [
+            {"after=0&namespace=builds", %{"namespace" => "builds"}},
+            {"after=0&namespace=web", %{"namespace" => "builds"}},
+            {"after=0&namespace=web", %{"namespace" => nil}},
+            {"after=0", %{"namespace" => nil}},
+            {"after=0", %{}}
+          ] do
+        ref = push(joined, "renew", filtered(key, query, named))
+        assert_reply ref, :error, %{"error" => %{"code" => "request_mismatch"}}, 1_000
+      end
+
+      progressed(mixed())
+    end
+
+    test "can start now, and ask for what belongs to none", %{socket: socket, private: key} do
+      mixed()
+      params = filtered(key, "namespace=-", %{"namespace" => "-"})
+      assert {:ok, _, _} = join(socket, @topic, params)
+      submitted = submit(key)
+      mixed()
+      assert_progress(submitted)
+      assert_push "execution", %{stage: "recorded", execution_id: id}, 1_500
+      assert %{namespace: nil} = Repo.get!(Executions.Execution, id)
+      for stage <- ~w(running succeeded), do: assert_push("execution", %{stage: ^stage}, 1_500)
+      refute_push "execution", _, 300
+    end
+
+    test "is refused if the signature is about another path", %{socket: socket, private: key} do
+      mismatch = {:error, %{"error" => %{"code" => "request_mismatch"}}}
+      web = %{"namespace" => "web"}
+
+      for {query, params} <- [
+            {"namespace=builds", web},
+            {"after=0", Map.put(web, "after", 0)},
+            {"namespace=web", %{}},
+            {"namespace=web&after=0", Map.put(web, "after", 0)},
+            {"namespace=a/b", %{"namespace" => "a/b"}},
+            {"namespace=", %{"namespace" => ""}},
+            {"namespace=1", %{"namespace" => 1}}
+          ] do
+        assert {:error, %{"error" => error}} = join(socket, @topic, filtered(key, query, params))
+        assert {:error, %{"error" => Map.take(error, ["code"])}} == mismatch
+      end
+
+      # One execution has one namespace, so its stream takes no filter.
+      topic = "executions:" <> hd(mixed())
+      params = payload(key, %{"path" => "/#{topic}?namespace=web"}) |> Map.merge(web)
+      assert {:error, %{"error" => %{"code" => "request_mismatch"}}} = join(socket, topic, params)
     end
   end
 

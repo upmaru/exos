@@ -103,6 +103,51 @@ defmodule ExOS.JournalFixtures do
     ids["execution_id"]
   end
 
+  @doc "Appends an entry of `who` that is about a namespace of `target`, or about none."
+  def append_in(who, namespace, kind, metadata, target \\ GatewayFixtures.host_id()) do
+    attrs = %{kind: kind, target: target, principal: who, gateway: "macus"}
+    attrs = Map.merge(attrs, %{namespace: namespace, metadata: metadata})
+    {:ok, entry} = Journal.append(attrs, now: System.os_time(:millisecond))
+    entry
+  end
+
+  @doc """
+  The entries of an execution of `who` in a namespace: a read that worked, or with `:waits`
+  a governed write that waits for its decision. Returns its ID. The rows need
+  `Replay.rebuild/0`.
+  """
+  def execution_in(who, namespace, how \\ :ends, target \\ GatewayFixtures.host_id()) do
+    id = UUIDv7.generate()
+    now = System.os_time(:millisecond)
+    body = %{"sha256" => @digest}
+    route = %{"method" => "POST", "route" => "context:executions", "body" => body}
+    admission = append_in(who, nil, "routed_request", route, target)
+    ids = %{"execution_id" => id, "step_id" => "step"}
+    step = Map.merge(ids, %{"operation_id" => "thing", "contract_version" => "1"})
+
+    receipt = %{
+      "admission_sequence" => admission.sequence,
+      "dispatch_id" => id,
+      "request_sha256" => @digest,
+      "deadline" => now + 60_000
+    }
+
+    receipt = if how == :waits, do: Map.put(receipt, "governed", "write"), else: receipt
+    append_in(who, namespace, "execution_recorded", Map.merge(step, receipt), target)
+
+    if how == :waits do
+      times = %{"issued_at" => now, "expires_at" => now + 60_000}
+      request = Map.merge(times, %{"approval_id" => id, "plan_sha256" => @digest})
+      append_in(who, namespace, "approval_requested", Map.merge(step, request), target)
+    else
+      intent = append_in(who, namespace, "capability_intent", step, target)
+      outcome = Map.merge(ids, %{"intent_sequence" => intent.sequence, "code" => "ok"})
+      append_in(who, namespace, "capability_outcome", outcome, target)
+    end
+
+    id
+  end
+
   @doc "A governed create that was admitted now. `more` is what its intent says as well."
   def admitted_create(more) do
     [id] = admitted_creates(1, more)

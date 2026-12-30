@@ -16,7 +16,7 @@ defmodule ExOS.Executions.Events do
   alias ExOS.Capability.Approval
   alias ExOS.{Executions, Journal, Lifecycle, Repo, UUIDv7}
   alias ExOS.Executions.Execution
-  alias ExOS.Journal.{Cut, Entry, Projection, Visibility}
+  alias ExOS.Journal.{Cut, Entry, Filter, Projection, Visibility}
 
   @window 64
   @kinds ~w(execution_recorded approval_requested execution_not_submitted capability_intent capability_accepted capability_denied capability_outcome capability_reconciled)
@@ -99,25 +99,31 @@ defmodule ExOS.Executions.Events do
 
   def continuous("executions:" <> _, _), do: :ok
 
-  @spec page(map(), String.t(), non_neg_integer()) ::
+  @doc """
+  The events after `cursor`. A filter is for the feed of a target, because all entries of one
+  execution have the same namespace.
+  """
+  @spec page(map(), String.t(), non_neg_integer(), Filter.t() | nil) ::
           {:ok, page()} | {:gap, pos_integer()} | {:error, atom()} | unavailable()
-  def page(a, topic, cursor) do
+  def page(a, topic, cursor, filter \\ nil) do
     attempt(fn ->
-      {:ok, page} = Repo.transaction(fn -> snapshot(a, topic, cursor) end, mode: :deferred)
+      read = fn -> snapshot(a, topic, cursor, filter) end
+      {:ok, page} = Repo.transaction(read, mode: :deferred)
       page
     end)
   end
 
-  defp snapshot(a, topic, cursor) do
+  defp snapshot(a, topic, cursor, filter) do
     with {:ok, access} <- access(a, topic),
+         {:ok, filter} <- Filter.resolve(filter, a.target),
          :ok <- continuous(topic, cursor) do
       latest = Repo.aggregate(Entry, :max, :sequence) || 0
       from = max(cursor, Cut.current().sequence)
-      last = min(from + @window, latest)
+      last = Filter.through(filter, access, {from, latest}, @window)
       page = %{events: [], after: cursor, more: false, rights: Visibility.rights(access)}
 
       if last > cursor do
-        events = events(access, topic, from, last)
+        events = events(access, topic, {from, last}, filter)
         {:ok, %{page | events: events, after: last, more: last < latest}}
       else
         {:ok, page}
@@ -125,20 +131,21 @@ defmodule ExOS.Executions.Events do
     end
   end
 
-  defp events(access, "executions:" <> id, from, last) do
+  defp events(access, "executions:" <> id, range, _) do
     access
     |> Visibility.executions()
     |> where([x], x.id == ^id)
-    |> transitions(access, from, last, @kinds)
+    |> transitions(access, range, @kinds)
   end
 
-  defp events(access, "activity:" <> _, from, last) do
+  defp events(access, "activity:" <> _, range, filter) do
     kinds = if access.operator, do: @kinds -- @approvals, else: @kinds
-    executions = access |> Visibility.executions() |> transitions(access, from, last, kinds)
-    Enum.sort_by(executions ++ approvals(access, from, last), fn {_, e} -> e.sequence end)
+    visible = access |> Visibility.executions() |> Filter.narrow(filter)
+    events = transitions(visible, access, range, kinds) ++ approvals(access, range, filter)
+    Enum.sort_by(events, fn {_, e} -> e.sequence end)
   end
 
-  defp transitions(visible, access, from, last, kinds) do
+  defp transitions(visible, access, {from, last}, kinds) do
     rows =
       from(x in visible,
         join: e in Entry,
@@ -159,14 +166,15 @@ defmodule ExOS.Executions.Events do
     end
   end
 
-  defp approvals(access, from, last) do
+  defp approvals(access, {from, last}, filter) do
     entries =
-      Repo.all(
-        from e in Entry,
-          where: e.sequence > ^from and e.sequence <= ^last and e.kind in @approvals,
-          where: e.target == ^access.caller.target,
-          order_by: e.sequence
+      from(e in Entry,
+        where: e.sequence > ^from and e.sequence <= ^last and e.kind in @approvals,
+        where: e.target == ^access.caller.target,
+        order_by: e.sequence
       )
+      |> Filter.narrow(filter)
+      |> Repo.all()
 
     for entry <- entries, Visibility.entry?(access, entry) do
       # An operator has no other event for this transition of the execution.

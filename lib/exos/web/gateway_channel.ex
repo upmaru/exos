@@ -10,6 +10,7 @@ defmodule ExOS.Web.GatewayChannel do
   alias ExOS.Admission
   alias ExOS.Admission.Error
   alias ExOS.Executions.Events
+  alias ExOS.Journal.Filter
 
   @poll_ms 250
   # A stream survives failed reads of the database for this long.
@@ -25,7 +26,9 @@ defmodule ExOS.Web.GatewayChannel do
   @impl true
   def join(topic, params, socket) do
     with {:ok, cursor} <- cursor(params),
-         {:ok, socket} <- authorize(topic, params, assign(socket, :cursor, cursor)),
+         {:ok, namespace, filter} <- filter(topic, params),
+         socket = assign(socket, cursor: cursor, namespace: namespace, filter: filter),
+         {:ok, socket} <- authorize(topic, params, socket),
          :ok <- continuous(socket, cursor) do
       send(self(), :start_stream)
       position = cursor || socket.assigns.admitted.journal_sequence
@@ -74,10 +77,10 @@ defmodule ExOS.Web.GatewayChannel do
   defp poll(%{topic: "workloads:" <> _} = socket), do: {:noreply, socket}
 
   defp poll(socket) do
-    %{assertion: a, position: position} = socket.assigns
+    %{assertion: a, position: position, filter: filter} = socket.assigns
 
     with false <- expired?(socket),
-         {:ok, page} <- Events.page(a, socket.topic, position),
+         {:ok, page} <- Events.page(a, socket.topic, position, filter),
          true <- active?(socket),
          {:ok, next} <- deliver(socket, page, position) do
       Process.send_after(self(), :poll, if(page.more, do: 10, else: @poll_ms))
@@ -195,11 +198,29 @@ defmodule ExOS.Web.GatewayChannel do
   defp cursor(%{"after" => _}), do: {:error, Error.new(:request_mismatch, field: "path")}
   defp cursor(_), do: {:ok, nil}
 
-  defp authorize(topic, params, socket) when is_map(params) do
-    %{upgrade: upgrade, cursor: cursor} = socket.assigns
+  # Only the feed of a target can be limited, and its topic names the target.
+  defp filter("activity:" <> _, %{"namespace" => name}) when is_binary(name) do
+    case Filter.new(name, nil) do
+      {:ok, filter} -> {:ok, name, filter}
+      _ -> {:error, Error.new(:request_mismatch, field: "path")}
+    end
+  end
 
-    if Map.get(params, "after", cursor) === cursor do
-      with {:ok, admitted} <- Admission.join(upgrade, topic, cursor, params["assertion"]) do
+  defp filter(_, %{"namespace" => _}), do: {:error, Error.new(:request_mismatch, field: "path")}
+  defp filter(_, _), do: {:ok, nil, nil}
+
+  # A renewal can leave out what the join named, but cannot change it.
+  defp authorize(topic, params, socket) when is_map(params) do
+    %{upgrade: upgrade, cursor: cursor, namespace: namespace} = socket.assigns
+    asked = {Map.get(params, "after", cursor), Map.get(params, "namespace", namespace)}
+
+    if asked === {cursor, namespace} do
+      query =
+        for {name, value} when value != nil <- [after: cursor, namespace: namespace],
+            do: "#{name}=#{value}"
+
+      with {:ok, admitted} <-
+             Admission.join(upgrade, topic, Enum.join(query, "&"), params["assertion"]) do
         schedule(socket, admitted)
       end
     else

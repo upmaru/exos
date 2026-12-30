@@ -5,15 +5,24 @@ defmodule ExOS.Journal.Reader do
   """
   import Ecto.Query
   alias ExOS.{Journal, Repo}
-  alias ExOS.Journal.{Content, Cut, Entry, Signer, Visibility, Writer}
+  alias ExOS.Journal.{Content, Cut, Entry, Filter, Signer, Visibility, Writer}
 
   @window 64
 
-  def page(a, cursor) do
+  @doc """
+  The entries after `cursor` that the caller may read, and of these the ones that `filter`
+  keeps. A filtered page says so, because it does not prove that the journal is complete.
+  """
+  def page(a, cursor, filter \\ nil) do
     Writer.run(fn ->
-      with {:ok, access} <- Visibility.new(a), do: scan(access, cursor)
+      with {:ok, access} <- Visibility.new(a),
+           {:ok, filter} <- Filter.resolve(filter, seen(access)),
+           do: scan(access, cursor, filter)
     end)
   end
+
+  defp seen(%{journal: true}), do: :every
+  defp seen(%{caller: a}), do: a.target
 
   @doc """
   The sealed content of one entry. ExOS cannot open it. An entry that the caller may
@@ -60,18 +69,19 @@ defmodule ExOS.Journal.Reader do
     end
   end
 
-  defp scan(access, cursor) do
+  defp scan(access, cursor, filter) do
     cut = Cut.current().sequence
     latest = Repo.aggregate(Entry, :max, :sequence) || 0
     from = max(cursor, cut)
-    through = min(from + @window, latest)
+    through = Filter.through(filter, access, {from, latest}, @window)
 
     rows =
-      Repo.all(
-        from e in Entry,
-          where: e.sequence > ^from and e.sequence <= ^through,
-          order_by: e.sequence
+      from(e in Entry,
+        where: e.sequence > ^from and e.sequence <= ^through,
+        order_by: e.sequence
       )
+      |> Filter.narrow(filter)
+      |> Repo.all()
 
     entries =
       for entry <- rows, Visibility.entry?(access, entry) do
@@ -80,6 +90,7 @@ defmodule ExOS.Journal.Reader do
       end
 
     page = %{entries: entries, after: max(cursor, through), more: through < latest}
+    page = if filter, do: Map.put(page, :filtered, true), else: page
     # Tell a reader that resumes below the cut that entries it asked for are gone.
     {:ok, if(cursor < cut, do: Map.put(page, :pruned_through, cut), else: page)}
   end
