@@ -35,7 +35,9 @@ let
       config = configured settings;
       refused = lib.filter (a: !a.assertion && lib.hasPrefix "services.exos." a.message) config.assertions;
       unit = config.systemd.services.exos-incus-access;
-      result = builtins.tryEval (builtins.deepSeq [ unit.environment unit.serviceConfig ] (refused == [ ]));
+      # Evaluates every setting, and of a script only its path.
+      settled = builtins.toJSON { inherit (unit) environment serviceConfig; };
+      result = builtins.tryEval (builtins.seq settled (refused == [ ]));
     in
     result.success && result.value;
   acceptsWith = changes: accepts { incusAccess = enabled // changes; };
