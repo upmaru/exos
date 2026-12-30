@@ -292,6 +292,8 @@ Each provider has a group of its own, so it cannot reach the socket of another o
 
 `uid` sets the number of the user and the group, for a host whose state outlives its root. `passthru.stateVersion` of the package says which format that state has. See [state versions](state-versions.md).
 
+The unit repeats SIGTERM until the provider has ended, because Erlang drops a SIGTERM that arrives while the release still loads. A host that starts a provider without this module has to do the same.
+
 The unit runs `<package>/bin/exos_example start` with this environment:
 
 | Variable | Value |

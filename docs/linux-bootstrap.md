@@ -10,6 +10,7 @@ Runtime configuration comes from the environment:
 | `EXOS_STATE_DIRECTORY` | `/var/lib/exos` | Private state directory (mode 0700) holding the journal database `exos.db` and the output spool |
 | `EXOS_DATABASE_PATH` | `$EXOS_STATE_DIRECTORY/exos.db` | Overrides the database path |
 | `EXOS_SEED_FILE` | `$CREDENTIALS_DIRECTORY/seed.json`, else `/etc/exos/seed.json` | Appliance seed with the host identity and gateway public keys |
+| `EXOS_POLICY_MODE`, `EXOS_POLICY_ISSUER` | None | The [deployment policy](deployment-policy.md#select-a-mode): `baseline` or `standalone`, and who issues it. Set both or neither |
 | `EXOS_PROVIDERS_DIRECTORY` | `/etc/exos/providers.d` | The [enabled providers](provider-protocol.md#activation-in-core). A host without the directory has none. |
 | `EXOS_JOURNAL_CONTENT_MIB` | `1024` | Budget for sealed journal content |
 | `EXOS_JOURNAL_CONTENT_DAYS` | `30` | Age limit for sealed journal content |
@@ -73,6 +74,8 @@ docker logs "$container" 2>&1 | grep 'SIGTERM received'
 docker inspect --format '{{.State.ExitCode}}' "$container"
 docker rm "$container"
 ```
+
+Wait for the socket before you stop the container, as above. Docker sends one SIGTERM, and Erlang drops it while the release still loads. Docker then kills the container when the timeout is over. On NixOS the unit repeats the signal.
 
 ## NixOS, LXC and virtual machines
 

@@ -19,9 +19,33 @@ defmodule ExOS.DataCase do
   end
 
   setup tags do
-    pid = Sandbox.start_owner!(ExOS.Repo, shared: not tags[:async])
-    on_exit(fn -> Sandbox.stop_owner(pid) end)
+    shared = [shared: not tags[:async]]
+    owner = start_owner(shared)
+    on_exit(fn -> stop_owner(owner, shared) end)
     :ok
+  end
+
+  @doc "Takes the database connection for a test. `stop_owner/2` gives it back."
+  def start_owner(shared: shared), do: Sandbox.start_owner!(ExOS.Repo, shared: shared)
+
+  @doc """
+  Gives the connection back while the journal writer is between two jobs. A process of ExOS
+  can still have a write to make when a test ends. The rollback does not wait for it, so what
+  is left of its transaction would be committed for good, or the writer would lose the
+  connection in the first write of the next test. Until that test has the connection, writes
+  are refused.
+  """
+  def stop_owner(owner, shared: false), do: Sandbox.stop_owner(owner)
+
+  def stop_owner(owner, shared: true) do
+    :ok = :sys.suspend(ExOS.Journal.Writer, :infinity)
+
+    try do
+      Sandbox.stop_owner(owner)
+      Sandbox.mode(ExOS.Repo, :manual)
+    after
+      :sys.resume(ExOS.Journal.Writer)
+    end
   end
 
   def dispatch_limits(overrides) do

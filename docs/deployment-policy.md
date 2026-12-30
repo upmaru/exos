@@ -103,7 +103,24 @@ Entries of core capabilities have no `policy` field. Readers must accept that.
 
 ## Select a mode
 
-Trusted deployment configuration names the mode, the authority and the host. Without it ExOS runs with no deployment policy.
+Trusted deployment configuration names the mode and the authority. Without it ExOS runs with no deployment policy.
+
+**`baseline` and `standalone`.** The policy belongs to the host. Its `target` is the `host_id` of the [seed](gateway-access.md#provision-a-gateway), so hosts can share one image and still have a policy each. On NixOS:
+
+```nix
+services.exos.policy = {
+  mode = "baseline";
+  issuer = "macus";
+};
+```
+
+Other releases set `EXOS_POLICY_MODE` and `EXOS_POLICY_ISSUER`. If one is missing or not valid, ExOS starts and refuses every policy with `policy_settings_invalid`.
+
+- **The grants in the policy name the targets that agents use**, which can differ from the host ID. The document itself, and the requests that read or change it, name the host ID. So list that ID in the seed's `targets` too.
+- **Without a usable seed no policy is in force** (`policy_host_unknown`). The stored policy stays, and counts again as soon as a seed names the same host. Until then, whoever reads or decides because the policy names them is told to try again, so no event or approval is lost. If the seed changes while a policy is being activated, the change is rolled back.
+- **When the seed names another host**, the policy of the old one ends at once, with every approval given under it. The new host has none until its own is activated. Changing the ID back does not revive the old policy. The provisioner has to activate it again.
+
+**`enrolled`.** The enrollment names the target itself. There is no NixOS option for this mode yet.
 
 ```elixir
 config :exos, ExOS.Policy.Store,
@@ -149,7 +166,7 @@ ExOS activates the exact bytes that were signed. It answers with `result`, `revi
 
 | Field | Meaning |
 | --- | --- |
-| `mode`, `target` | `baseline` and the host ID |
+| `mode`, `target` | `baseline`, and the host that the policy is for: the host ID of the seed |
 | `status` | `active`, or why no policy is in force, such as `policy_incomplete` or `clock_unreliable` |
 | `policy` | The [identity](#at-admission) of the policy in force, or `null` |
 | `baseline`, `owner_grants` | The newest stored revision of each, or `null`: `issuer`, `revision`, `digest`, `not_before` and `expires_at` |

@@ -56,6 +56,10 @@ let
   noKeyFile = "services.exos.checkpointKey.create needs an absolute services.exos.checkpointKeyFile outside the Nix store.";
   notItsOwn = "services.exos.checkpointKey.publicKeyFile must be a file in a directory /run/exos-<name> that nothing else uses.";
 
+  halfPolicy = "services.exos.policy needs both mode and issuer, or neither.";
+  policyOf = settings: lib.filterAttrs (name: _: lib.hasPrefix "EXOS_POLICY_" name)
+    (configured settings).systemd.services.exos.environment;
+
   # Run the test-only registration after OTP boots. Keep the production
   # ExecStart, service account, restart policy and socket unchanged.
   inspectionArgs = pkgs.writeText "inspection.vm.args" ''
@@ -76,6 +80,14 @@ assert refusals (made "/run/exos-listed/public.key") == [ notItsOwn ];
 # The release needs a directory of its own beside the public key.
 assert refusals (made (configured (made "/run/exos-public/checkpoint")).systemd.services.exos-checkpoint-key.environment.RELEASE_TMP) == [ notItsOwn ];
 assert refusals (made "/run/exos-key/public.key" // { checkpointKeyFile = "/run/exos-key/checkpoint.der"; }) == [ notItsOwn ];
+assert refusals { policy.mode = "baseline"; } == [ halfPolicy ];
+assert refusals { policy.issuer = "macus"; } == [ halfPolicy ];
+assert refusals { policy = { mode = "baseline"; issuer = "macus"; }; } == [ ];
+assert policyOf { } == { };
+assert policyOf { policy = { mode = "standalone"; issuer = "macus"; }; }
+  == { EXOS_POLICY_MODE = "standalone"; EXOS_POLICY_ISSUER = "macus"; };
+# An enrollment needs more than these options can say.
+assert !(builtins.tryEval (policyOf { policy = { mode = "enrolled"; issuer = "opsmaru"; }; }).EXOS_POLICY_MODE).success;
 # The directory of the key is in the list only if ExOS makes the key.
 assert lib.attrNames (configured { }).services.exos.state == [ "exos" ];
 assert lib.attrNames (configured { checkpointKey.create = true; }).services.exos.state == [ "exos" ];
@@ -92,6 +104,7 @@ pkgs.testers.runNixOSTest {
     services.exos.enable = true;
     services.exos.checkpointKeyFile = "/var/lib/exos-key/checkpoint.der";
     services.exos.checkpointKey.create = true;
+    services.exos.policy = { mode = "baseline"; issuer = "macus"; };
     # The deployment makes the directory, but no key.
     systemd.tmpfiles.rules = [ "d /var/lib/exos-key 0700 root root -" ];
     systemd.services.exos.environment.RELEASE_VM_ARGS = "${inspectionArgs}";
@@ -496,5 +509,33 @@ pkgs.testers.runNixOSTest {
         inspect_service("key repair")
         t.assertEqual((digest(private_key), digest(public_key)), keys)
         machine.succeed("${probe} checkpoint " + socket)
+
+    def installations() -> list[str]:
+        return machine.succeed(
+            "sqlite3 -readonly /var/lib/exos/exos.db \"SELECT mode, issuer, target, current_state "
+            "FROM policy_installations ORDER BY started_at, id\""
+        ).split()
+
+    def load_seed(change: str) -> None:
+        machine.succeed(f"cd /var/lib/exos-seed && {change} > changed.json && cat changed.json > seed.json")
+        machine.succeed("journalctl -u exos --cursor-file=/run/exos-seed.cursor > /dev/null; systemctl reset-failed; systemctl restart exos.service")
+        machine.wait_until_succeeds(f"curl -s --unix-socket {socket} http://localhost/admission", timeout=30)
+
+    with subtest("The policy is for the host of the seed, and ends when that changes"):
+        first = "baseline|macus|exos-test|active"
+        t.assertEqual(installations(), [first])
+        machine.succeed("cp /var/lib/exos-seed/seed.json /run/good-seed.json")
+
+        load_seed("printf '{'")
+        machine.wait_until_succeeds(
+            "journalctl -u exos --cursor-file=/run/exos-seed.cursor | grep -F policy_host_unknown", timeout=30
+        )
+        t.assertEqual(installations(), [first])
+
+        load_seed("cat /run/good-seed.json")
+        t.assertEqual(installations(), [first])
+
+        load_seed("jq '.host_id = \"exos-other\"' /run/good-seed.json")
+        t.assertEqual(installations(), ["baseline|macus|exos-test|ended", "baseline|macus|exos-other|active"])
   '';
 }

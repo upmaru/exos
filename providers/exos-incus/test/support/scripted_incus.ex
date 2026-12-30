@@ -4,7 +4,16 @@ defmodule ExOS.Incus.ScriptedIncus do
   the real one does, and records every request. Nothing is ever created.
 
   Its state can be changed while a test runs. `:create` answers a create: a function of
-  the request's body that returns `{status, body}` or `:hang_up`.
+  the request's body that returns `{status, body}` or `:hang_up`. `:before` is called with
+  each request before it is answered, so that a test can change the state at that point.
+
+  A restricted certificate without a project gets the answers of Incus 7.0.1, as read in
+  its source. The project itself, an instance and a create there are refused with 403
+  (`CheckPermission` in `internal/server/auth/driver_tls.go`, which `allowPermission` in
+  `cmd/incusd/daemon.go` calls before anything else happens). A list of its instances is
+  empty (`cmd/incusd/instances_get.go`). An operation can still be waited for:
+  `operationWaitGet` in `cmd/incusd/operations.go` asks only whether the certificate is
+  trusted, and not for a project.
   """
   @behaviour Plug
   import Plug.Conn
@@ -92,6 +101,9 @@ defmodule ExOS.Incus.ScriptedIncus do
      }}
   end
 
+  @doc "Takes every project off the certificate, which stays trusted and restricted."
+  def close_projects(incus), do: change(incus, [:certificates, "provider", "projects"], [])
+
   def refusal(status, message \\ "refused"),
     do: {status, %{"type" => "error", "error_code" => status, "error" => message}}
 
@@ -160,7 +172,8 @@ defmodule ExOS.Incus.ScriptedIncus do
       operations: %{@operation => 103},
       instances: [instance("web"), instance("db", %{"type" => "virtual-machine"})],
       instance_state: %{"status" => "Running", "status_code" => 103, "pid" => 4711},
-      create: fn _ -> accepted() end
+      create: fn _ -> accepted() end,
+      before: fn _ -> :ok end
     }
   end
 
@@ -173,10 +186,14 @@ defmodule ExOS.Incus.ScriptedIncus do
     body = if body != "", do: Jason.decode!(body)
     query = URI.decode_query(conn.query_string)
     request = {conn.method, conn.request_path, query, body}
+    Agent.get(agent, & &1.before).(request)
     state = Agent.get_and_update(agent, &{&1, %{&1 | requests: [request | &1.requests]}})
     state = wait(conn.path_info, query, state, agent)
 
-    case answer(conn.method, tl(conn.path_info), query, body, state) do
+    path = tl(conn.path_info)
+
+    case not_covered(conn.method, path, query, state) ||
+           answer(conn.method, path, query, body, state) do
       :hang_up ->
         {_, request} = conn.adapter
         Process.exit(request.pid, :kill)
@@ -189,6 +206,26 @@ defmodule ExOS.Incus.ScriptedIncus do
         |> send_resp(status, Jason.encode!(body))
     end
   end
+
+  # The answer if the certificate is restricted and lacks the project of the request.
+  defp not_covered(method, path, query, %{certificates: certificates}) do
+    project = project(method, path, query)
+
+    with true <- is_binary(project),
+         %{"restricted" => true, "projects" => projects} <- certificates["provider"],
+         false <- project in List.wrap(projects) do
+      if {method, path} == {"GET", ["instances"]},
+        do: sync([]),
+        else: refusal(403, ~s(User does not have permission for project "#{project}"))
+    else
+      _ -> nil
+    end
+  end
+
+  # An operation is not looked up by its project.
+  defp project("GET", ["projects", name], _), do: name
+  defp project(_, ["instances" | _], query), do: query["project"] || "default"
+  defp project(_, _, _), do: nil
 
   # A wait ends with the operation, or when its time is over.
   defp wait([_, "operations", id, "wait"], %{"timeout" => seconds}, state, agent),

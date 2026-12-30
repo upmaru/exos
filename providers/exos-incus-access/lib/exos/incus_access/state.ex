@@ -48,6 +48,38 @@ defmodule ExOS.IncusAccess.State do
     end
   end
 
+  @doc "The record of a damaged state, if it is whole itself and nobody else could write it."
+  @spec record(Path.t(), Files.owner()) :: Record.t() | nil
+  def record(directory, owner) do
+    with :ok <- Files.private(directory, owner),
+         {:ok, %{pairs: [_ | _]} = record} <- Record.load(directory, owner) do
+      record
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Removes the record and then every pair. The entries in Incus have to be gone before,
+  because the names of the directories are the last that is known of them.
+  """
+  @spec clear(Path.t(), Files.done()) :: :ok | {:error, atom()}
+  def clear(directory, done \\ fn _ -> :ok end) do
+    with :ok <- Record.remove(directory),
+         done.("remove the record"),
+         {:ok, found} <- Pair.directories(directory),
+         do: clear(found, directory, done)
+  end
+
+  defp clear([], _, _), do: :ok
+
+  defp clear([pair | others], directory, done) do
+    with :ok <- Pair.remove(pair, directory) do
+      done.("remove a pair")
+      clear(others, directory, done)
+    end
+  end
+
   defp make(record, generation, now, done) do
     with {:ok, pair} <- Pair.make(record.directory, generation, record.owner, now, done),
          do: Record.move(record, :make, pair, done)

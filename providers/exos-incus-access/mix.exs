@@ -14,7 +14,11 @@ defmodule ExOS.IncusAccess.MixProject do
     ]
   end
 
-  def application, do: [extra_applications: [:crypto, :logger]]
+  # Only the release starts the program. Tests start one with settings of their own.
+  def application do
+    [extra_applications: [:crypto, :logger, :public_key, :ssl]] ++
+      if(Mix.env() == :prod, do: [mod: {ExOS.IncusAccess.Application, []}], else: [])
+  end
 
   # Core's own code for canonical JSON and for the seed, which needs X-Wing. A second
   # version could read the same seed or list in another way.
@@ -31,7 +35,9 @@ defmodule ExOS.IncusAccess.MixProject do
 
   defp deps do
     [
+      {:cowboy, "~> 2.21"},
       {:jason, "~> 1.4"},
+      {:opsmaru_incus, "~> 0.2.13"},
       {:teals, "~> 0.3.0"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
     ]

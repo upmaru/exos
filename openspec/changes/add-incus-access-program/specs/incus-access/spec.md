@@ -29,6 +29,8 @@ The program SHALL change the projects of the certificate only to those of an acc
 
 It SHALL refuse a list, and change nothing, with a wrong signature, issuer, target or start, a missing or unknown field, a revision or generation below the highest it has seen, or a revision it has seen with another generation, other projects or other revoked fingerprints. The same revision with another start or signing time SHALL NOT be refused for that. The signature SHALL cover a prefix of its own, so that a signed request or policy is never a list.
 
+While the program can read no valid key of the authority, it SHALL accept no list and take all projects from the certificate.
+
 #### Scenario: Genuine list
 
 - **WHEN** root hands over a list for this host with the projects `agents`, signed by the authority
@@ -59,6 +61,11 @@ It SHALL refuse a list, and change nothing, with a wrong signature, issuer, targ
 - **WHEN** a disk is restored whose record has revision 12, the present revision is 14, and somebody hands over the genuine list with revision 13
 - **THEN** it is refused, because it names another start
 
+#### Scenario: No key of the authority
+
+- **WHEN** the seed cannot be read or has no key of the configured gateway
+- **THEN** no list is accepted, the certificate covers no project, and the reason is `no_authority`
+
 #### Scenario: Unknown field
 
 - **WHEN** a list has a field that this version does not know
@@ -84,6 +91,11 @@ It SHALL make a pair only if it has none or a list asks for a higher generation.
 
 - **WHEN** the record or a file of the pair cannot be read or does not fit
 - **THEN** no file is changed, the entry has no project, and the reason is `state_damaged`
+
+#### Scenario: Damaged, and the owner asks for a new certificate
+
+- **WHEN** a list with a higher generation arrives after that
+- **THEN** there is one new pair and one entry, and nothing of the damaged state is left
 
 #### Scenario: Everything is gone
 
@@ -174,7 +186,7 @@ The program SHALL compare its entry with the list at least once a minute. It SHA
 
 ### Requirement: Replacing and removing the certificate
 
-A list with a higher generation SHALL lead to a new pair. The old entry SHALL be gone from Incus before the new certificate covers a project. A replacement that was interrupted SHALL be finished at the next start, and the same list again SHALL change nothing. The program SHALL NOT replace a certificate for another reason. A command for root SHALL remove the entry and then the files.
+A list with a higher generation SHALL lead to a new pair. The old entry SHALL be gone from Incus before the new certificate covers a project. A replacement that was interrupted SHALL be finished at the next start, and the same list again SHALL change nothing. The program SHALL NOT replace a certificate for another reason. A command for root SHALL remove the entry and then the files, and SHALL refuse while the program runs.
 
 #### Scenario: Replacement
 

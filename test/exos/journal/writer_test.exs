@@ -1,6 +1,8 @@
 defmodule ExOS.Journal.WriterTest do
   use ExOS.DataCase
 
+  import ExUnit.CaptureLog
+
   alias ExOS.Journal
   alias ExOS.Journal.{AssertionUse, Entry, Writer}
   alias Exqlite.Sqlite3
@@ -195,6 +197,45 @@ defmodule ExOS.Journal.WriterTest do
     assert {:ok, %Entry{sequence: 1}} = admit(id, start_within: 1_000, timeout: 2_000)
     assert Task.await(slow) == {:ok, :slow}
     assert Repo.get_by!(AssertionUse, assertion_id: id).journal_sequence == 1
+  end
+
+  # A pool exits the process that asks it for a connection if it ends meanwhile.
+  test "a job that exits is refused and the jobs behind it are still done" do
+    writer = Process.whereis(@writer)
+    :ok = :sys.suspend(writer)
+    exits = fn -> exit({{:shutdown, "marked"}, {DBConnection.Holder, :checkout, ["marked"]}}) end
+
+    log =
+      capture_log(fn ->
+        first = Task.async(fn -> Writer.run(exits, server: @writer) end)
+        wait_for_intent(writer, first.pid, 200)
+        second = Task.async(fn -> Writer.run(fn -> {:ok, :done} end, server: @writer) end)
+        wait_for_intent(writer, second.pid, 200)
+        :ok = :sys.resume(writer)
+        assert Task.await(first) == {:error, :journal_unavailable}
+        assert Task.await(second) == {:ok, :done}
+      end)
+
+    assert Process.whereis(@writer) == writer
+    assert log =~ "Journal write failed with an exit in DBConnection.Holder.checkout"
+    refute log =~ "marked"
+  end
+
+  test "each refusal without a decision of the job says why" do
+    run = fn opts -> Writer.run(fn -> {:ok, :never} end, [server: @writer] ++ opts) end
+    slow = occupy(400)
+    late = capture_log(fn -> run.(start_within: 100, timeout: 1_000) end)
+    assert late =~ "Journal write refused: the writer was busy until its start deadline"
+    assert Task.await(slow) == {:ok, :slow}
+
+    slow = occupy(400)
+    timeout = capture_log(fn -> run.(start_within: 100, timeout: 200) end)
+    assert timeout =~ "Journal write refused: the writer did not answer in time"
+    assert Task.await(slow) == {:ok, :slow}
+
+    :ok = stop_supervised(Writer)
+    gone = capture_log(fn -> assert {:error, :journal_unavailable} = run.([]) end)
+    assert gone =~ "Journal write refused: the writer is not running"
   end
 
   test "the writer rechecks the journal clock before pruning and claiming" do

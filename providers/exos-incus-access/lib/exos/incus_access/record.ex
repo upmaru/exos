@@ -107,6 +107,17 @@ defmodule ExOS.IncusAccess.Record do
     end
   end
 
+  @doc "Removes the file, whatever is in its place. Only for a state that starts over or ends."
+  @spec remove(Path.t()) :: :ok | {:error, atom()}
+  def remove(directory) do
+    Enum.reduce_while([@draft, @file_name], :ok, fn name, :ok ->
+      case File.rm_rf(Path.join(directory, name)) do
+        {:ok, _} -> {:cont, :ok}
+        {:error, reason, _} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
   defp changes(_, :replace, _), do: {:error, :invalid_move}
 
   defp changes(record, name, pair) do
@@ -162,7 +173,8 @@ defmodule ExOS.IncusAccess.Record do
   defp write(record, done) do
     draft = Path.join(record.directory, @draft)
 
-    with :ok <- discard(draft),
+    # An earlier run may have been stopped before it could name its file.
+    with :ok <- Files.discard(draft),
          done.("remove an unfinished record"),
          :ok <- Files.create(draft, 0o600, encode(record), done),
          done.("close the record"),
@@ -175,9 +187,6 @@ defmodule ExOS.IncusAccess.Record do
       {:error, reason} -> {:error, {:not_written, reason}}
     end
   end
-
-  # An earlier run may have been stopped before it could name its file.
-  defp discard(path), do: with({:error, :enoent} <- File.rm(path), do: :ok)
 
   defp encode(record) do
     CanonicalJSON.encode!(%{

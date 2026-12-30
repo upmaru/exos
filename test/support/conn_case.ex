@@ -3,7 +3,7 @@ defmodule ExOS.ConnCase do
 
   use ExUnit.CaseTemplate
 
-  alias Ecto.Adapters.SQL.Sandbox
+  alias ExOS.DataCase
 
   using do
     quote do
@@ -16,8 +16,9 @@ defmodule ExOS.ConnCase do
   end
 
   setup tags do
-    pid = Sandbox.start_owner!(ExOS.Repo, shared: not tags[:async])
-    on_exit(fn -> Sandbox.stop_owner(pid) end)
+    shared = [shared: not tags[:async]]
+    owner = DataCase.start_owner(shared)
+    on_exit(fn -> DataCase.stop_owner(owner, shared) end)
     {:ok, conn: Phoenix.ConnTest.build_conn()}
   end
 end

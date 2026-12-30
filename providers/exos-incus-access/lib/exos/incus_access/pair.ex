@@ -79,6 +79,26 @@ defmodule ExOS.IncusAccess.Pair do
     end
   end
 
+  @doc "The end of its certificate, also after it, or nil if its files are damaged."
+  @spec not_after(t(), Path.t(), Files.owner()) :: integer() | nil
+  def not_after(%__MODULE__{fingerprint: fingerprint} = pair, state, owner) do
+    case facts(Path.join(state, directory(pair)), owner) do
+      {:ok, %{fingerprint: ^fingerprint, not_after: not_after}} -> not_after
+      _ -> nil
+    end
+  end
+
+  @doc "Its certificate as Incus wants it: base64 of the DER form. The key stays where it is."
+  @spec certificate(t(), Path.t(), Files.owner()) :: {:ok, String.t()} | {:error, atom()}
+  def certificate(pair, state, owner) do
+    path = Path.join([state, directory(pair), @certificate])
+
+    with {:ok, pem} <- Files.read(path, 0o400, owner) do
+      [{:Certificate, der, :not_encrypted}] = :public_key.pem_decode(pem)
+      {:ok, Base.encode64(der)}
+    end
+  end
+
   @doc "Removes the directory of a pair. It may be gone already."
   @spec remove(%{id: String.t(), generation: pos_integer()}, Path.t()) :: :ok | {:error, atom()}
   def remove(pair, state) do
