@@ -145,12 +145,12 @@ defmodule ExOS.Policy do
   end
 
   @doc """
-  The projects in which `evaluate/4` would allow this request without an approval, in
-  ascending byte order. The request's own project does not matter.
+  The namespaces in which `evaluate/4` would allow this request without an approval, in
+  ascending byte order. The request's own namespace does not matter.
   """
-  @spec projects(t(), Request.t(), integer()) :: [String.t()]
-  def projects(%__MODULE__{} = policy, %Request{} = request, now) do
-    request = %{request | project: nil}
+  @spec namespaces(t(), Request.t(), integer()) :: [String.t()]
+  def namespaces(%__MODULE__{} = policy, %Request{} = request, now) do
+    request = %{request | namespace: nil}
 
     with :ok <- valid(policy, now),
          :ok <- scopes(request),
@@ -177,9 +177,9 @@ defmodule ExOS.Policy do
     )
   end
 
-  # The projects that every document names in one of these grants.
+  # The namespaces that every document names in one of these grants.
   defp common(grants), do: grants |> Enum.map(&named/1) |> Enum.reduce(&MapSet.intersection/2)
-  defp named(grants), do: MapSet.new(Enum.flat_map(grants, & &1.projects))
+  defp named(grants), do: MapSet.new(Enum.flat_map(grants, & &1.namespaces))
 
   @doc """
   Whether every document names `principal` as an approver for this request. Nobody
@@ -192,7 +192,7 @@ defmodule ExOS.Policy do
         Enum.any?(layer.approvers, fn entry ->
           principal in entry.principals and request.target in entry.targets and
             request.operation in entry.operations and
-            (is_nil(request.project) or request.project in entry.projects)
+            (is_nil(request.namespace) or request.namespace in entry.namespaces)
         end)
       end)
   end
@@ -206,19 +206,19 @@ defmodule ExOS.Policy do
   end
 
   @doc """
-  The projects for which every document names `principal` as an approver on `target`, by
-  operation. An operation without such a project is left out.
+  The namespaces for which every document names `principal` as an approver on `target`, by
+  operation. An operation without such a namespace is left out.
   """
-  @spec approver_projects(t(), String.t(), String.t()) :: %{String.t() => [String.t(), ...]}
-  def approver_projects(%__MODULE__{layers: layers}, principal, target) do
+  @spec approver_namespaces(t(), String.t(), String.t()) :: %{String.t() => [String.t(), ...]}
+  def approver_namespaces(%__MODULE__{layers: layers}, principal, target) do
     layers
     |> Enum.map(fn layer ->
       for entry <- layer.approvers,
           principal in entry.principals and target in entry.targets,
           operation <- entry.operations,
-          project <- entry.projects,
+          namespace <- entry.namespaces,
           into: MapSet.new(),
-          do: {operation, project}
+          do: {operation, namespace}
     end)
     |> Enum.reduce(&MapSet.intersection/2)
     |> Enum.sort()
@@ -246,12 +246,12 @@ defmodule ExOS.Policy do
   end
 
   @doc """
-  The projects that every document grants this caller for an operation, in ascending byte
+  The namespaces that every document grants this caller for an operation, in ascending byte
   order. That is enough to submit it there. `evaluate/4` then decides on the plan, and a
-  grant can ask for an approval, unlike in `projects/3`.
+  grant can ask for an approval, unlike in `namespaces/3`.
   """
-  @spec granted_projects(t(), map(), String.t()) :: [String.t()]
-  def granted_projects(%__MODULE__{layers: layers}, caller, operation) do
+  @spec granted_namespaces(t(), map(), String.t()) :: [String.t()]
+  def granted_namespaces(%__MODULE__{layers: layers}, caller, operation) do
     layers
     |> Enum.map(fn layer -> Enum.filter(layer.grants, &Grant.names?(&1, caller, operation)) end)
     |> common()

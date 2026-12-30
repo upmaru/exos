@@ -14,6 +14,7 @@ Start after the ExOS MVP qualifies authenticated discovery and execution, scoped
   - Portable: [Guide](../../../docs/deployment-policy.md#select-a-mode), [store tests](../../../test/exos/policy/store_test.exs), [route test](../../../test/exos/web/policy_controller_test.exs), [configuration tests](../../../test/exos/runtime_config_test.exs)
   - In a VM: the subtest “The policy is for the host of the seed, and ends when that changes” of the [service test](../../../nix/tests/service.nix), with the checks of the module's options. [CI ran both](https://github.com/upmaru/exos/actions/runs/52639691813/job/162898114827) on x86_64 at commit `6cd98c2`.
   - This does not deliver a baseline to a host. That belongs to 3.1.
+- [x] 1.7 Call the field `namespaces` instead of `projects` in every document, in grants and approver entries. ExOS still reads the name from the input property `project`, and the answer `project_required` keeps its list `projects`, because it lists values for that input. Verify that each kind of document with `projects` is refused, in a grant and in an approver entry, alone and beside `namespaces`, that a refused replacement leaves the active policy, and that `policy_outside_baseline` and `not_permitted` name the new field. [Guide](../../../docs/deployment-policy.md#grants), [document tests](../../../test/exos/policy/document_test.exs), [route tests](../../../test/exos/web/policy_controller_test.exs)
 
 ## 2. Governed provider and dispatch (requires 1)
 

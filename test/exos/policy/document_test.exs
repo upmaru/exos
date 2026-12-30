@@ -34,14 +34,30 @@ defmodule ExOS.Policy.DocumentTest do
 
     refute document("standalone", %{"revision" => 2}).digest == compact.digest
 
-    refute document("standalone", %{"grants" => [grant(%{"projects" => []})]}).digest ==
+    refute document("standalone", %{"grants" => [grant(%{"namespaces" => []})]}).digest ==
              compact.digest
   end
 
   test "fields a grant leaves out allow nothing" do
     bare = Map.take(grant(), ~w(id principals targets operations approval))
     {:ok, %{grants: [parsed]}} = parse(fields("standalone", %{"grants" => [bare]}))
-    assert parsed.projects == [] and parsed.host_paths == [] and parsed.limits == %{}
+    assert parsed.namespaces == [] and parsed.host_paths == [] and parsed.limits == %{}
+  end
+
+  test "every kind refuses `projects`, also beside `namespaces`" do
+    for kind <- ~w(baseline owner_grants central standalone) do
+      %{"grants" => [grant], "approvers" => [approver]} = fields(kind)
+
+      for {field, entry} <- [{"grants", grant}, {"approvers", approver}] do
+        {names, bare} = Map.pop!(entry, "namespaces")
+        assert {:ok, _} = parse(fields(kind, %{field => [entry]}))
+
+        for old <- [bare, entry], names <- [names, []] do
+          entries = [Map.put(old, "projects", names)]
+          assert {:error, :policy_malformed} = parse(fields(kind, %{field => entries})), kind
+        end
+      end
+    end
   end
 
   test "another format version is refused as such" do
@@ -73,7 +89,7 @@ defmodule ExOS.Policy.DocumentTest do
       %{"comment" => "unknown field"},
       %{"grants" => %{}},
       %{"grants" => [grant(), grant()]},
-      %{"approvers" => [Map.delete(approver, "projects")]},
+      %{"approvers" => [Map.delete(approver, "namespaces")]},
       %{"approvers" => [Map.put(approver, "networks", [])]},
       %{"operator_readers" => [%{"principals" => ["owner"]}]},
       %{"operator_readers" => ["owner"]}
@@ -103,7 +119,7 @@ defmodule ExOS.Policy.DocumentTest do
       %{"principals" => "agent:claude"},
       %{"principals" => ["agent:claude", "agent:claude"]},
       %{"operations" => ["incus_*"]},
-      %{"projects" => ["agents", nil]},
+      %{"namespaces" => ["agents", nil]},
       %{"images" => ["a1b2"]},
       %{"images" => [String.duplicate("A1", 32)]},
       %{"config_keys" => ["raw.*"]},

@@ -71,7 +71,7 @@ In `baseline` and `standalone` mode, unless trusted deployment configuration nam
 
 ### Requirement: Allowlist policy content
 
-Policy SHALL grant principals, targets, operations, projects, image identities, image remotes, profiles, networks, instance types, config keys, device types and resource limits by explicit listing. ExOS SHALL deny anything a grant does not list. Settings the provider classifies as restricted SHALL additionally require a valid approval.
+Policy SHALL grant principals, targets, operations, namespaces, image identities, image remotes, profiles, networks, instance types, config keys, device types and resource limits by explicit listing. ExOS SHALL deny anything a grant does not list. For the Incus provider, a namespace SHALL be an Incus project. Settings the provider classifies as restricted SHALL additionally require a valid approval.
 
 #### Scenario: Unlisted config key
 
@@ -95,7 +95,7 @@ Policy SHALL grant principals, targets, operations, projects, image identities, 
 
 ### Requirement: Agents that the owner names later
 
-A grant in a `baseline` document MAY name, in `new_principals`, a gateway and a principal prefix that ends in a colon, such as `macus` and `agent:`. The designated owner MAY then name principals of that gateway with that prefix in owner grants, exactly and one by one. Such an owner grant SHALL stay within the operations, projects, limits and all other fields of that one baseline grant. The field SHALL grant nothing by itself.
+A grant in a `baseline` document MAY name, in `new_principals`, a gateway and a principal prefix that ends in a colon, such as `macus` and `agent:`. The designated owner MAY then name principals of that gateway with that prefix in owner grants, exactly and one by one. Such an owner grant SHALL stay within the operations, namespaces, limits and all other fields of that one baseline grant. The field SHALL grant nothing by itself.
 
 ExOS SHALL check that the call comes from the named gateway. It SHALL refuse the field in every other document kind, and a baseline whose prefix matches one of its owners, approvers or operator readers or a principal of ExOS itself. Owner grants SHALL name approvers and operator readers only from those that the baseline lists exactly.
 
@@ -111,7 +111,7 @@ ExOS SHALL check that the call comes from the named gateway. It SHALL refuse the
 
 #### Scenario: More than the baseline allows
 
-- **WHEN** the owner grants `agent:new` a project, operation or limit beyond that baseline grant
+- **WHEN** the owner grants `agent:new` a namespace, operation or limit beyond that baseline grant
 - **THEN** ExOS refuses the whole document and names the entry
 
 #### Scenario: Prefix in owner grants
@@ -171,6 +171,11 @@ ExOS SHALL validate the issuer, target, applicable enrollment generation, revisi
 
 - **WHEN** a host receives a malformed, wrong-target, wrong-generation, untrusted or older policy
 - **THEN** it rejects the replacement and keeps the previous policy only while it remains valid
+
+#### Scenario: Field that the format does not have
+
+- **WHEN** a grant or an approver entry has the field `projects`, alone or beside `namespaces`
+- **THEN** ExOS refuses the whole document as malformed, and the active policy stays
 
 #### Scenario: Same revision reinstalled
 

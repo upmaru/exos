@@ -113,7 +113,7 @@ defmodule ExOS.Providers.ReadsTest do
     assert listed(server) == ["host_get", "thing_count", "thing_get", "thing_list"]
     input = %{"project" => "agents", "name" => "one"}
     assert {:ok, read} = prepare(server, "thing_get", input)
-    assert %{input: ^input, chosen?: false, request: %{project: "agents"}} = read
+    assert %{input: ^input, chosen?: false, request: %{namespace: "agents"}} = read
     assert read.binding.provider == "exos-test"
     assert {:ok, %{"policy" => %{"revision" => 1}} = evidence} = Reads.admit(read, now())
     assert Map.keys(evidence) == ["policy"]
@@ -205,7 +205,7 @@ defmodule ExOS.Providers.ReadsTest do
       policy([grant()])
       assert {:ok, read} = prepare(server, "thing_list", %{})
       assert %{input: %{"project" => "agents"}, chosen?: true} = read
-      assert read.request.project == "agents"
+      assert read.request.namespace == "agents"
       assert {:ok, _} = Reads.admit(read, now())
     end
 
@@ -216,12 +216,12 @@ defmodule ExOS.Providers.ReadsTest do
       assert %{input: %{"project" => "agents", "name" => "one"}, chosen?: true} = read
       assert refusal(prepare(server, "thing_count", %{"name" => 1})) == {:invalid_input, nil}
 
-      policy([grant(%{"projects" => ["agents", "staging"]})], 2)
+      policy([grant(%{"namespaces" => ["agents", "staging"]})], 2)
       assert {:error, %{projects: ["agents", "staging"]}} = prepare(server, "thing_count", %{})
     end
 
     test "several are named to the caller, in byte order and only once", %{server: server} do
-      policy(named([grant(%{"projects" => ["staging", "agents"]}), grant()]))
+      policy(named([grant(%{"namespaces" => ["staging", "agents"]}), grant()]))
       result = prepare(server, "thing_list", %{})
       assert {:error, %{projects: ["agents", "staging"], more: false}} = result
       assert refusal(result) == {:project_required, "project_required"}
@@ -229,11 +229,11 @@ defmodule ExOS.Providers.ReadsTest do
 
     test "at most 32 are named", %{server: server} do
       names = for n <- 10..42, do: "p#{n}"
-      policy([grant(%{"projects" => Enum.reverse(names)})])
+      policy([grant(%{"namespaces" => Enum.reverse(names)})])
       assert {:error, %{projects: projects, more: true}} = prepare(server, "thing_list", %{})
       assert projects == Enum.take(names, 32)
 
-      policy([grant(%{"projects" => Enum.drop(names, 1)})], 2)
+      policy([grant(%{"namespaces" => Enum.drop(names, 1)})], 2)
       assert {:error, %{projects: projects, more: false}} = prepare(server, "thing_list", %{})
       assert projects == Enum.drop(names, 1)
     end
@@ -244,14 +244,14 @@ defmodule ExOS.Providers.ReadsTest do
       policy(
         named([
           grant(),
-          grant(%{"projects" => ["other"], "principals" => ["agent:other"]}),
-          grant(%{"projects" => ["foreign"], "operations" => ["thing_get"]}),
-          grant(%{"projects" => ["asked"], "approval" => "always"}),
-          grant(%{"projects" => ["capped"], "limits" => %{"cpu" => 1}})
+          grant(%{"namespaces" => ["other"], "principals" => ["agent:other"]}),
+          grant(%{"namespaces" => ["foreign"], "operations" => ["thing_get"]}),
+          grant(%{"namespaces" => ["asked"], "approval" => "always"}),
+          grant(%{"namespaces" => ["capped"], "limits" => %{"cpu" => 1}})
         ])
       )
 
-      assert {:ok, %{request: %{project: "agents"}}} = prepare(server, "thing_list", %{})
+      assert {:ok, %{request: %{namespace: "agents"}}} = prepare(server, "thing_list", %{})
 
       for {project, reason} <- [{"asked", "approval_required"}, {"capped", "not_granted"}] do
         refused = prepare(server, "thing_list", %{"project" => project})
@@ -261,7 +261,7 @@ defmodule ExOS.Providers.ReadsTest do
 
     test "a policy that names no usable project hides the read", %{server: server} do
       grants = [
-        {%{"projects" => []}, "not_granted"},
+        {%{"namespaces" => []}, "not_granted"},
         {%{"approval" => "always"}, "approval_required"},
         {%{"limits" => %{"cpu" => 1}}, "not_granted"}
       ]
@@ -274,15 +274,15 @@ defmodule ExOS.Providers.ReadsTest do
     end
 
     test "a project that the contract does not accept is not filled in", %{server: server} do
-      policy([grant(%{"projects" => ["longer-than-ten"]})])
+      policy([grant(%{"namespaces" => ["longer-than-ten"]})])
       assert refusal(prepare(server, "thing_list", %{})) == {:invalid_input, nil}
     end
 
     test "a contract without a project needs only the grant", %{server: server} do
-      policy([grant(%{"projects" => []})])
+      policy([grant(%{"namespaces" => []})])
       assert listed(server) == ["host_get"]
       assert {:ok, read} = prepare(server, "host_get", %{"name" => "one"})
-      assert %{input: %{"name" => "one"}, chosen?: false, request: %{project: nil}} = read
+      assert %{input: %{"name" => "one"}, chosen?: false, request: %{namespace: nil}} = read
       assert {:ok, _} = Reads.admit(read, now())
     end
   end
@@ -293,11 +293,11 @@ defmodule ExOS.Providers.ReadsTest do
     {:ok, given} = prepare(server, "thing_list", %{"project" => "agents"})
 
     # Another project beside the first: a given one still counts, a chosen one does not.
-    policy([grant(%{"projects" => ["agents", "staging"]})], 2)
+    policy([grant(%{"namespaces" => ["agents", "staging"]})], 2)
     assert {:ok, %{"policy" => %{"revision" => 2}}} = Reads.admit(given, now())
     assert {:error, %{projects: ["agents", "staging"]}} = Reads.admit(chosen, now())
 
-    policy([grant(%{"projects" => ["staging"]})], 3)
+    policy([grant(%{"namespaces" => ["staging"]})], 3)
     assert refusal(Reads.admit(given, now())) == {:unavailable, "not_granted"}
     assert refusal(Reads.admit(chosen, now())) == {:unavailable, "project_changed"}
 

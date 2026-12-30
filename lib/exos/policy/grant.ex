@@ -10,7 +10,7 @@ defmodule ExOS.Policy.Grant do
     :principals,
     :targets,
     :operations,
-    :projects,
+    :namespaces,
     :images,
     :image_remotes,
     :profiles,
@@ -29,7 +29,7 @@ defmodule ExOS.Policy.Grant do
           new_principals: [%{gateway: String.t(), prefix: String.t()}],
           targets: [String.t()],
           operations: [String.t()],
-          projects: [String.t()],
+          namespaces: [String.t()],
           images: [String.t()],
           image_remotes: [String.t()],
           profiles: [String.t()],
@@ -76,7 +76,7 @@ defmodule ExOS.Policy.Grant do
   @spec violations(t(), Request.t()) :: [violation()]
   def violations(%__MODULE__{} = grant, %Request{} = request) do
     used = [
-      projects: optional(request.project),
+      namespaces: optional(request.namespace),
       images: image(request.image, :fingerprint),
       image_remotes: image(request.image, :remote),
       profiles: request.profiles,

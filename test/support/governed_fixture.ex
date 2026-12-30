@@ -88,7 +88,7 @@ defmodule ExOS.GovernedFixture do
       "principals" => ["owner"],
       "targets" => [Map.get(overrides, "target", PolicyFixtures.target())],
       "operations" => @operations,
-      "projects" => ["agents"]
+      "namespaces" => ["agents"]
     }
 
     kind
@@ -101,7 +101,7 @@ defmodule ExOS.GovernedFixture do
     %{test: test, plan: resolve} = Agent.get(__MODULE__, & &1)
     send(test, {:planned, input})
 
-    plan = PolicyFixtures.plan(%{project: input["project"]}) |> Map.take(Request.plan_fields())
+    plan = PolicyFixtures.plan(%{namespace: input["project"]}) |> Map.take(Request.plan_fields())
 
     case resolve.(plan) do
       {:ok, plan} -> {:ok, plan, preview(plan, input)}

@@ -249,7 +249,7 @@ defmodule ExOS.Policy.StoreTest do
           bytes =
             json("central", %{
               "revision" => 2,
-              "grants" => [grant(%{"projects" => ["p#{n}"]})]
+              "grants" => [grant(%{"namespaces" => ["p#{n}"]})]
             })
 
           {bytes, sign(bytes)}
@@ -1486,8 +1486,8 @@ defmodule ExOS.Policy.StoreTest do
       for {change, entry, fields} <- [
             {grants(%{"operations" => ["incus_instance_delete"]}), "grants/agents-create",
              [:operations]},
-            {grants(%{"projects" => ["agents", "production"]}), "grants/agents-create",
-             [:projects]},
+            {grants(%{"namespaces" => ["agents", "production"]}), "grants/agents-create",
+             [:namespaces]},
             {grants(%{"config_keys" => ["security.privileged"], "host_paths" => ["/etc"]}),
              "grants/agents-create", [:config_keys, :host_paths]},
             {grants(%{"limits" => %{"cpu" => 5, "memory_bytes" => 1}}), "grants/agents-create",
@@ -1519,7 +1519,7 @@ defmodule ExOS.Policy.StoreTest do
       {:ok, _} = Store.activate(json("baseline", %{}))
       {:ok, _} = Store.activate_owner_grants(json("owner_grants", %{}), "owner")
       assert {:allow, _} = decide()
-      narrow = Map.put(grants(%{"projects" => ["builds"]}), "revision", 2)
+      narrow = Map.put(grants(%{"namespaces" => ["builds"]}), "revision", 2)
       assert {:ok, :activated} = Store.activate(json("baseline", narrow))
       assert {:deny, %{layer: :baseline}} = decide()
       {:ok, policy} = Store.current()

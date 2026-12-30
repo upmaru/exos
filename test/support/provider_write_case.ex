@@ -59,7 +59,7 @@ defmodule ExOS.ProviderWriteCase do
       "principals" => ["owner"],
       "targets" => [host_id()],
       "operations" => [@operation],
-      "projects" => ["agents"]
+      "namespaces" => ["agents"]
     }
 
     revision = System.unique_integer([:positive, :monotonic]) + 1

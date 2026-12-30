@@ -268,6 +268,8 @@ defmodule ExOS.Web.PolicyControllerTest do
             {grants(2, %{"expires_at" => 1}), 422, "policy_not_valid"},
             {grants(2, %{"format" => "exos-policy/9"}), 400, "policy_format_unsupported"},
             {grants(2, %{"extra" => true}), 400, "policy_malformed"},
+            {grants(2, %{"grants" => [grant(%{"projects" => ["agents"]})]}), 400,
+             "policy_malformed"},
             {grants("2"), 400, "policy_malformed"},
             {"[]", 400, "policy_malformed"},
             {String.duplicate(" ", 262_144) <> grants(2), 400, "policy_malformed"}
@@ -351,15 +353,15 @@ defmodule ExOS.Web.PolicyControllerTest do
     end
 
     test "cannot give them more than that one baseline grant", %{key: key} do
-      wide = grant(%{"projects" => ["agents", "builds"]})
+      wide = grant(%{"namespaces" => ["agents", "builds"]})
       baseline(%{"grants" => [open_grant(%{"id" => "new-agents", "approval" => "always"}), wide]})
       identity = active()
       always = %{"approval" => "always"}
 
       for {more, field} <- [
-            {%{"projects" => ["production"]}, "projects"},
+            {%{"namespaces" => ["production"]}, "namespaces"},
             # Another grant has this project, but only for the agent it lists.
-            {%{"projects" => ["builds"]}, "projects"},
+            {%{"namespaces" => ["builds"]}, "namespaces"},
             {%{"operations" => ["incus_instance_delete"]}, "operations"},
             {%{"limits" => %{"cpu" => 5, "memory_bytes" => 1}}, "limits"},
             {%{"approval" => "restricted"}, "approval"},
@@ -429,7 +431,7 @@ defmodule ExOS.Web.PolicyControllerTest do
           grants(2, %{"issuer" => name}),
           grants(1),
           grants(2, %{"extra" => true}),
-          grants(2, %{"grants" => [grant(%{"projects" => ["production"]})]})
+          grants(2, %{"grants" => [grant(%{"namespaces" => ["production"]})]})
         ]
 
         for bytes <- documents do
@@ -477,10 +479,10 @@ defmodule ExOS.Web.PolicyControllerTest do
 
     test "names owner grants that a later baseline does not permit", %{key: key} do
       start(mode: :baseline, issuer: "macus")
-      wide = %{"grants" => [grant(%{"projects" => ["agents", "builds"]})]}
+      wide = %{"grants" => [grant(%{"namespaces" => ["agents", "builds"]})]}
       {:ok, :activated} = Store.activate(json("baseline", wide))
       assert json_response(put_grants(key, grants(1, wide)), 200)
-      builds = plan(%{project: "builds"})
+      builds = plan(%{namespace: "builds"})
       {:ok, policy} = Store.current()
       assert {:allow, _} = Policy.evaluate(policy, builds, nil, now())
 
@@ -494,7 +496,7 @@ defmodule ExOS.Web.PolicyControllerTest do
                "owner_grants" => %{
                  "revision" => 1,
                  "not_permitted" => [
-                   %{"entry" => "grants/agents-create", "fields" => ["projects"]}
+                   %{"entry" => "grants/agents-create", "fields" => ["namespaces"]}
                  ]
                }
              } = report(key)
@@ -553,13 +555,13 @@ defmodule ExOS.Web.PolicyControllerTest do
 
       people = fn names, projects ->
         %{
-          "grants" => [GovernedFixture.grant(%{"projects" => ["agents", "builds"]})],
+          "grants" => [GovernedFixture.grant(%{"namespaces" => ["agents", "builds"]})],
           "approvers" => [
             %{
               "principals" => names,
               "targets" => [target()],
               "operations" => GovernedFixture.operations(),
-              "projects" => projects
+              "namespaces" => projects
             }
           ],
           "operator_readers" => [%{"principals" => names, "targets" => [target()]}]

@@ -79,7 +79,7 @@ defmodule ExOS.Capability.Audit do
   # The same for a recorded read of a provider. The policy decides here for the last time.
   def read_intent(context, %Reads{} = read) do
     metadata = intent_metadata(context, read.contract)
-    project = read.request.project
+    project = read.request.namespace
     metadata = if project, do: Map.put(metadata, "project", project), else: metadata
 
     Journal.Writer.run(fn ->

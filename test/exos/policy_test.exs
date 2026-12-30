@@ -25,27 +25,27 @@ defmodule ExOS.PolicyTest do
                decide(policy(:baseline), plan())
     end
 
-    test "the owner narrows two baseline projects to one" do
+    test "the owner narrows two baseline namespaces to one" do
       policy =
         policy(:baseline, %{
-          baseline: grants(%{"projects" => ["agents", "builds"]}),
-          owner_grants: grants(%{"projects" => ["builds"]})
+          baseline: grants(%{"namespaces" => ["agents", "builds"]}),
+          owner_grants: grants(%{"namespaces" => ["builds"]})
         })
 
-      assert {:allow, _} = decide(policy, plan(%{project: "builds"}))
+      assert {:allow, _} = decide(policy, plan(%{namespace: "builds"}))
 
       assert {:deny,
-              %{reason: :not_granted, layer: :owner_grants, violations: [projects: ["agents"]]}} =
-               decide(policy, plan(%{project: "agents"}))
+              %{reason: :not_granted, layer: :owner_grants, violations: [namespaces: ["agents"]]}} =
+               decide(policy, plan(%{namespace: "agents"}))
     end
 
     test "an owner grant outside the baseline gives nothing" do
       policy =
-        policy(:baseline, %{owner_grants: grants(%{"projects" => ["agents", "production"]})})
+        policy(:baseline, %{owner_grants: grants(%{"namespaces" => ["agents", "production"]})})
 
       assert {:deny,
-              %{reason: :not_granted, layer: :baseline, violations: [projects: ["production"]]}} =
-               decide(policy, plan(%{project: "production"}))
+              %{reason: :not_granted, layer: :baseline, violations: [namespaces: ["production"]]}} =
+               decide(policy, plan(%{namespace: "production"}))
 
       policy =
         policy(:baseline, %{
@@ -78,7 +78,7 @@ defmodule ExOS.PolicyTest do
     end
   end
 
-  test "who can approve, and for which projects, follows from every single decision" do
+  test "who can approve, and for which namespaces, follows from every single decision" do
     :rand.seed(:exsss, {4, 5, 6})
     names = ["agents", "builds"]
     people = ["agent:claude", "deputy", "owner"]
@@ -94,7 +94,7 @@ defmodule ExOS.PolicyTest do
                 "principals" => ["other" | some.(people)],
                 "targets" => [target()],
                 "operations" => ["incus_instance_list" | some.(operations)],
-                "projects" => ["staging" | some.(names)]
+                "namespaces" => ["staging" | some.(names)]
               }
             end
 
@@ -104,13 +104,13 @@ defmodule ExOS.PolicyTest do
         policy = policy(:baseline, %{baseline: document.(), owner_grants: document.()})
 
         for person <- people do
-          projects = Policy.approver_projects(policy, person, target())
-          assert Policy.approver_projects(policy, person, "exos-vz-2") == %{}
+          namespaces = Policy.approver_namespaces(policy, person, target())
+          assert Policy.approver_namespaces(policy, person, "exos-vz-2") == %{}
 
-          for operation <- operations, project <- names do
+          for operation <- operations, namespace <- names do
             # Asked by somebody who is not among them.
-            request = plan(%{operation: operation, project: project, principal: "agent:pi"})
-            named = project in Map.get(projects, operation, [])
+            request = plan(%{operation: operation, namespace: namespace, principal: "agent:pi"})
+            named = namespace in Map.get(namespaces, operation, [])
             assert named == Policy.approver?(policy, person, request)
           end
         end
@@ -125,7 +125,7 @@ defmodule ExOS.PolicyTest do
     assert true in found and false in found
   end
 
-  describe "projects" do
+  describe "namespaces" do
     test "are those that a decision would allow, whatever the grants" do
       :rand.seed(:exsss, {1, 2, 3})
       names = ["agents", "builds", "staging"]
@@ -138,7 +138,7 @@ defmodule ExOS.PolicyTest do
               for n <- 1..3 do
                 grant(%{
                   "id" => "g#{n}",
-                  "projects" => some.(names),
+                  "namespaces" => some.(names),
                   "operations" => ["incus_instance_list" | some.(["incus_instance_get"])],
                   "principals" => ["agent:pi" | some.(["agent:claude", "agent:claude-2"])],
                   "limits" => Enum.random([%{}, %{}, %{}, %{"cpu" => 1}]),
@@ -151,10 +151,10 @@ defmodule ExOS.PolicyTest do
 
           policy = policy(:baseline, %{baseline: document.(), owner_grants: document.()})
           request = read()
-          allowed = &match?({:allow, _}, decide(policy, %{request | project: &1}))
-          projects = Policy.projects(policy, request, @now)
-          assert projects == Enum.filter(names, allowed)
-          projects
+          allowed = &match?({:allow, _}, decide(policy, %{request | namespace: &1}))
+          namespaces = Policy.namespaces(policy, request, @now)
+          assert namespaces == Enum.filter(names, allowed)
+          namespaces
         end
 
       # The documents are neither all closed nor all open.
@@ -165,18 +165,18 @@ defmodule ExOS.PolicyTest do
     test "need the scope, a valid policy and a request without restricted settings" do
       open = grants(%{"operations" => ["incus_instance_get"], "limits" => %{}})
       policy = policy(:standalone, %{standalone: Map.put(open, "expires_at", @now + 1)})
-      assert Policy.projects(policy, read(), @now) == ["agents"]
-      assert Policy.projects(policy, read(), @now + 1) == []
-      assert Policy.projects(policy, %{read() | scopes: ["incus.write"]}, @now) == []
+      assert Policy.namespaces(policy, read(), @now) == ["agents"]
+      assert Policy.namespaces(policy, read(), @now + 1) == []
+      assert Policy.namespaces(policy, %{read() | scopes: ["incus.write"]}, @now) == []
       restricted = [%{key: "limits.cpu", restricted: true}]
-      assert Policy.projects(policy, %{read() | config: restricted}, @now) == []
+      assert Policy.namespaces(policy, %{read() | config: restricted}, @now) == []
     end
 
     test "that are granted for a write are those of every document, also with an approval" do
       caller = %{gateway: "macus", principal: "agent:claude", target: target()}
       write = "incus_instance_create"
       some = &%{"grants" => Enum.map(&1, fn more -> grant(more) end)}
-      names = &%{"projects" => &1}
+      names = &%{"namespaces" => &1}
 
       documents = %{
         baseline: some.([names.(["staging", "agents", "builds"])]),
@@ -191,19 +191,19 @@ defmodule ExOS.PolicyTest do
       }
 
       policy = policy(:baseline, documents)
-      assert Policy.granted_projects(policy, caller, write) == ["agents", "builds"]
+      assert Policy.granted_namespaces(policy, caller, write) == ["agents", "builds"]
 
       # A read there without an approval is another question.
-      assert Policy.projects(policy, plan(), @now) == ["builds"]
+      assert Policy.namespaces(policy, plan(), @now) == ["builds"]
 
       for other <- [
             %{caller | principal: "agent:x"},
             %{caller | target: "elsewhere"}
           ] do
-        assert Policy.granted_projects(policy, other, write) == []
+        assert Policy.granted_namespaces(policy, other, write) == []
       end
 
-      assert Policy.granted_projects(policy, caller, "incus_instance_delete") == []
+      assert Policy.granted_namespaces(policy, caller, "incus_instance_delete") == []
     end
 
     test "that are granted to new principals need their gateway" do
@@ -213,8 +213,8 @@ defmodule ExOS.PolicyTest do
       policy = policy(:baseline, %{baseline: baseline, owner_grants: owner})
       caller = %{gateway: "macus", principal: "agent:later", target: target()}
       write = "incus_instance_create"
-      assert Policy.granted_projects(policy, caller, write) == ["agents"]
-      assert Policy.granted_projects(policy, %{caller | gateway: "opsmaru"}, write) == []
+      assert Policy.granted_namespaces(policy, caller, write) == ["agents"]
+      assert Policy.granted_namespaces(policy, %{caller | gateway: "opsmaru"}, write) == []
     end
 
     defp read do
@@ -222,7 +222,7 @@ defmodule ExOS.PolicyTest do
         operation: "incus_instance_get",
         required_scopes: ["incus.read"],
         plan_digest: nil,
-        project: "ignored",
+        namespace: "ignored",
         image: nil,
         instance_type: nil,
         profiles: [],
@@ -272,8 +272,8 @@ defmodule ExOS.PolicyTest do
       assert {:allow, %{approver: nil}} = decide(policy, new)
       assert listed?(policy, new)
 
-      assert {:deny, %{layer: :baseline, violations: [projects: ["builds"]]}} =
-               decide(policy, %{new | project: "builds"})
+      assert {:deny, %{layer: :baseline, violations: [namespaces: ["builds"]]}} =
+               decide(policy, %{new | namespace: "builds"})
 
       asked = opened(["agent:new"], %{"approval" => "always"})
       assert {:approval_required, _} = decide(asked, new)
@@ -335,7 +335,7 @@ defmodule ExOS.PolicyTest do
       image = plan().image
 
       for {change, violation} <- [
-            {%{project: "other"}, {:projects, ["other"]}},
+            {%{namespace: "other"}, {:namespaces, ["other"]}},
             {%{image: %{image | fingerprint: "b2"}}, {:images, ["b2"]}},
             {%{image: %{image | remote: "local"}}, {:image_remotes, ["local"]}},
             {%{image: %{fingerprint: fingerprint()}}, {:image_remotes, [nil]}},
@@ -379,12 +379,12 @@ defmodule ExOS.PolicyTest do
     end
 
     test "two grants never combine to cover one request" do
-      a = grant(%{"id" => "a", "projects" => ["agents"], "networks" => ["agents0"]})
-      b = grant(%{"id" => "b", "projects" => ["builds"], "networks" => ["builds0"]})
+      a = grant(%{"id" => "a", "namespaces" => ["agents"], "networks" => ["agents0"]})
+      b = grant(%{"id" => "b", "namespaces" => ["builds"], "networks" => ["builds0"]})
       policy = policy(:standalone, %{standalone: %{"grants" => [a, b]}})
 
       assert {:allow, %{grants: ["b"]}} =
-               decide(policy, plan(%{project: "builds", networks: ["builds0"]}))
+               decide(policy, plan(%{namespace: "builds", networks: ["builds0"]}))
 
       assert {:deny, %{reason: :not_granted}} = decide(policy, plan(%{networks: ["builds0"]}))
     end
@@ -475,7 +475,7 @@ defmodule ExOS.PolicyTest do
           "principals" => ["agent:claude"],
           "targets" => [target()],
           "operations" => ["incus_instance_create"],
-          "projects" => ["agents"]
+          "namespaces" => ["agents"]
         }
       ]
 
@@ -491,7 +491,7 @@ defmodule ExOS.PolicyTest do
     test "an approver decides only for the listed project" do
       policy = policy(:standalone)
       assert Policy.approver?(policy, "owner", plan())
-      refute Policy.approver?(policy, "owner", plan(%{project: "builds"}))
+      refute Policy.approver?(policy, "owner", plan(%{namespace: "builds"}))
       refute Policy.approver?(policy, "owner", plan(%{operation: "incus_instance_delete"}))
       refute Policy.approver?(policy, "owner", plan(%{target: "exos-vz-2"}))
     end

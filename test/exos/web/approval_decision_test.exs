@@ -64,13 +64,13 @@ defmodule ExOS.Web.ApprovalDecisionTest do
       "principals" => names,
       "targets" => [host_id()],
       "operations" => GovernedFixture.operations(),
-      "projects" => projects
+      "namespaces" => projects
     }
   end
 
   @keys ~w(environment.DB_PASSWORD limits.cpu limits.memory raw.lxc security.nesting)
   defp grant(changes \\ %{}) do
-    %{"projects" => ["agents", "builds"], "config_keys" => @keys}
+    %{"namespaces" => ["agents", "builds"], "config_keys" => @keys}
     |> Map.merge(changes)
     |> GovernedFixture.grant()
   end
@@ -799,8 +799,8 @@ defmodule ExOS.Web.ApprovalDecisionTest do
             {&{:ok, &1, nil}, "provider_unavailable", "plan_unavailable"},
             {&{:ok, &1, "text"}, "provider_unavailable", "plan_unavailable"},
             {&{:ok, &1, %{"pid" => self()}}, "provider_unavailable", "plan_unavailable"},
-            {&{:ok, %{&1 | project: "builds"}}, "provider_unavailable", "plan_unavailable"},
-            {&{:ok, %{&1 | project: nil}}, "provider_unavailable", "plan_unavailable"}
+            {&{:ok, %{&1 | namespace: "builds"}}, "provider_unavailable", "plan_unavailable"},
+            {&{:ok, %{&1 | namespace: nil}}, "provider_unavailable", "plan_unavailable"}
           ] do
         GovernedFixture.resolve_with(answer)
         receipt = json_response(submit(key, body(@input)), 202)

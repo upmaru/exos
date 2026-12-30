@@ -182,7 +182,7 @@ defmodule ExOS.Providers.Writes do
        when is_list(config) and is_list(devices) do
     request = %{
       plan_digest: digest,
-      project: project,
+      namespace: project,
       image: image(image),
       instance_type: type,
       profiles: profiles,
