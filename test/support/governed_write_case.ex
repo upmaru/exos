@@ -94,9 +94,12 @@ defmodule ExOS.GovernedWriteCase do
     for {_, pid, _, _} <- DynamicSupervisor.which_children(Pending.Supervisor), do: pid
   end
 
-  def signed(key, method, path, body, claims) do
+  def submit_scopes, do: @submit
+
+  @doc "A request with a signed assertion. The gateway also covers the `more` headers."
+  def signed(key, method, path, body, claims, more \\ []) do
     bytes = if body, do: Jason.encode!(body), else: ""
-    headers = if body, do: [{"content-type", "application/json"}], else: []
+    headers = if body, do: [{"content-type", "application/json"} | more], else: more
     digest = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
 
     request =

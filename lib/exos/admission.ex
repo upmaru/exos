@@ -39,7 +39,7 @@ defmodule ExOS.Admission do
   alias ExOS.{Assertion, Journal}
   alias ExOS.Assertion.Headers
   alias ExOS.Gateway.{Keys, Seed}
-  alias ExOS.Journal.{Content, Routed, Writer}
+  alias ExOS.Journal.{Content, Namespace, Routed, Writer}
 
   # The largest body of a refused or a provider request that is kept. No operation contract
   # bounds either.
@@ -101,19 +101,25 @@ defmodule ExOS.Admission do
   Like the refusals of admission itself, the caller refuses even if this fails.
 
   `evidence` says which policy refused and why, as in the entry of any other decision.
+  `namespace` is what the context found out about it (`ExOS.Capability.Namespace`).
   """
-  @spec refused(Admitted.t(), atom(), map()) :: :ok
-  def refused(%Admitted{} = admitted, code, evidence \\ %{}) do
+  @spec refused(Admitted.t(), atom(), map(), ExOS.Capability.Namespace.t() | :not_checked) :: :ok
+  def refused(%Admitted{} = admitted, code, evidence \\ %{}, namespace \\ :not_checked) do
     %{assertion: a, journal_sequence: sequence, body: body} = admitted
-    attrs = Map.take(a, [:gateway, :principal, :target])
+    namespace = if namespace == :not_checked, do: namespace(a, admitted.route), else: namespace
+
+    attrs =
+      a
+      |> Map.take([:gateway, :principal, :target])
+      |> Map.put(:metadata, %{"admission_sequence" => sequence})
+      |> Namespace.put(namespace)
+
     metadata = Map.merge(evidence, request_metadata(a, admitted.route))
-    metadata = Map.put(metadata, "admission_sequence", sequence)
-    code = Atom.to_string(code)
-    refusal = Map.merge(attrs, %{kind: "refusal", metadata: Map.put(metadata, "code", code)})
+    metadata = metadata |> Map.merge(attrs.metadata) |> Map.put("code", Atom.to_string(code))
+    refusal = Map.merge(attrs, %{kind: "refusal", metadata: metadata})
 
     record = fn content ->
-      submitted = %{kind: "request", metadata: %{"admission_sequence" => sequence}}
-      submitted = attrs |> Map.merge(submitted) |> Map.put(:content, content)
+      submitted = Map.merge(attrs, %{kind: "request", content: content})
       Writer.run(fn -> append_refusal(content && submitted, refusal) end)
     end
 
@@ -365,6 +371,13 @@ defmodule ExOS.Admission do
     end
   end
 
+  # Before the body of a request is read, nobody knows which namespace it is about. The same
+  # holds for good for what goes to a provider that serves its own API. Any other request is
+  # about none.
+  defp namespace(_, {:provider, _, _}), do: :unknown
+  defp namespace(%{method: "POST"}, {:context, "executions"}), do: :unknown
+  defp namespace(_, _), do: nil
+
   defp gateway_key(%Assertion{body: :streamed} = assertion, seed) do
     {:ok, key} = Seed.key(seed, assertion.gateway, assertion.key_id)
     key.public_key
@@ -389,7 +402,11 @@ defmodule ExOS.Admission do
     |> put_present("tls_client_sha256", assertion.tls_client_sha256)
     |> put_present("api_version", assertion.api_version)
     |> put_present("generation", assertion.generation)
+    |> marked(namespace(assertion, route))
   end
+
+  defp marked(metadata, namespace),
+    do: Namespace.put(%{metadata: metadata}, namespace).metadata
 
   # Refusals after authentication are journaled without bodies, once per gateway,
   # assertion ID and code. The refusal is returned even if this append fails: refusing
@@ -401,6 +418,7 @@ defmodule ExOS.Admission do
       |> Map.put("code", Atom.to_string(error.code))
       |> put_present("field", error.field)
       |> put_present("scope", error.scope)
+      |> marked(namespace(assertion, route))
 
     # A clock behind the journal would append out of order, and a journal that cannot
     # append cannot record its own failure.

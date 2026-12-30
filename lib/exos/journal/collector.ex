@@ -377,6 +377,7 @@ defmodule ExOS.Journal.Collector do
         metadata: key(attempt, n, record),
         content: content
       })
+      |> Journal.Namespace.put(execution.namespace)
 
     with {:ok, _} <- Journal.append_spooled(attrs, now()), do: {:ok, :stored}
   end

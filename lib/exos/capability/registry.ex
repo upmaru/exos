@@ -52,7 +52,9 @@ defmodule ExOS.Capability.Registry do
     end
   end
 
-  defp definition(operation_id, target) do
+  # The contract alone, also of a package that is not available now.
+  @doc false
+  def definition(operation_id, target) do
     if Capability.operation_id?(operation_id),
       do: GenServer.call(__MODULE__, {:resolve, operation_id}),
       else: Writes.resolve(target, operation_id)

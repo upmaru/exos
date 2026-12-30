@@ -228,11 +228,17 @@ defmodule ExOS.GovernedDispatchTest do
       assert {:ok, [intent, outcome]} = Audit.lookup(operator, correlation)
       assert intent.metadata["policy"] == first and outcome.metadata["policy"] == first
       for e <- Repo.all(Entry), do: refute(e.metadata =~ "agents" or e.metadata =~ "private-name")
+      assert {intent.namespace, outcome.namespace} == {"agents", "agents"}
     end
 
     test "names the issuer, revision and digest in standalone mode" do
       standalone()
       assert {:ok, _} = inspect_one()
+      # A read that nothing recorded before has it in its intent and its outcome.
+      called =
+        Repo.all(from e in Entry, where: e.kind in ["capability_intent", "capability_outcome"])
+
+      assert Enum.map(called, & &1.namespace) == ["agents", "agents"]
       {:ok, policy} = Store.current()
       [%{digest: digest}] = policy.layers
 

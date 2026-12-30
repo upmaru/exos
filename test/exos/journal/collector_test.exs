@@ -171,6 +171,19 @@ defmodule ExOS.Journal.CollectorTest do
     assert [%{"code" => "ok", "policy" => ^policy}] = outcomes()
   end
 
+  test "the output and the outcome have the namespace of their execution" do
+    id = admitted_create(%{})
+    {:ok, attempt} = Collector.reserve(Repo.get!(Execution, id), "fixture", "operation-1", 9_999)
+    Source.run()
+    :ok = Collector.start(attempt)
+    Source.emit(["private output"])
+    Source.finish("ok")
+    until(fn -> ended?(attempt) end)
+
+    for kind <- ["execution_output", "capability_outcome"],
+        do: assert([%{namespace: "agents"}] = entries(kind))
+  end
+
   test "output is imported in order, once, and only then leaves the spool", %{spool: spool} do
     attempt = started()
     assert Bitwise.band(File.stat!(spool).mode, 0o777) == 0o700

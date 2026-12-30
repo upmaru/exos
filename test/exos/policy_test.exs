@@ -234,6 +234,44 @@ defmodule ExOS.PolicyTest do
     end
   end
 
+  describe "a namespace is open" do
+    defp open?(policy, name \\ "agents", target \\ target()),
+      do: Policy.open?(policy, target, name, @now)
+
+    test "if every document grants one principal one operation there, also with an approval" do
+      assert open?(policy(:baseline))
+      assert open?(policy(:baseline, %{baseline: grants(%{"approval" => "always"})}))
+      refute open?(policy(:baseline), "builds")
+      refute open?(policy(:baseline), "agents", "exos-vz-2")
+
+      for kind <- [:baseline, :owner_grants],
+          other <- [
+            %{"namespaces" => ["builds"]},
+            %{"principals" => ["agent:pi"]},
+            %{"operations" => ["incus_instance_delete"]}
+          ] do
+        refute open?(policy(:baseline, %{kind => grants(other)}))
+      end
+
+      for kind <- [:baseline, :owner_grants],
+          do: refute(open?(policy(:baseline, %{kind => %{"grants" => []}})))
+    end
+
+    test "to a new principal that the owner names, and to nobody before that" do
+      baseline = %{"grants" => [open_grant()]}
+      assert open?(policy(:baseline, %{baseline: baseline}))
+      refute open?(policy(:baseline, %{baseline: baseline, owner_grants: %{"grants" => []}}))
+      other = grants(%{"principals" => ["service:ci"]})
+      refute open?(policy(:baseline, %{baseline: baseline, owner_grants: other}))
+    end
+
+    test "only while the policy is valid" do
+      policy = policy(:enrolled)
+      assert open?(policy)
+      refute Policy.open?(policy, target(), "agents", 2_000_000_000_000)
+    end
+  end
+
   test "a caller is named if every document grants it one same operation" do
     caller = %{gateway: "macus", principal: "agent:claude", target: target()}
     [list, get] = ["incus_instance_list", "incus_instance_get"]

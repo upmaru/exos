@@ -258,6 +258,35 @@ defmodule ExOS.Policy do
     |> Enum.sort()
   end
 
+  @doc """
+  Whether the policy opens a namespace of `target` to anybody: every document grants one same
+  principal one same operation there. A grant that asks for an approval counts too.
+  """
+  @spec open?(t(), String.t(), String.t(), integer()) :: boolean()
+  def open?(%__MODULE__{layers: layers} = policy, target, namespace, now) do
+    # Few are left, so the pairs of their principals and operations are few too.
+    layers =
+      for layer <- layers,
+          do: Enum.filter(layer.grants, &(target in &1.targets and namespace in &1.namespaces))
+
+    pairs =
+      for grant <- Enum.concat(layers),
+          principal <- grant.principals,
+          operation <- grant.operations,
+          uniq: true,
+          do: {principal, operation}
+
+    valid(policy, now) == :ok and
+      Enum.any?(pairs, fn pair ->
+        Enum.all?(layers, fn grants -> Enum.any?(grants, &opens?(&1, pair)) end)
+      end)
+  end
+
+  defp opens?(grant, {principal, operation}) do
+    operation in grant.operations and
+      (principal in grant.principals or Grant.new_principal?(grant, principal))
+  end
+
   @doc "Whether every document lets `principal` read all callers' activity on `target`."
   @spec operator_reader?(t(), String.t(), String.t()) :: boolean()
   def operator_reader?(%__MODULE__{layers: layers}, principal, target) do

@@ -110,7 +110,17 @@ defmodule ExOS.Journal.NamespaceTest do
         for event <- ~w(namespace_opened namespace_closed namespace_access),
             do: %{kind: "policy", metadata: %{"event" => event}}
 
-      for more <- [%{kind: "normal"} | needed] do
+      policy = %{"policy_installation" => "one"}
+      approved = %{"approval_id" => UUIDv7.generate(), "policy" => %{}}
+
+      writes = [
+        %{kind: "execution_recorded", metadata: %{"governed" => "write"}},
+        %{kind: "approval_requested", metadata: policy},
+        %{kind: "approval_decided", metadata: policy},
+        %{kind: "capability_intent", metadata: approved}
+      ]
+
+      for more <- [%{kind: "normal"} | needed ++ writes] do
         assert refused(more) =~ "it has no namespace"
         # Not to know it does not help here.
         assert more |> Map.update(:metadata, @unknown, &Map.merge(&1, @unknown)) |> refused()
@@ -119,7 +129,18 @@ defmodule ExOS.Journal.NamespaceTest do
                  Journal.append(attrs(Map.put(more, :namespace, "web")))
       end
 
-      assert {:ok, _} = Journal.append(attrs(%{kind: "policy", metadata: %{"event" => "other"}}))
+      # The same kinds, but not of a governed write.
+      others = [
+        {"policy", %{"event" => "other"}},
+        {"execution_recorded", %{}},
+        {"approval_requested", %{}},
+        {"approval_decided", %{}},
+        {"capability_intent", %{"policy" => %{}}},
+        {"capability_intent", Map.delete(approved, "policy")}
+      ]
+
+      for {kind, metadata} <- others,
+          do: assert({:ok, _} = Journal.append(attrs(%{kind: kind, metadata: metadata})))
     end
 
     test "if it has a namespace and no target" do
@@ -181,8 +202,18 @@ defmodule ExOS.Journal.NamespaceTest do
     end
   end
 
+  test "one function gives an entry its namespace" do
+    attrs = %{kind: "refusal", metadata: %{"code" => "x"}}
+    assert Namespace.put(attrs, "web") == Map.put(attrs, :namespace, "web")
+    assert Namespace.put(attrs, nil) == Map.put(attrs, :namespace, nil)
+    unknown = %{kind: "refusal", namespace: nil, metadata: Map.put(@unknown, "code", "x")}
+    assert Namespace.put(attrs, :unknown) == unknown
+    assert Namespace.put(%{}, :unknown) == %{namespace: nil, metadata: @unknown}
+  end
+
   describe "an execution" do
-    # A governed write that waits, as its entries give it.
+    # A governed write that waits, as its entries give it. Without a namespace it can only be
+    # another execution, which asks for no approval.
     defp waiting(namespace) do
       id = UUIDv7.generate()
       now = System.os_time(:millisecond)
@@ -202,8 +233,7 @@ defmodule ExOS.Journal.NamespaceTest do
         "admission_sequence" => admission.sequence,
         "dispatch_id" => id,
         "request_sha256" => @digest,
-        "deadline" => now + 60_000,
-        "governed" => "write"
+        "deadline" => now + 60_000
       }
 
       request = %{
@@ -213,7 +243,15 @@ defmodule ExOS.Journal.NamespaceTest do
         "expires_at" => now + 60_000
       }
 
-      for {kind, more} <- [{"execution_recorded", receipt}, {"approval_requested", request}] do
+      entries =
+        if namespace,
+          do: [
+            {"execution_recorded", Map.put(receipt, "governed", "write")},
+            {"approval_requested", request}
+          ],
+          else: [{"execution_recorded", receipt}]
+
+      for {kind, more} <- entries do
         entry = %{kind: kind, namespace: namespace, metadata: Map.merge(step, more)}
         {:ok, _} = Journal.append(attrs(entry))
       end
@@ -226,20 +264,20 @@ defmodule ExOS.Journal.NamespaceTest do
       {none, _} = waiting(nil)
 
       for _ <- 1..2 do
-        assert {:ok, 6} = Replay.rebuild()
+        assert {:ok, 5} = Replay.rebuild()
         assert Repo.get!(Execution, web).namespace == "web"
         assert Repo.get!(Execution, none).namespace == nil
         Repo.delete_all(Execution)
       end
 
-      assert {:ok, 6} = Replay.rebuild()
+      assert {:ok, 5} = Replay.rebuild()
 
       for {id, value} <- [{web, "other"}, {web, nil}, {none, "web"}] do
         was = Repo.get!(Execution, id).namespace
         set(id, value)
         assert {:error, :journal_unavailable} = Replay.verify()
         set(id, was)
-        assert {:ok, 6} = Replay.verify()
+        assert {:ok, 5} = Replay.verify()
       end
     end
 

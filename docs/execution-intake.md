@@ -103,7 +103,7 @@ ExOS decides before it creates a receipt. These refusals have no execution ID, a
 {"error":{"code":"project_required","message":"name one of the projects","retryable":false,"projects":["agents","staging"],"more":false}}
 ```
 
-If the caller may use only one project, ExOS adds it to the input. The `capability_intent` entry records the project of every read.
+If the caller may use only one project, ExOS adds it to the input. Every entry of the read has the project in its field `namespace`.
 
 ExOS checks the policy again when it records the intent. If the policy was withdrawn in between, the execution ends as `denied` with the code `unavailable`. After the intent ExOS asks the provider once and never again, even if the answer is lost.
 
