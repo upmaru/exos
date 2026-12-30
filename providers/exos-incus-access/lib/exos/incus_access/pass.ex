@@ -11,6 +11,10 @@ defmodule ExOS.IncusAccess.Pass do
   5. Check the listener.
   6. Give the provider the pair and the address, or withdraw them.
 
+  If it cannot go on because of a file, it closes all of its own entries before it ends. So
+  `state_damaged` always means that no project is open, as far as anything here still says
+  which entries are its own.
+
   It keeps nothing. A stop at any point is an unfinished comparison, and the next one does
   the rest. So the provider never gets a pair before its entry is as it has to be, and a
   new certificate never covers a project while Incus still takes the old one.
@@ -74,20 +78,27 @@ defmodule ExOS.IncusAccess.Pass do
     with {:ok, incus} <- Incus.connect(pass.options.socket, pass.options.done),
          {:ok, entries} <- Incus.certificates(incus),
          {:ok, entries} <- revoke(pass, incus, entries),
-         do: compare(pass.state, pass, incus, entries)
+         do: pass.state |> compare(pass, incus, entries) |> closed(pass, incus)
   end
+
+  # The entries of replaced pairs too, and the one that this pass may have added.
+  defp closed({:error, :state_damaged} = damaged, pass, incus) do
+    with {:ok, entries} <- Incus.certificates(incus),
+         :ok <- entries |> own(pass.state) |> each(&close(incus, &1)),
+         do: damaged
+  end
+
+  defp closed(result, _, _), do: result
 
   # The state directory is damaged. The entries stay until the owner asks to start over.
   defp compare({:damaged, names, fingerprints, false}, pass, incus, entries) do
     own = own(entries, names, fingerprints)
-    withdrawn = withdraw(pass)
-    with :ok <- each(own, &close(incus, &1)), :ok <- withdrawn, do: result(:state_damaged)
+    with :ok <- withdraw(pass), :ok <- each(own, &close(incus, &1)), do: result(:state_damaged)
   end
 
   defp compare({:damaged, names, fingerprints, true}, pass, incus, entries) do
     own = own(entries, names, fingerprints)
-    withdrawn = withdraw(pass)
-    with :ok <- delete(incus, own), :ok <- withdrawn, do: :start_over
+    with :ok <- withdraw(pass), :ok <- delete(incus, own), do: :start_over
   end
 
   defp compare({:ok, record, validity}, pass, incus, entries) do
@@ -155,18 +166,10 @@ defmodule ExOS.IncusAccess.Pass do
 
   # Entry, files, record. So the record names a pair as long as anything of it is left.
   defp retire(pass, incus, record, entries) do
-    case for {pair, "replaced"} <- record.pairs, do: pair do
-      [] ->
-        :ok
-
-      pairs ->
-        own = own(entries, Enum.map(pairs, &Pair.name/1), Enum.map(pairs, & &1.fingerprint))
-        withdrawn = withdraw(pass)
-
-        with :ok <- delete(incus, own),
-             :ok <- withdrawn,
-             do: each(pairs, &pass.commit.(:forget, &1))
-    end
+    each(for({pair, "replaced"} <- record.pairs, do: pair), fn pair ->
+      own = own(entries, [Pair.name(pair)], [pair.fingerprint])
+      with :ok <- withdraw(pass), :ok <- delete(incus, own), do: pass.commit.(:forget, pair)
+    end)
   end
 
   defp finish({:refused, reason}, pass, _incus, pair) do
@@ -186,17 +189,13 @@ defmodule ExOS.IncusAccess.Pass do
     listed = if(pass.list && pass.authority?, do: pass.list.projects, else: [])
 
     # If a change still cannot be announced, no project is opened first.
-    with {:announced, :ok} <- {:announced, announce(pass)},
+    with :ok <- written(Handover.announce(pass.options.runtime, pass.options.done)),
          {:ok, projects} <- ask(incus, listed),
          {:ok, set} <- set(pass, incus, pair, projects),
-         {:given, _, {:ok, reason}} <- {:given, set, hand_over(pass, incus, pair)} do
+         {:ok, reason} <- hand_over(pass, incus, pair) do
       skipped = for {project, why} <- projects, why != :restricted, do: {project, why}
       reason = if pass.authority?, do: reason, else: :no_authority
       result(reason, Map.put(set, :skipped, skipped))
-    else
-      {:announced, _} -> nothing(:state_damaged, pass, incus, pair)
-      {:given, set, _} -> nothing(:state_damaged, %{pass | known: set.known}, incus, pair)
-      error -> error
     end
   end
 
@@ -331,6 +330,13 @@ defmodule ExOS.IncusAccess.Pass do
 
   defp own_fingerprints({:damaged, _, fingerprints, _}), do: fingerprints
 
+  defp own(entries, {:ok, record, _}) do
+    pairs = for {pair, _} <- record.pairs, do: pair
+    own(entries, Enum.map(pairs, &Pair.name/1), Enum.map(pairs, & &1.fingerprint))
+  end
+
+  defp own(entries, {:damaged, names, fingerprints, _}), do: own(entries, names, fingerprints)
+
   defp own(entries, names, fingerprints),
     do: Enum.filter(entries, &(&1["name"] in names or &1["fingerprint"] in fingerprints))
 
@@ -347,12 +353,8 @@ defmodule ExOS.IncusAccess.Pass do
     end)
   end
 
-  # An error does not keep its caller from closing what is open in Incus.
   defp withdraw(pass),
     do: written(Handover.withdraw(pass.options.runtime, pass.options.done))
-
-  defp announce(pass),
-    do: written(Handover.announce(pass.options.runtime, pass.options.done))
 
   defp written(:ok), do: :ok
 

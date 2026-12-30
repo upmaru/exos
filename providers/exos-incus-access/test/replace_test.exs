@@ -764,6 +764,136 @@ defmodule ExOS.IncusAccess.ReplaceTest do
     end
   end
 
+  # Right after the POST the new entry is there, and the old one still has its projects.
+  describe "a replacement never says that all is closed while an entry is open, if" do
+    for directory <- [:directory, :runtime], how <- [:goes_on, :starts_again] do
+      test "nothing can be written to the #{directory} after any step, and it #{how}", %{m: m} do
+        m = m |> ready() |> stop()
+        path = m.options[unquote(directory)]
+        saved = save(m)
+        names = interrupted(m, 0, &put(&1, @next))
+        assert "POST /1.0/certificates" in names
+
+        capture_log(fn ->
+          reasons =
+            for count <- 1..length(names) do
+              restore(m, saved)
+              m = blocked(m, unquote(how), count, fn -> File.chmod!(path, 0o500) end)
+              reason = truthful!(m)
+              compare(m)
+              truthful!(m)
+
+              File.chmod!(path, 0o700)
+              assert {:ok, %{state: "ready"}} = put(m, @next)
+              whole!(m, 2)
+              stop(m)
+              reason
+            end
+
+          # Otherwise this shows nothing.
+          assert :state_damaged in reasons
+        end)
+      end
+    end
+
+    test "nothing on the disk names the entry any more", %{m: m} do
+      m = ready(m)
+      damage(m, :gone)
+      File.write!(Path.join(m.options.directory, "record.json"), "{}")
+      capture_log(fn -> assert %{reason: :state_damaged} = compare(m) end)
+      truthful!(m)
+    end
+
+    test "Incus does not take the change that closes it", %{m: m} do
+      m = m |> ready() |> stop()
+      open = own(m)["fingerprint"]
+      saved = save(m)
+      names = interrupted(m, 0, &put(&1, @next))
+      count = 1 + Enum.find_index(names, &(&1 == "POST /1.0/certificates"))
+      restore(m, saved)
+
+      block = fn ->
+        File.chmod!(m.options.directory, 0o500)
+        Incus.hook(m.incus, fn method, _ -> if method == "PUT", do: 500, else: :ok end)
+      end
+
+      capture_log(fn ->
+        m = blocked(m, :goes_on, count, block)
+        # Nobody may take this for closed.
+        assert %{state: "refused", reason: :incus_unavailable, projects: ["agents"]} = status(m)
+        assert %{"projects" => ["agents"]} = Enum.find(entries(m), &(&1["fingerprint"] == open))
+
+        Incus.hook(m.incus, fn _, _ -> :ok end)
+        assert %{reason: :state_damaged} = compare(m)
+        truthful!(m)
+        File.chmod!(m.options.directory, 0o700)
+        assert %{state: "ready"} = compare(m)
+        whole!(m, 2)
+      end)
+    end
+
+    test "the new certificate cannot be read any more", %{m: m} do
+      m = m |> ready() |> stop()
+      saved = save(m)
+      names = interrupted(m, 0, &put(&1, @next))
+      count = 1 + Enum.find_index(names, &(&1 == "POST /1.0/certificates"))
+
+      # The last request before it is the one that did not find the entry.
+      for count <- 1..(count - 1),
+          String.starts_with?(Enum.at(names, count - 1), "GET /1.0/certificates") do
+        restore(m, saved)
+
+        remove = fn ->
+          %{pairs: pairs} = record(m)
+          [new] = for {%{generation: 2} = pair, _} <- pairs, do: Pair.directory(pair)
+          File.rm!(Path.join([m.options.directory, new, "client.crt"]))
+        end
+
+        capture_log(fn ->
+          m = blocked(m, :goes_on, count, remove)
+          assert truthful!(m) == :state_damaged
+          assert {:ok, %{state: "ready"}} = put(m, %{"revision" => 14, "generation" => 3})
+          whole!(m, 3)
+          stop(m)
+        end)
+      end
+    end
+
+    # Calls `block` right after the operation number `count` of the replacement.
+    defp blocked(m, :goes_on, count, block) do
+      steps = :counters.new(1, [])
+      armed = :atomics.new(1, [])
+      once = :atomics.new(1, [])
+      :atomics.put(once, 1, 1)
+
+      done = fn _ ->
+        :counters.add(steps, 1, :atomics.get(armed, 1))
+        if :counters.get(steps, 1) == count and :atomics.exchange(once, 1, 0) == 1, do: block.()
+      end
+
+      m = start(m, %{done: done})
+      :atomics.put(armed, 1, 1)
+      put(m, @next)
+      m
+    end
+
+    defp blocked(m, :starts_again, count, block) do
+      interrupted(m, count, &put(&1, @next))
+      block.()
+      start(m)
+    end
+
+    defp truthful!(m) do
+      %{projects: projects} = status = status(m)
+
+      if status[:reason] == :state_damaged or projects == [],
+        do: assert(Enum.all?(entries(m), &(&1["projects"] == [])), inspect(status))
+
+      if status[:reason] == :state_damaged, do: assert(projects == [])
+      status[:reason]
+    end
+  end
+
   test "a list is answered in time with the state so far", %{m: m} do
     m = m |> ready() |> restart(:program, %{answer: 1})
     test = self()

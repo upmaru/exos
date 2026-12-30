@@ -262,7 +262,9 @@ defmodule ExOS.IncusAccess.Keeper do
     pairs = if(record, do: record.pairs, else: [])
     names = for {pair, _} <- pairs, do: Pair.name(pair)
     fingerprints = for {pair, _} <- pairs, do: pair.fingerprint
-    names = Enum.uniq(names ++ for(%{id: id} <- found, do: Pair.name(id)))
+    # If the files name none any more, there is still the one of the last pass.
+    ids = for(%{id: id} <- found, do: id) ++ List.wrap(state.known.id)
+    names = Enum.uniq(names ++ Enum.map(ids, &Pair.name/1))
     {:damaged, names, fingerprints, over?(record, found, state)}
   end
 
@@ -323,7 +325,7 @@ defmodule ExOS.IncusAccess.Keeper do
     # Nobody knows what Incus made of the last request.
     known = %{state.known | projects: nil}
     state = %{state | reason: reason, detail: detail, known: known}
-    # A pass closes everything before it ends with this one.
+    # A pass that ends with this one has closed all of its own entries.
     state = if reason == :state_damaged, do: %{state | projects: [], skipped: []}, else: state
     finish(state, state.options.retry)
   end
