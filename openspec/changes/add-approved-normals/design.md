@@ -60,7 +60,17 @@ ExOS cannot compare with an earlier approval. Its preview is sealed for the gate
 | --- | --- |
 | One revision of a normal | `active` → `replaced`; `active` → `withdrawn` |
 
-- **The journal is the source.** Setting a normal is an entry of the kind `normal` with the document in its metadata. The namespace stands only in the entry's own field, and the metadata has no second copy of it. The table is a projection of these entries, as for executions and approvals. It changes only through Eventful in the transaction that writes the entry, and there is no table of events. Replay restores it. When old entries are removed, the snapshot keeps the active revisions.
+- **The journal is the source.** Setting a normal is an entry of the kind `normal`. The table is a projection of these entries, as for executions and approvals. It changes only through Eventful in the transaction that writes the entry, and there is no table of events. Replay restores it. When old entries are removed, the snapshot keeps the active revisions.
+- **A value that the entry has in a field of its own is not in the metadata too.** The entry has the target and the namespace of the normal in its fields `target` and `namespace`. The metadata has the rest of the document. Replay, and everyone else who reads the entry, puts the two back from there and gets the whole document of decision 1.
+
+  | Value of the document | Where the entry has it |
+  | --- | --- |
+  | `target`, `namespace` | Only in its own fields |
+  | `gateway`, `principal` | In the metadata. They name the agent for which the normal holds. The entry's own fields with these names say who set it, which is another value |
+  | `format`, `operation`, `revision`, `instance`, `namespace_total` | In the metadata |
+
+  An entry that ends a normal follows the same rule. It has the agent, the operation and the revision, and no limits.
+- **The digest is always that of the whole document,** with `target` and `namespace`, and never of the metadata. It is the SHA-256 of `exos-normal/1`, a zero byte and the document as canonical JSON. So the digest in a preview, in an approval and after a replay is the same. The comparison with a plan uses the values of the whole document too.
 - **The entry names who set it,** always a person who may, and the execution if it came with a decision.
 - **It has no passwords.** It lists the names of settings and never a value other than the three amounts.
 - At most one revision is active for each agent, namespace, operation and target. The database refuses a second, with a unique index over the active ones. The table and this index call the column `namespace`.

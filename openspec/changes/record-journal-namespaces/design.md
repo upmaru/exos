@@ -22,6 +22,7 @@
 
 - **Core gives the name no meaning.** It stores it, compares it for equality and filters by it. What stands behind it, only the provider and the host know.
 - **It is unique only within its target.** Two targets can both have a `web`. So every comparison uses both, and an entry without a target cannot have a namespace.
+- **An entry has one namespace or none, never several.** The same holds for a row of every table below. If something affects several, each gets an entry of its own, as with a policy that opens two.
 - **It is flat:** one name and no path. The pattern is `[A-Za-z0-9_][A-Za-z0-9._-]{0,254}`, the one that the policy has for names. So every project that a policy can list fits. Incus allows 64 characters, and other systems can need more. A provider whose names have a `/` or a `:` cannot use them as a namespace.
 - **The field is always in the document,** also as `null`. The other optional fields are left out when they are empty. Here the difference matters: an entry has to say that it belongs to none, and a reader has to see that nobody forgot it. An entry with the metadata `namespace_unknown: true` has one that ExOS does not know, or did not write down for a reason of the table in decision 3.
 
@@ -34,7 +35,7 @@
 | `capability_approvals` | None. The entry of its request has it |
 | The normals of [`add-approved-normals`](../add-approved-normals/design.md#2-the-record) | `namespace`, also in the unique index |
 
-**The journal has the value in one place.** Today `ExOS.Capability.Audit` writes the project of a read into the metadata of its intent as `project`. That goes away with the column. Nothing in ExOS reads it: only two tests do.
+**The journal has the value in one place.** A document in the metadata leaves out what the entry has in its own field, and whoever reads it takes it from there. Today `ExOS.Capability.Audit` writes the project of a read into the metadata of its intent as `project`. That goes away with the column. Nothing in ExOS reads it: only two tests do.
 
 The format stays `exos-journal/1`. Nothing outside the tests has written it yet. The page of `GET /journal` serves the same document, so a verifier needs nothing else.
 

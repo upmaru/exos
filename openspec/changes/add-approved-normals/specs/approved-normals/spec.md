@@ -72,7 +72,7 @@ Only a principal whom the active baseline names as owner SHALL be able to set, c
 
 A change SHALL name the revision that the owner saw. If another one is active, ExOS SHALL refuse it and change nothing. When an agent may no longer create in a namespace, ExOS SHALL withdraw its normal there in the transaction of the new policy.
 
-A normal SHALL be stored in plain text, as a projection of journal entries that have its complete content, its namespace and the principal who set it. Its state SHALL change only through Eventful in the transaction of the entry.
+A normal SHALL be stored in plain text, as a projection of journal entries that have its complete content and the principal who set it. An entry SHALL have the target and the namespace of the normal only in its own fields, and the rest in its metadata. Replay SHALL restore the whole normal from both. The digest of a normal SHALL cover the whole, with the target and the namespace. Its state SHALL change only through Eventful in the transaction of the entry.
 
 #### Scenario: Agent tries to set a normal
 
@@ -87,7 +87,7 @@ A normal SHALL be stored in plain text, as a projection of journal entries that 
 #### Scenario: Journal replayed
 
 - **WHEN** the table of normals is lost and ExOS replays the journal
-- **THEN** each active normal is back with the same content and revision
+- **THEN** each active normal is back with the same content, target, namespace, revision and digest
 
 ### Requirement: Decision with a new normal
 
