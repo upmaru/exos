@@ -53,7 +53,7 @@ defmodule ExOS.Providers.WritesTest do
   test "a plan is judged by its effects and kept as the provider made it", c do
     assert {:ok, request, preview, held} = Writes.plan(c.write, @input, 1_000)
     assert Request.plan?(request)
-    assert %{project: "agents", instance_type: "container"} = request
+    assert %{namespace: "agents", instance_type: "container"} = request
     assert request.plan_digest == plan_digest()
     assert preview["name"] == "web"
     assert held.plan == %{"marked-plan" => "web"}

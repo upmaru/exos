@@ -58,7 +58,7 @@ defmodule ExOS.GovernedWriteCase do
     start_supervised!({Store, mode: :baseline, issuer: "macus", target: host_id()})
     projects = ["agents", "builds" | for(n <- 10..42, do: "p#{n}")]
     people = ["agent:claude", "agent:pi"]
-    wide = GovernedFixture.grant(%{"projects" => projects, "principals" => people})
+    wide = GovernedFixture.grant(%{"namespaces" => projects, "principals" => people})
 
     {:ok, :activated} =
       Store.activate(GovernedFixture.document("baseline", %{"grants" => [wide]}))

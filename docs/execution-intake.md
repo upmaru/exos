@@ -89,7 +89,7 @@ Send the same body again with a fresh assertion if you lost the answer. ExOS loo
 
 ## Reads of a provider
 
-An operation such as `incus_instance_get` that an active [provider](provider-protocol.md#activation-in-core) offers as a read needs no host grant and no entry in `submit`. The [deployment policy](deployment-policy.md) names who may run it and in which projects. The caller signs `executions.submit`, `executions.read` and the scopes of the operation's contract. [Search](catalog.md) finds a read exactly if the caller may run it in at least one project.
+An operation such as `incus_instance_get` that an active [provider](provider-protocol.md#activation-in-core) offers as a read needs no host grant and no entry in `submit`. The [deployment policy](deployment-policy.md) names who may run it and in which projects, as its `namespaces`. The caller signs `executions.submit`, `executions.read` and the scopes of the operation's contract. [Search](catalog.md) finds a read exactly if the caller may run it in at least one project.
 
 ExOS decides before it creates a receipt. These refusals have no execution ID, and the provider is not asked.
 

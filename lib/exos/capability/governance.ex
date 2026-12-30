@@ -34,10 +34,10 @@ defmodule ExOS.Capability.Governance do
           required(:preview) => map() | nil,
           optional(:submission) => Writes.plan() | nil
         }
-  @typedoc "What the active policy lets a caller decide: projects by operation."
+  @typedoc "What the active policy lets a caller decide: namespaces by operation."
   @type approver :: %{
           caller: map(),
-          projects: %{String.t() => [String.t(), ...]},
+          namespaces: %{String.t() => [String.t(), ...]},
           policy: map(),
           installation: map()
         }
@@ -74,7 +74,7 @@ defmodule ExOS.Capability.Governance do
   def projects(caller, descriptor) do
     with [_ | _] = bound <- HostPolicy.bindings(caller, descriptor),
          {:ok, policy} <- Store.current() do
-      allowed = Policy.granted_projects(policy, caller, descriptor.operation_id)
+      allowed = Policy.granted_namespaces(policy, caller, descriptor.operation_id)
 
       Enum.sort(for %{"project" => name} <- bound, name in allowed, uniq: true, do: name)
     else
@@ -135,10 +135,11 @@ defmodule ExOS.Capability.Governance do
   def approver(%{principal: principal, target: target, scopes: scopes} = a) do
     with true <- "approvals.decide" in scopes,
          {:ok, policy} <- Store.current(),
-         projects when projects != %{} <- Policy.approver_projects(policy, principal, target) do
+         namespaces when namespaces != %{} <-
+           Policy.approver_namespaces(policy, principal, target) do
       %{
         caller: Map.take(a, [:gateway, :principal, :target]),
-        projects: projects,
+        namespaces: namespaces,
         policy: Policy.identity(policy),
         installation: installation(policy)
       }
@@ -151,18 +152,18 @@ defmodule ExOS.Capability.Governance do
   @doc """
   Whether this approver may decide the recorded write that an `approval_requested` entry
   is about. The entry does not name the project, so its digest is compared with that of
-  each project the policy gives the approver.
+  each namespace the policy gives the approver.
   """
   @spec decides?(approver() | nil, Entry.t()) :: boolean()
   def decides?(nil, _), do: false
 
-  def decides?(%{caller: a, projects: projects} = approver, %Entry{} = entry) do
+  def decides?(%{caller: a, namespaces: namespaces} = approver, %Entry{} = entry) do
     m = Journal.metadata(entry)
 
     entry.gateway == a.gateway and entry.target == a.target and entry.principal != a.principal and
       is_map_key(m, "execution_id") and under(m) == approver.installation and
-      Enum.any?(Map.get(projects, m["operation_id"], []), fn project ->
-        digest = Approvals.resources_digest(m["approval_id"], %{"project" => project})
+      Enum.any?(Map.get(namespaces, m["operation_id"], []), fn namespace ->
+        digest = Approvals.resources_digest(m["approval_id"], %{"project" => namespace})
         digest == m["resources_sha256"]
       end)
   end
@@ -199,7 +200,7 @@ defmodule ExOS.Capability.Governance do
   # The approver is found by the project in the input, so the plan cannot name another one.
   defp complete(%{effects: :destructive}, input, plan, preview) do
     cond do
-      plan.project != input["project"] -> :unavailable
+      plan.namespace != input["project"] -> :unavailable
       is_nil(preview) -> :no_preview
       true -> :ok
     end

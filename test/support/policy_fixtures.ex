@@ -19,7 +19,7 @@ defmodule ExOS.PolicyFixtures do
         "principals" => ["agent:claude"],
         "targets" => [@target],
         "operations" => ["incus_instance_create"],
-        "projects" => ["agents"],
+        "namespaces" => ["agents"],
         "images" => [@fingerprint],
         "image_remotes" => ["images"],
         "profiles" => ["default"],
@@ -55,7 +55,7 @@ defmodule ExOS.PolicyFixtures do
           "principals" => ["owner"],
           "targets" => [@target],
           "operations" => ["incus_instance_create"],
-          "projects" => ["agents"]
+          "namespaces" => ["agents"]
         }
       ],
       "operator_readers" => [%{"principals" => ["owner"], "targets" => [@target]}]
@@ -99,7 +99,7 @@ defmodule ExOS.PolicyFixtures do
         target: @target,
         operation: "incus_instance_create",
         plan_digest: @digest,
-        project: "agents",
+        namespace: "agents",
         image: %{remote: "images", fingerprint: @fingerprint},
         instance_type: "container",
         profiles: ["default"],

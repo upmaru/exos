@@ -279,7 +279,7 @@ defmodule ExOS.Web.GovernedWriteTest do
       for overrides <- [
             %{"grants" => []},
             %{"grants" => [GovernedFixture.grant(%{"operations" => ["fixture.inspect"]})]},
-            %{"grants" => [GovernedFixture.grant(%{"projects" => ["builds"]})]}
+            %{"grants" => [GovernedFixture.grant(%{"namespaces" => ["builds"]})]}
           ] do
         grants(overrides)
         conn = submit(key, body(@input, %{}, "listed" <> assertion_id()))
@@ -292,7 +292,7 @@ defmodule ExOS.Web.GovernedWriteTest do
     end
 
     test "a project that only the policy has is refused", %{key: key} do
-      grants(%{"grants" => [GovernedFixture.grant(%{"projects" => ["agents", "builds"]})]})
+      grants(%{"grants" => [GovernedFixture.grant(%{"namespaces" => ["agents", "builds"]})]})
       refused(submit(key, body(%{@input | "project" => "builds"})), 403, "execution_forbidden")
       nothing_happened()
     end
@@ -332,7 +332,7 @@ defmodule ExOS.Web.GovernedWriteTest do
     end
 
     test "a write without a project gets the names it can choose from", %{key: key} do
-      grants(%{"grants" => [GovernedFixture.grant(%{"projects" => ["builds", "agents"]})]})
+      grants(%{"grants" => [GovernedFixture.grant(%{"namespaces" => ["builds", "agents"]})]})
       unnamed = Map.delete(@input, "project")
       conn = submit(key, body(unnamed))
 
@@ -352,10 +352,13 @@ defmodule ExOS.Web.GovernedWriteTest do
 
       # A project of another caller, or of this one for another operation, stays out.
       GovernedFixture.allow_writes(["builds", "agents", "p10", "p11"])
-      base = GovernedFixture.grant(%{"projects" => ["builds", "agents"]})
-      other = Map.merge(base, %{"id" => "o", "principals" => ["agent:pi"], "projects" => ["p10"]})
+      base = GovernedFixture.grant(%{"namespaces" => ["builds", "agents"]})
+
+      other =
+        Map.merge(base, %{"id" => "o", "principals" => ["agent:pi"], "namespaces" => ["p10"]})
+
       read = Map.merge(base, %{"id" => "r", "operations" => ["fixture.inspect"]})
-      read = Map.put(read, "projects", ["p11"])
+      read = Map.put(read, "namespaces", ["p11"])
       grants(%{"grants" => [base, other, read]})
       error = refused(submit(key, body(unnamed)), 400, "project_required")
       assert error["projects"] == ["agents", "builds"]
@@ -368,7 +371,7 @@ defmodule ExOS.Web.GovernedWriteTest do
 
     test "at most 32 names are given, in ascending order", %{key: key} do
       names = for n <- 10..42, do: "p#{n}"
-      grants(%{"grants" => [GovernedFixture.grant(%{"projects" => Enum.shuffle(names)})]})
+      grants(%{"grants" => [GovernedFixture.grant(%{"namespaces" => Enum.shuffle(names)})]})
       unnamed = Map.delete(@input, "project")
 
       for {count, more} <- [{33, true}, {32, false}] do
@@ -1092,7 +1095,7 @@ defmodule ExOS.Web.GovernedWriteTest do
 
     caller = %{gateway: "macus", principal: "agent:claude", target: host_id()}
 
-    assert ExOS.Policy.granted_projects(policy, caller, "incus_instance_create") == ["agents"]
+    assert ExOS.Policy.granted_namespaces(policy, caller, "incus_instance_create") == ["agents"]
 
     create = body(@input, %{"operation_id" => "incus_instance_create"})
     refused(submit(key, create), 403, "execution_forbidden")

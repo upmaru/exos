@@ -35,7 +35,7 @@ Each uses `target_id`, `idempotency_key`, `POST /executions`, the durable step r
 
 ### 2. Express commands and files in the allowlist
 
-Command grants name targets, projects or instances, the user and group IDs a command may run as, the maximum duration, and whether each command needs approval. A grant can require approval for argument vectors that match a pattern. Argument patterns only decide whether to ask a human. They never decide file access, because command text cannot show what a program will open.
+Command grants name targets, namespaces or instances, the user and group IDs a command may run as, the maximum duration, and whether each command needs approval. A grant can require approval for argument vectors that match a pattern. Argument patterns only decide whether to ask a human. They never decide file access, because command text cannot show what a program will open.
 
 File rules name path patterns inside the instance with one decision:
 

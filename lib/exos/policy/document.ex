@@ -38,7 +38,7 @@ defmodule ExOS.Policy.Document do
     principals: @principal,
     targets: @identifier,
     operations: @operation,
-    projects: @name,
+    namespaces: @name,
     images: @fingerprint,
     image_remotes: @name,
     profiles: @name,
@@ -78,7 +78,7 @@ defmodule ExOS.Policy.Document do
           principals: [String.t()],
           targets: [String.t()],
           operations: [String.t()],
-          projects: [String.t()]
+          namespaces: [String.t()]
         }
   @type t :: %__MODULE__{
           kind: kind(),
@@ -233,7 +233,7 @@ defmodule ExOS.Policy.Document do
 
   defp limits(_), do: :error
 
-  defp approver(entry), do: selector(entry, [:principals, :targets, :operations, :projects])
+  defp approver(entry), do: selector(entry, [:principals, :targets, :operations, :namespaces])
   defp reader(entry), do: selector(entry, [:principals, :targets])
 
   defp selector(entry, names) when is_map(entry) do

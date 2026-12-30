@@ -30,7 +30,7 @@ A policy is one JSON object of at most 256 KiB in the format `exos-policy/1`. Th
 | `not_before`, `expires_at` | Optional validity window in Unix milliseconds. `expires_at` is exclusive and required in `central`. |
 | `owners` | Principals who may write owner grants. Required in `baseline`, refused elsewhere. |
 | `grants` | Up to 256 grants, described below |
-| `approvers` | Who may decide approvals. Each entry lists `principals`, `targets`, `operations` and `projects`. |
+| `approvers` | Who may decide approvals. Each entry lists `principals`, `targets`, `operations` and `namespaces`. |
 | `operator_readers` | Who may read every caller's activity. Each entry lists `principals` and `targets`. The host ID as a target stands for [the whole journal](#who-the-owner-can-name). |
 
 ### Grants
@@ -41,7 +41,8 @@ A policy is one JSON object of at most 256 KiB in the format `exos-policy/1`. Th
 | --- | --- |
 | `principals`, `targets`, `operations` | Exact caller, target and operation IDs |
 | `new_principals` | Whom the owner may add, only in `baseline`. See [below](#agents-that-the-owner-names-later). |
-| `projects`, `profiles`, `networks`, `instance_types` | Exact names |
+| `namespaces` | Exact names of the parts of a target where the operation may act. For Incus these are its projects, and ExOS reads the name from the input property `project`. |
+| `profiles`, `networks`, `instance_types` | Exact names |
 | `images`, `image_remotes` | Full 64-character image fingerprints, and the names of the remotes they may come from. `local` is the host's own image store. |
 | `config_keys` | Exact configuration keys. `raw.*` is refused, so list `raw.lxc`. |
 | `device_types`, `host_paths` | Device types, and the exact host paths a device may use. A listed directory does not cover what is below it. |
@@ -78,7 +79,7 @@ If several grants cover the request and one of them has `approval: "always"`, an
 
 The caller is the principal that the gateway signed. The gateway itself matters only for [agents named later](#agents-that-the-owner-names-later).
 
-An approval counts only for the same caller, target, enrollment generation, operation, plan digest and policy installation, and only until it expires. Its approver must be named for the operation and project in every document of the mode, and cannot be the requester. ExOS checks this again at [admission](#at-admission). If you remove an approver after they approved but before the write is admitted, the write is refused. Removing them later does not stop it.
+An approval counts only for the same caller, target, enrollment generation, operation, plan digest and policy installation, and only until it expires. Its approver must be named for the operation and namespace in every document of the mode, and cannot be the requester. ExOS checks this again at [admission](#at-admission). If you remove an approver after they approved but before the write is admitted, the write is refused. Removing them later does not stop it.
 
 A refusal names the document and what was missing, for example the config key `security.nesting`.
 
@@ -193,7 +194,7 @@ An accepted change commits together with a `policy` journal entry. It has the `e
 
 ### Who the owner can name
 
-- **Approvers** can decide requests for the operations and projects of their entry. This needs the signed scope `approvals.decide` and no host setting. They [see and open](execution-intake.md#decide-a-governed-write) such a request only while they can decide it. A write for which the active policy names no approver other than the requester is refused without asking anybody.
+- **Approvers** can decide requests for the operations and namespaces of their entry. This needs the signed scope `approvals.decide` and no host setting. They [see and open](execution-intake.md#decide-a-governed-write) such a request only while they can decide it. A write for which the active policy names no approver other than the requester is refused without asking anybody.
 - **Operator readers** can read every journal entry on the target, with the signed scope `journal.read` and without a host setting. This right ends when the policy no longer names them or stops.
   - Named for the **host ID**, an operator reader can also get checkpoints and read every entry of the journal: those of every target and those that belong to none. A gateway needs this to [verify the chain](execution-intake.md#read-the-journal).
   - Where a target has the host's ID, one name covers both. Give the host an ID of its own to keep them apart, and list that ID in the [seed's `targets`](gateway-access.md) too.
@@ -225,7 +226,7 @@ Two gaps remain:
 
 ## Examples
 
-A baseline that allows containers from one image in two projects, for `agent:claude` and for the agents of `macus` that the owner names later:
+A baseline that allows containers from one image in two Incus projects, for `agent:claude` and for the agents of `macus` that the owner names later:
 
 ```json
 {
@@ -241,7 +242,7 @@ A baseline that allows containers from one image in two projects, for `agent:cla
     "new_principals": [{"gateway": "macus", "prefix": "agent:"}],
     "targets": ["exos-vz-1"],
     "operations": ["incus_instance_create"],
-    "projects": ["agents", "builds"],
+    "namespaces": ["agents", "builds"],
     "images": ["a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"],
     "image_remotes": ["images"],
     "profiles": ["default"],
@@ -256,7 +257,7 @@ A baseline that allows containers from one image in two projects, for `agent:cla
     "principals": ["owner"],
     "targets": ["exos-vz-1"],
     "operations": ["incus_instance_create"],
-    "projects": ["agents", "builds"]
+    "namespaces": ["agents", "builds"]
   }],
   "operator_readers": [{"principals": ["owner"], "targets": ["exos-vz-1"]}]
 }
@@ -276,7 +277,7 @@ Owner grants that narrow it to one project, smaller limits and an approval every
     "principals": ["agent:claude"],
     "targets": ["exos-vz-1"],
     "operations": ["incus_instance_create"],
-    "projects": ["builds"],
+    "namespaces": ["builds"],
     "images": ["a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"],
     "image_remotes": ["images"],
     "profiles": ["default"],
@@ -291,7 +292,7 @@ Owner grants that narrow it to one project, smaller limits and an approval every
     "principals": ["owner"],
     "targets": ["exos-vz-1"],
     "operations": ["incus_instance_create"],
-    "projects": ["builds"]
+    "namespaces": ["builds"]
   }]
 }
 ```
@@ -325,7 +326,7 @@ Standalone policy for a read that consumes nothing:
     "principals": ["agent:pi"],
     "targets": ["exos-lab"],
     "operations": ["incus_instance_get"],
-    "projects": ["agents"],
+    "namespaces": ["agents"],
     "approval": "restricted"
   }]
 }

@@ -113,7 +113,7 @@ defmodule ExOS.Providers.Reads do
         binding: binding,
         contract: contract,
         input: input,
-        request: %{request | project: project},
+        request: %{request | namespace: project},
         chosen?: chosen?
       }
 
@@ -130,7 +130,7 @@ defmodule ExOS.Providers.Reads do
   def admit(%__MODULE__{request: request} = read, now) do
     with {:ok, policy} <- policy(),
          {:ok, granted} <- granted(policy, request, read.contract, now),
-         :ok <- if(read.chosen?, do: same(policy, request.project, granted), else: :ok),
+         :ok <- if(read.chosen?, do: same(policy, request.namespace, granted), else: :ok),
          do: allowed(policy, request, now)
   end
 
@@ -215,7 +215,7 @@ defmodule ExOS.Providers.Reads do
       target: caller.target,
       operation: contract.operation_id,
       plan_digest: nil,
-      project: nil,
+      namespace: nil,
       image: nil,
       instance_type: nil,
       profiles: [],
@@ -229,10 +229,10 @@ defmodule ExOS.Providers.Reads do
   # Where the caller may run this read: a list of projects, or `:anywhere` for a contract
   # without one.
   defp granted(policy, request, contract, now) do
-    request = %{request | project: nil}
+    request = %{request | namespace: nil}
 
     if project?(contract) do
-      with [] <- Policy.projects(policy, request, now),
+      with [] <- Policy.namespaces(policy, request, now),
            {:ok, _} <- allowed(policy, request, now) do
         # Something covers the read, but in no project that all documents name.
         refuse(:unavailable, policy, "not_granted")

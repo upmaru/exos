@@ -7,6 +7,8 @@ defmodule ExOS.Policy.Request do
   a provider cannot leave one out by accident: use `nil` or an empty value for
   something the operation does not touch.
 
+    * `namespace` is the part of the target that the operation acts in. Core gives the
+      name no meaning. For Incus it is the project, from the input property `project`.
     * `scopes` are the caller's verified scopes and `required_scopes` those the
       operation declares.
     * `image` holds the full fingerprint and the remote name. An image already in
@@ -21,7 +23,7 @@ defmodule ExOS.Policy.Request do
   @caller_fields [:gateway, :principal, :scopes, :required_scopes, :target, :operation]
   @plan_fields [
     :plan_digest,
-    :project,
+    :namespace,
     :image,
     :instance_type,
     :profiles,
@@ -42,7 +44,7 @@ defmodule ExOS.Policy.Request do
           target: String.t(),
           operation: String.t(),
           plan_digest: String.t() | nil,
-          project: String.t() | nil,
+          namespace: String.t() | nil,
           image: %{remote: String.t(), fingerprint: String.t()} | nil,
           instance_type: String.t() | nil,
           profiles: [String.t()],
@@ -68,7 +70,7 @@ defmodule ExOS.Policy.Request do
   defp shape?(:plan_digest, value),
     do: is_binary(value) and Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, value)
 
-  defp shape?(field, value) when field in [:project, :instance_type], do: text_or_nil?(value)
+  defp shape?(field, value) when field in [:namespace, :instance_type], do: text_or_nil?(value)
   defp shape?(field, names) when field in [:profiles, :networks], do: all?(names, &is_binary/1)
 
   defp shape?(:config, items),

@@ -583,9 +583,9 @@ defmodule ExOS.Web.GovernedReadTest do
 
     test "several are named to the caller and not to the journal", %{key: key} do
       policy([
-        grant(%{"projects" => ["staging", "agents"]}),
-        grant(%{"projects" => ["foreign"], "principals" => ["agent:other"]}),
-        grant(%{"projects" => ["other"], "operations" => ["incus_instance_get"]})
+        grant(%{"namespaces" => ["staging", "agents"]}),
+        grant(%{"namespaces" => ["foreign"], "principals" => ["agent:other"]}),
+        grant(%{"namespaces" => ["other"], "operations" => ["incus_instance_get"]})
       ])
 
       {error, metadata} = refused(submit(key, body("incus_instance_list", %{})), 400)
@@ -604,7 +604,7 @@ defmodule ExOS.Web.GovernedReadTest do
 
     test "at most 32 are named", %{key: key} do
       names = for n <- 10..42, do: "p#{n}"
-      policy([grant(%{"projects" => Enum.reverse(names)})])
+      policy([grant(%{"namespaces" => Enum.reverse(names)})])
       {error, _} = refused(submit(key, body("incus_instance_list", %{})), 400)
       assert %{"projects" => projects, "more" => true} = error
       assert projects == Enum.take(names, 32)

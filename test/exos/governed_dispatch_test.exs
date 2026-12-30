@@ -585,7 +585,10 @@ defmodule ExOS.GovernedDispatchTest do
     test "shows the approver the resolved plan, and only one the policy names can decide" do
       baseline()
       {:ok, %{result: plan}} = propose()
-      assert %{plan_digest: "sha256:" <> _, project: "agents", profiles: ["default"]} = plan.plan
+
+      assert %{plan_digest: "sha256:" <> _, namespace: "agents", profiles: ["default"]} =
+               plan.plan
+
       deputy = %{@owner | principal: "deputy"}
       altered = put_in(plan.plan.limits["cpu"], 1)
       assert {:error, :approval_required} = Approvals.decide(deputy, plan, :approve)
@@ -650,7 +653,7 @@ defmodule ExOS.GovernedDispatchTest do
             fn plan -> {:ok, %{plan | image: "images"}} end,
             fn plan -> {:ok, %{plan | profiles: "default"}} end,
             fn plan -> {:ok, %{plan | networks: [nil]}} end,
-            fn plan -> {:ok, %{plan | project: 1}} end,
+            fn plan -> {:ok, %{plan | namespace: 1}} end,
             fn plan -> {:ok, %{plan | limits: []}} end,
             fn plan -> {:ok, %{plan | limits: %{"cpu" => "2"}}} end,
             fn plan -> {:ok, Map.put(plan, :principal, "owner")} end,
