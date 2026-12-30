@@ -550,6 +550,20 @@ defmodule ExOS.Policy.DeliveryTest do
       assert report(context) == fixture("missing-with-policy")
     end
 
+    test "calls the stored document active, also when it does not count any more", context do
+      deliver(context.document, json("baseline", %{"expires_at" => @now + @minute}))
+      start(options(context))
+      grant_as_owner(%{})
+      assert {:allow, _} = decide()
+
+      advance(2 * @minute)
+      restart(options(context))
+      # It is no statement about the policy. The policy itself says that it has expired.
+      assert outcome(context) == active()
+      assert {:error, :policy_not_valid} = Store.current()
+      assert {:ok, %{policy: {:error, :policy_not_valid}}} = Store.snapshot()
+    end
+
     test "changes with the active document", context do
       deliver(context.document, json("baseline"))
       start(options(context))
