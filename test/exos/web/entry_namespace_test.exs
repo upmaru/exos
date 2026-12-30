@@ -182,22 +182,6 @@ defmodule ExOS.Web.EntryNamespaceTest do
     end
   end
 
-  # Holds what waits for its slot until the policy has changed.
-  defp held(start, change) do
-    budget = Process.whereis(Budget)
-    :ok = :sys.suspend(budget)
-    result = start.()
-
-    until(fn ->
-      {:messages, messages} = Process.info(budget, :messages)
-      Enum.any?(messages, &match?({:"$gen_call", _, {:reserve, _, _}}, &1))
-    end)
-
-    change.()
-    :ok = :sys.resume(budget)
-    result
-  end
-
   describe "a read" do
     @read ~w(request execution_recorded capability_intent capability_outcome)
 
@@ -286,7 +270,75 @@ defmodule ExOS.Web.EntryNamespaceTest do
       id = waits(key)
       assert Namespace.recorded(host_id(), id) == {:ok, "agents"}
       assert Namespace.recorded("exos-vz-2", id) == :error
-      for id <- ["none", nil, 1], do: assert(Namespace.recorded(host_id(), id) == :error)
+
+      for id <- ["none", nil, 1, ExOS.UUIDv7.generate()],
+          do: assert(Namespace.recorded(host_id(), id) == :error)
+
+      assert Namespace.recorded(nil, id) == :error
+    end
+
+    test "takes nothing from a receipt that the journal does not confirm", %{key: key} do
+      allow([to("agents"), to("builds")])
+      id = waits(key)
+      malformed = [%{}, %{"decision" => "approve"}, decision(id, "perhaps")]
+      stored = Repo.get!(Execution, id)
+
+      refusals = fn ->
+        for body <- malformed do
+          {conn, _, entries} = left(fn -> post_decision(key, id, body) end)
+          assert json_response(conn, 400)["error"]["code"] == "invalid_decision"
+          [says] = entries |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+          says
+        end
+        |> Enum.uniq()
+      end
+
+      assert refusals.() == [{"agents", nil}]
+
+      for change <- [
+            [namespace: "builds"],
+            [namespace: nil],
+            [target: "exos-vz-2"],
+            [step_id: "other"]
+          ] do
+        drift(id, change)
+
+        for target <- [host_id(), "exos-vz-2"],
+            do: assert(Namespace.recorded(target, id) == {:ok, :unknown})
+
+        assert refusals.() == [@unknown]
+        drift(id, Map.to_list(Map.take(stored, Keyword.keys(change))))
+        assert refusals.() == [{"agents", nil}]
+      end
+
+      # The entries are there, and the receipt is gone.
+      Repo.delete!(stored)
+      assert Namespace.recorded(host_id(), id) == {:ok, :unknown}
+      assert refusals.() == [@unknown]
+    end
+
+    test "of a write whose receipt drifted while it waited names no other project", ctx do
+      %{key: key} = ctx
+      allow([to("agents"), to("builds")])
+      id = waits(key)
+
+      held(fn -> approve(key, id) end, fn ->
+        allow([to("builds")])
+        drift(id, namespace: "builds")
+      end)
+
+      until(fn -> waiting() == [] end)
+      assert {"capability_denied", @unknown} in trail(id)
+      refute Enum.any?(all(), &(&1.namespace == "builds"))
+    end
+
+    defp drift(id, change),
+      do: {1, _} = Repo.update_all(from(x in Execution, where: x.id == ^id), set: change)
+
+    test "leaves no budget behind that waits for a failed test" do
+      running? = fn -> match?({:status, _, _, [_, :running | _]}, :sys.get_status(Budget)) end
+      assert_raise RuntimeError, fn -> held(fn -> raise "start" end, fn -> :ok end) end
+      assert running?.()
     end
 
     test "of a call that was never recorded follows the same rule" do

@@ -263,29 +263,35 @@ defmodule ExOS.Policy do
   principal one same operation there. A grant that asks for an approval counts too.
   """
   @spec open?(t(), String.t(), String.t(), integer()) :: boolean()
-  def open?(%__MODULE__{layers: layers} = policy, target, namespace, now) do
-    # Few are left, so the pairs of their principals and operations are few too.
-    layers =
-      for layer <- layers,
-          do: Enum.filter(layer.grants, &(target in &1.targets and namespace in &1.namespaces))
-
-    pairs =
-      for grant <- Enum.concat(layers),
-          principal <- grant.principals,
-          operation <- grant.operations,
-          uniq: true,
-          do: {principal, operation}
-
+  def open?(%__MODULE__{} = policy, target, namespace, now) do
     valid(policy, now) == :ok and
-      Enum.any?(pairs, fn pair ->
-        Enum.all?(layers, fn grants -> Enum.any?(grants, &opens?(&1, pair)) end)
-      end)
+      policy.layers |> Enum.map(&opening(&1, target, namespace)) |> shared?(nil, [])
   end
 
-  defp opens?(grant, {principal, operation}) do
-    operation in grant.operations and
-      (principal in grant.principals or Grant.new_principal?(grant, principal))
+  # The grants of one document there, with sets, because each list can have 256 names.
+  defp opening(layer, target, namespace) do
+    for grant <- layer.grants, target in grant.targets, namespace in grant.namespaces do
+      {grant, MapSet.new(grant.operations), MapSet.new(grant.principals)}
+    end
   end
+
+  # Takes one grant of each document. Together they open it if they have an operation and a
+  # principal in common. Two grants of the same document never combine.
+  defp shared?([], _, chosen) do
+    Enum.any?(chosen, fn {_, _, principals} ->
+      Enum.any?(principals, fn principal -> Enum.all?(chosen, &opens?(&1, principal)) end)
+    end)
+  end
+
+  defp shared?([grants | rest], operations, chosen) do
+    Enum.any?(grants, fn {_, own, _} = grant ->
+      common = if operations, do: MapSet.intersection(operations, own), else: own
+      MapSet.size(common) > 0 and shared?(rest, common, [grant | chosen])
+    end)
+  end
+
+  defp opens?({grant, _, principals}, principal),
+    do: principal in principals or Grant.new_principal?(grant, principal)
 
   @doc "Whether every document lets `principal` read all callers' activity on `target`."
   @spec operator_reader?(t(), String.t(), String.t()) :: boolean()

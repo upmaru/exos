@@ -154,7 +154,8 @@ defmodule ExOS.Web.ExecutionController do
     end
   end
 
-  # What a decision is about says where it belongs, if there is such an execution.
+  # What a decision is about says where it belongs, if there is such an execution. Also if the
+  # decision itself is malformed, so nothing has looked at the execution yet.
   defp decided_namespace(%{assertion: a}, conn) do
     case Namespace.recorded(a.target, conn.path_params["id"]) do
       {:ok, namespace} -> namespace

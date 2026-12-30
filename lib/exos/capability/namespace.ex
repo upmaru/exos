@@ -6,10 +6,10 @@ defmodule ExOS.Capability.Namespace do
   Every function gives a name, `nil` for none, or `:unknown`, as `ExOS.Journal.Namespace`
   takes them. What is about something recorded has the namespace of its first entry.
   """
-  alias ExOS.{Capability, Policy, Providers, Repo}
+  alias ExOS.{Capability, Policy, Providers, UUIDv7}
   alias ExOS.Capability.Registry
   alias ExOS.Executions.Execution
-  alias ExOS.Journal.Namespace
+  alias ExOS.Journal.{Namespace, Projection}
   alias ExOS.Policy.Store
 
   @type t :: String.t() | nil | :unknown
@@ -52,16 +52,23 @@ defmodule ExOS.Capability.Namespace do
     end
   end
 
-  @doc "The namespace of an execution on the target, or `:error` if there is none."
-  @spec recorded(String.t() | nil, term()) :: {:ok, String.t() | nil} | :error
-  def recorded(target, id) when is_binary(target) and is_binary(id) do
-    case Repo.get_by(Execution, id: id, target: target) do
-      nil -> :error
-      execution -> {:ok, execution.namespace}
+  @doc """
+  The namespace of an execution on the target, or `:error` if there is none. It comes from a
+  receipt that agrees with its journal entries. From any other one, or if ExOS cannot check
+  it, nothing is taken, and the namespace is `:unknown`.
+  """
+  @spec recorded(String.t() | nil, term()) :: {:ok, t()} | :error
+  def recorded(target, id) when is_binary(target) do
+    with {:ok, ^id} <- UUIDv7.cast(id),
+         %Execution{target: ^target, namespace: namespace} <- Projection.checked(Execution, id) do
+      {:ok, namespace}
+    else
+      _ -> :error
     end
   rescue
-    # Without the database the entry cannot be written either.
-    _ -> :error
+    _ -> {:ok, :unknown}
+  catch
+    :exit, _ -> {:ok, :unknown}
   end
 
   def recorded(_, _), do: :error
