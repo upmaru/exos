@@ -12,9 +12,12 @@ defmodule ExOS.Journal.Cut do
 
   A cut never separates entries that belong together, and never includes an execution
   or a local call that is unfinished or indeterminate. One whose outcome was corrected
-  later can go with that correction. The entry of an active normal can go, because its
-  marker keeps it. A cut also never includes an admission whose request
+  later can go with that correction. A cut also never includes an admission whose request
   could still be delivered. What it may include by age is the caller's decision.
+
+  The entry of an active normal can go, because its marker keeps it. Nobody can check that
+  entry against the ones before it afterwards. So there is no cut while the entries of the
+  normals and their rows do not fit together.
   """
 
   use ExOS.Schema
@@ -26,7 +29,7 @@ defmodule ExOS.Journal.Cut do
   alias ExOS.Executions.Execution
   alias ExOS.Gateway.{Keys, Seed}
   alias ExOS.Journal.{AssertionUse, Checkpoint, Content, Entry, Marker, Writer}
-  alias ExOS.Normals.Normal
+  alias ExOS.Normals.{Normal, Projection}
 
   @genesis String.duplicate("0", 64)
   @maintenance [start_within: 5_000, timeout: 600_000]
@@ -161,6 +164,7 @@ defmodule ExOS.Journal.Cut do
       fn ->
         base = current()
         seen = Repo.aggregate(Entry, :max, :sequence) || 0
+        :ok = Projection.restore(:verify)
 
         case choose.(%{base: base.sequence, seen: seen}) do
           {:ok, sequence} -> fold(base, sequence) |> Map.merge(%{base: base.sequence, seen: seen})

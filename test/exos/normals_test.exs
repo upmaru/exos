@@ -634,6 +634,27 @@ defmodule ExOS.NormalsTest do
       assert_raise RuntimeError, fn -> Normals.active(key()) end
     end
 
+    # Its marker alone would not show that it is wrong.
+    test "an entry that does not follow from those before it is never removed", ctx do
+      {public, key} = ctx.host
+      {:ok, normal} = set(key(), 0)
+      # A cut of the good entry, which is acknowledged but not made yet.
+      {:ok, manifest} = Cut.propose(host_id(), key, tip())
+      acknowledgement = ExOS.JournalFixtures.acknowledge(manifest, ctx.gateway)
+
+      withdrawal = key() |> Map.take(~w(gateway principal operation)) |> Map.put("revision", 2)
+      withdrawal = Map.put(withdrawal, "event", "withdrawn")
+      attrs = %{kind: "normal", target: host_id(), namespace: "web", metadata: withdrawal}
+      {:ok, _} = Journal.append(Map.merge(attrs, owner()))
+      assert Replay.verify() == @refused
+
+      assert unchanged(fn -> Cut.propose(host_id(), key, tip()) end) == @refused
+      prune = fn -> Cut.prune(host_id(), public, manifest, acknowledgement) end
+      assert unchanged(prune) == @refused
+      assert Replay.rebuild() == @refused
+      assert normal_markers() == [] and rows() == [normal]
+    end
+
     test "a normal that came with a decision leaves with its execution", ctx do
       now = System.os_time(:millisecond)
       id = execution("dispatch", now, [:intent, "failed"])
