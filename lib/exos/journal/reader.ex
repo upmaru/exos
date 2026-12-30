@@ -17,12 +17,19 @@ defmodule ExOS.Journal.Reader do
     Writer.run(fn ->
       with {:ok, access} <- Visibility.new(a),
            {:ok, filter} <- Filter.resolve(filter, seen(access)),
-           do: scan(access, cursor, filter)
+           do: scan(access, cursor, untargeted(filter, access))
     end)
   end
 
   defp seen(%{journal: true}), do: :every
   defp seen(%{caller: a}), do: a.target
+
+  # An entry without a target belongs to the host. These readers see it, on the host ID.
+  defp untargeted(%{target: host} = filter, %{caller: %{target: host}} = access)
+       when access.host or access.journal,
+       do: Filter.with_untargeted(filter)
+
+  defp untargeted(filter, _), do: filter
 
   @doc """
   The sealed content of one entry. ExOS cannot open it. An entry that the caller may
@@ -80,8 +87,7 @@ defmodule ExOS.Journal.Reader do
         where: e.sequence > ^from and e.sequence <= ^through,
         order_by: e.sequence
       )
-      |> Filter.narrow(filter)
-      |> Repo.all()
+      |> Filter.entries(filter)
 
     entries =
       for entry <- rows, Visibility.entry?(access, entry) do

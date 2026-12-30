@@ -172,6 +172,34 @@ defmodule ExOS.Web.JournalFilterTest do
       end
     end
 
+    test "on the host also gets what has no target, in the order of the journal", %{key: key} do
+      host = append_in("agent", nil, "refusal", %{"n" => 0}).sequence
+      web = append_in("agent", "web", "refusal", %{}).sequence
+      there = append_in("agent", nil, "refusal", %{}, "pi").sequence
+      for _ <- 1..70, do: append_in("agent", nil, "refusal", %{}, "pi")
+
+      none =
+        for n <- 1..150 do
+          target = if rem(n, 3) == 0, do: host_id()
+          append_in("agent", nil, "refusal", %{"n" => n}, target).sequence
+        end
+
+      {entries, count} = pages(key, "owner", "/journal?namespace=-", "entries")
+      assert for(%{"metadata" => %{"n" => _}} = e <- entries, do: e["sequence"]) == [host | none]
+      assert Enum.all?(entries, &(&1["namespace"] == nil and &1["target"] in [nil, host_id()]))
+      assert count == 3
+
+      # The same as without a filter, but for what the filter is there to leave out.
+      whole = page(key, "owner", "/journal")
+      kept = Enum.reject(whole["entries"], &(&1["sequence"] == web))
+      assert Enum.take(entries, length(kept)) == kept
+
+      assert [%{"sequence" => ^web}] = page(key, "owner", "/journal?namespace=web")["entries"]
+      pi = page(key, "owner", "/journal?namespace=-", "pi")["entries"]
+      assert %{"sequence" => ^there} = hd(pi)
+      assert Enum.all?(pi, &(&1["target"] == "pi"))
+    end
+
     test "skips a long run of other namespaces and reads a long one in pages", %{key: key} do
       first = append_in("agent", "web", "refusal", %{"n" => 0}).sequence
       for n <- 1..150, do: append_in("agent", "builds", "refusal", %{"n" => n})
@@ -244,6 +272,15 @@ defmodule ExOS.Web.JournalFilterTest do
       {events, _} = pages(key, "agent", "/activity?namespace=web", "events")
       assert of_event(events) == [own, last]
       assert of_page(page(key, "agent", "/executions?namespace=web")) == Enum.sort([own, last])
+    end
+
+    test "gets nothing without a target, also on the host", %{key: key} do
+      own = execution_in("agent", nil)
+      append_in("agent", nil, "refusal", %{"execution_id" => own}, nil)
+      rebuild()
+      entries = page(key, "agent", "/journal?namespace=-")["entries"]
+      assert [_ | _] = entries
+      assert Enum.all?(entries, &(&1["target"] == host_id()))
     end
 
     test "cannot tell a namespace of others from one that does not exist", %{key: key} do
@@ -327,8 +364,8 @@ defmodule ExOS.Web.JournalFilterTest do
     for name <- ["web", "-"], do: page(key, "owner", "/journal?namespace=#{name}")
     :telemetry.detach("filter-queries")
     queries = queries()
-    # For each: where the page ends, and its entries.
-    assert length(queries) == 4
+    # For each: where the page ends, and its entries. For none also those without a target.
+    assert length(queries) == 6
 
     for {query, params} <- queries do
       plan = inspect(Repo.query!("EXPLAIN QUERY PLAN " <> query, params).rows)

@@ -12,11 +12,15 @@ defmodule ExOS.Journal.Filter do
   alias ExOS.Journal.{Entry, Namespace, Visibility}
   alias ExOS.Repo
 
-  # `namespace` is nil for what belongs to none.
+  # `namespace` is nil for what belongs to none. `untargeted` adds the entries without a target.
   @enforce_keys [:namespace, :target]
-  defstruct @enforce_keys
+  defstruct [:namespace, :target, untargeted: false]
 
-  @type t :: %__MODULE__{namespace: String.t() | nil, target: String.t() | nil}
+  @type t :: %__MODULE__{
+          namespace: String.t() | nil,
+          target: String.t() | nil,
+          untargeted: boolean()
+        }
 
   @doc "The filter that a request names. `-` asks for what belongs to no namespace."
   @spec new(String.t() | nil, String.t() | nil) :: {:ok, t() | nil} | {:error, :invalid_request}
@@ -43,7 +47,15 @@ defmodule ExOS.Journal.Filter do
 
   def resolve(_, _), do: {:error, :invalid_request}
 
-  @doc "Limits a query whose first table has a target and a namespace."
+  @doc """
+  Adds the entries without a target, which belong to the host, to a filter for what belongs
+  to no namespace there. They cannot have a namespace, so another filter stays as it is.
+  """
+  @spec with_untargeted(t()) :: t()
+  def with_untargeted(%{namespace: nil} = filter), do: %{filter | untargeted: true}
+  def with_untargeted(filter), do: filter
+
+  @doc "Limits a query whose first table has a target and a namespace, to rows with a target."
   @spec narrow(Ecto.Queryable.t(), t() | nil) :: Ecto.Queryable.t()
   def narrow(query, nil), do: query
 
@@ -53,7 +65,18 @@ defmodule ExOS.Journal.Filter do
   def narrow(query, %{target: target, namespace: name}),
     do: where(query, [r], r.target == ^target and r.namespace == ^name)
 
-  @doc "Whether the filter keeps this row."
+  @doc "The journal entries of a query that the filter keeps, in the order of the journal."
+  @spec entries(Ecto.Queryable.t(), t() | nil) :: [Entry.t()]
+  def entries(query, %{untargeted: true} = filter) do
+    # Two queries, because the index gives the order for one target only.
+    untargeted = where(query, [e], is_nil(e.target) and is_nil(e.namespace))
+    rows = Repo.all(narrow(query, filter)) ++ Repo.all(untargeted)
+    Enum.sort_by(rows, & &1.sequence)
+  end
+
+  def entries(query, filter), do: Repo.all(narrow(query, filter))
+
+  @doc "Whether the filter keeps this row, which has a target."
   @spec keeps?(t() | nil, %{target: String.t() | nil, namespace: String.t() | nil}) :: boolean()
   def keeps?(nil, _), do: true
   def keeps?(filter, row), do: row.target == filter.target and row.namespace == filter.namespace
@@ -70,11 +93,13 @@ defmodule ExOS.Journal.Filter do
       from e in Entry,
         where: e.sequence > ^from,
         order_by: e.sequence,
-        offset: ^(window - 1),
-        limit: 1,
-        select: e.sequence
+        limit: ^window,
+        select: struct(e, [:sequence])
 
-    Repo.one(narrow(kept, filter)) || latest
+    case kept |> entries(filter) |> Enum.at(window - 1) do
+      nil -> latest
+      last -> last.sequence
+    end
   end
 
   def through(_, _, {from, latest}, window), do: min(from + window, latest)

@@ -619,6 +619,9 @@ defmodule ExOS.Web.PolicyControllerTest do
         {:ok, _} = Journal.append(Map.put(entry, :metadata, %{"marked" => true}))
       end
 
+      # What has no target belongs to the host, which is `mac-1` here.
+      {:ok, _} = Journal.append(%{kind: "refusal", metadata: %{"marked" => true}})
+
       for name <- ["web", "-", "unknown"] do
         refused(on_host(key, "/journal?namespace=#{name}"), 400, "invalid_request")
       end
@@ -626,8 +629,11 @@ defmodule ExOS.Web.PolicyControllerTest do
       for target <- [target(), "mac-1"], {name, namespace} <- [{"web", "web"}, {"-", nil}] do
         path = "/journal?namespace=#{name}&target=#{target}"
         %{"entries" => entries, "filtered" => true} = json_response(on_host(key, path), 200)
-        assert Enum.all?(entries, &(&1["target"] == target and &1["namespace"] == namespace))
-        assert [_] = Enum.filter(entries, & &1["metadata"]["marked"])
+        assert Enum.all?(entries, &(&1["namespace"] == namespace))
+        marked = for %{"metadata" => %{"marked" => true}} = e <- entries, do: e["target"]
+        host_too = if target == "mac-1" and name == "-", do: [nil], else: []
+        assert marked == [target | host_too]
+        assert Enum.all?(entries, &(&1["target"] in [target | host_too]))
       end
 
       path = "/journal?namespace=web&target=unknown"

@@ -46,6 +46,11 @@ A filtered answer SHALL say that it is filtered. It SHALL NOT count as a proof t
 - **WHEN** two targets have a namespace `web`, and a reader who sees both asks for `web` without a target
 - **THEN** ExOS refuses the filter, and with a target it answers with the entries of that one only
 
+#### Scenario: Entries of the host that name no target
+
+- **WHEN** an operator reader on the host ID asks the journal for the entries that belong to no namespace of the host
+- **THEN** they also get the entries that have no target, and a reader who asks for another target does not
+
 #### Scenario: Agent uses the filter
 
 - **WHEN** an agent asks for the entries of a namespace in which another agent works
