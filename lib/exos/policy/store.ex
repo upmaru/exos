@@ -31,6 +31,12 @@ defmodule ExOS.Policy.Store do
   compares the two, so a policy never counts for another host. When the seed names
   another one, the installation ends. While there is no usable seed it is kept, and it is
   in force again once the seed names its host.
+
+  With a configured `file` the host delivers its baseline or standalone document there.
+  This process looks at it each time it opens the policy, so at a start before ExOS takes
+  requests, and writes a report. Nothing that is wrong with the file changes the stored
+  policy. The document that is already active is skipped: a file that is still there proves
+  nothing, so it must not lift a stop because of the clock. See `ExOS.Policy.Delivery`.
   """
 
   use GenServer
@@ -46,6 +52,7 @@ defmodule ExOS.Policy.Store do
     Authority,
     Containment,
     Continuity,
+    Delivery,
     Document,
     Installation,
     Revision,
@@ -337,7 +344,17 @@ defmodule ExOS.Policy.Store do
         put(:clock, clock)
         :ok = Keys.subscribe()
         Process.send_after(self(), :tick, @tick)
-        {:ok, open(%{options: options, settings: nil, installation: nil, challenge: nil})}
+        # A report is never from an earlier run, also if this one cannot write its own.
+        if options[:file] && options[:report], do: Delivery.remove(options[:report])
+
+        {:ok,
+         open(%{
+           options: options,
+           settings: nil,
+           installation: nil,
+           challenge: nil,
+           delivered: nil
+         })}
     end
   end
 
@@ -357,9 +374,10 @@ defmodule ExOS.Policy.Store do
          evidence when not is_tuple(evidence) or elem(evidence, 1) != :enrollment_lost <-
            Continuity.check(settings, installation.id) do
       put(:usable, resumes?(settings, installation, evidence))
+      # The stored policy can be older than the file, so nobody reads it before this.
+      state = deliver(%{state | settings: settings, installation: installation.id})
       # Readers rely on everything above from here on.
       put(:status, {:ready, settings, installation.id})
-      state = %{state | settings: settings, installation: installation.id}
       cache_active(state)
 
       # A clock that is behind at start may still be corrected before the first use.
@@ -391,8 +409,122 @@ defmodule ExOS.Policy.Store do
   defp refuse(state, reason) do
     Logger.error("No deployment policy can be used (#{reason})")
     put(:status, {:error, reason})
-    %{state | settings: nil, installation: nil}
+    deliver(%{state | settings: nil, installation: nil})
   end
+
+  # Looks at the file of the host, takes its document and writes the report.
+  defp deliver(%{options: options} = state) do
+    if file = options[:file] do
+      {outcome, sha256} =
+        case Delivery.read(file, Keyword.get(options, :owner, 0)) do
+          {:ok, bytes} -> {take(state, bytes), hex(bytes)}
+          :missing -> {:missing, nil}
+          {:error, reason} -> {{:refused, reason}, nil}
+        end
+
+      report(state, outcome, sha256)
+    else
+      state
+    end
+  end
+
+  defp hex(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+
+  defp take(%{settings: nil}, _) do
+    {:error, reason} = lookup(:status)
+    {:refused, reason}
+  end
+
+  defp take(state, bytes) do
+    result =
+      safely(fn ->
+        with {:ok, document} <- Document.parse(bytes),
+             :ok <- provisioned(state.settings, document),
+             # An unchanged document is no refresh. `install/5` would make one of it.
+             {:ok, :activated} <- newer(state, document),
+             do: install(state, document, bytes, nil, &delivered(document, &1))
+      end)
+
+    case result do
+      {:ok, _} -> :active
+      {:error, reason} -> {:refused, reason}
+    end
+  end
+
+  # Runs in the transaction of the activation.
+  defp delivered(document, :activated) do
+    entry = %{
+      kind: "policy",
+      target: document.target,
+      principal: "system:exos",
+      metadata: %{
+        "event" => Atom.to_string(document.kind),
+        "revision" => document.revision,
+        "digest" => document.digest
+      }
+    }
+
+    Journal.append_in_transaction(entry, System.os_time(:millisecond))
+  end
+
+  defp report(%{options: options} = state, outcome, sha256) do
+    {outcome, stored} =
+      case safely(fn -> {:ok, stored(state)} end) do
+        {:ok, stored} -> {outcome, stored}
+        # What is stored is not known now. The next tick looks again.
+        _ -> {{:refused, :policy_unavailable}, stored(nil)}
+      end
+
+    report =
+      Map.merge(stored, %{
+        mode: options[:mode],
+        target: host(state),
+        document: outcome,
+        sha256: sha256
+      })
+
+    if state.delivered != outcome, do: note(outcome)
+    write_report(options, report)
+    %{state | delivered: outcome}
+  end
+
+  defp stored(%{settings: %{mode: mode} = settings, installation: id}) do
+    active = Enum.find(active_revisions(id), &(&1.kind == mode))
+
+    used =
+      last_used(%{kind: mode, issuer: settings.issuer, target: settings.target, generation: 0})
+
+    %{
+      active: active && Map.take(active, [:revision, :digest]),
+      highest_revision: used && used.revision
+    }
+  end
+
+  defp stored(_), do: %{active: nil, highest_revision: nil}
+
+  defp host(%{settings: %Settings{target: target}}), do: target
+
+  defp host(%{options: options}) do
+    case {options[:target], seed_host()} do
+      {nil, {:ok, host}} -> host
+      {target, _} -> target
+    end
+  end
+
+  # The format has no name for another mode. The log names the refusal of the settings.
+  defp write_report(options, %{mode: mode} = report) when mode in [:baseline, :standalone] do
+    with path when is_binary(path) <- options[:report],
+         {:error, reason} <- Delivery.write_report(path, report),
+         do: Logger.error("The policy report cannot be written (#{inspect(reason)})")
+  end
+
+  defp write_report(_, _), do: :ok
+
+  defp note(:active), do: Logger.info("The delivered policy document is active")
+  defp note(:missing), do: Logger.warning("The host has delivered no policy document")
+
+  defp note({:refused, reason}),
+    do: Logger.error("The delivered policy document is refused (#{reason})")
 
   defp select_installation(settings, now) do
     identity = Map.take(settings, [:mode, :issuer, :target, :generation])
@@ -457,7 +589,8 @@ defmodule ExOS.Policy.Store do
              do: install(state, document, bytes, signature)
       end)
 
-    {:reply, result, state}
+    # The report names the active document, which is another one now.
+    {:reply, result, if(result == {:ok, :activated}, do: deliver(state), else: state)}
   end
 
   defp answer({:owner_grants, bytes, principal, request}, state) do
@@ -537,7 +670,8 @@ defmodule ExOS.Policy.Store do
   defp tick(state) do
     for hold <- @holds, lookup(hold) == :unsaved, do: hold(state, hold)
     unless lookup(:clock_suspect), do: save_clock(state)
-    state
+    # The file is as it was, but the database may accept its document now.
+    if state.delivered == {:refused, :policy_unavailable}, do: deliver(state), else: state
   end
 
   # Without a recent mark a step back would go unnoticed, so a policy with a validity
@@ -941,6 +1075,15 @@ defmodule ExOS.Policy.Store do
   rescue
     exception ->
       Logger.error("Policy change failed with #{inspect(exception.__struct__)}")
+      @unavailable
+  end
+
+  # A look at the file must not end this process, whatever becomes of the database.
+  defp safely(fun) do
+    guarded(fun)
+  catch
+    :exit, _ ->
+      Logger.error("Policy change failed with an exit")
       @unavailable
   end
 

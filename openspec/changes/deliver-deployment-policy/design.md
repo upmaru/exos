@@ -1,6 +1,6 @@
 # Design
 
-**Status: proposed.** Merging this plan accepts the three recommendations below. Nothing of it was run. Task 1.5 checks it in a VM.
+**Status: accepted.** The owner accepted the three recommendations below on 2026-12-30 by merging [upmaru/exos#139](https://github.com/upmaru/exos/pull/139). Task 1.5 checks the result in a VM.
 
 ## What the owner chooses
 

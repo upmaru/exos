@@ -57,6 +57,9 @@ let
   notItsOwn = "services.exos.checkpointKey.publicKeyFile must be a file in a directory /run/exos-<name> that nothing else uses.";
 
   halfPolicy = "services.exos.policy needs both mode and issuer, or neither.";
+  noPolicyMode = "services.exos.policy.directory needs services.exos.policy.mode.";
+  notDelivered = "services.exos.policy.directory must be an absolute path outside the Nix store.";
+  delivered = directory: { policy = { mode = "baseline"; issuer = "macus"; inherit directory; }; };
   policyOf = settings: lib.filterAttrs (name: _: lib.hasPrefix "EXOS_POLICY_" name)
     (configured settings).systemd.services.exos.environment;
 
@@ -86,6 +89,17 @@ assert refusals { policy = { mode = "baseline"; issuer = "macus"; }; } == [ ];
 assert policyOf { } == { };
 assert policyOf { policy = { mode = "standalone"; issuer = "macus"; }; }
   == { EXOS_POLICY_MODE = "standalone"; EXOS_POLICY_ISSUER = "macus"; };
+assert refusals (delivered "/var/lib/exos-policy") == [ ];
+assert refusals { policy.directory = "/var/lib/exos-policy"; } == [ noPolicyMode ];
+assert refusals (delivered "var/lib/exos-policy") == [ notDelivered ];
+assert refusals (delivered "${release}/policy") == [ notDelivered ];
+assert refusals (delivered builtins.storeDir) == [ notDelivered ];
+assert (policyOf (delivered "/var/lib/exos-policy")).EXOS_POLICY_FILE == "/var/lib/exos-policy/baseline.json";
+assert (policyOf { policy = { mode = "standalone"; issuer = "macus"; directory = "/srv/policy"; }; }).EXOS_POLICY_FILE
+  == "/srv/policy/standalone.json";
+assert lib.getAttrs [ "user" "group" "mode" ]
+  (configured (delivered "/var/lib/exos-policy")).systemd.tmpfiles.settings."10-exos-policy"."/var/lib/exos-policy".d
+  == { user = "root"; group = "exos"; mode = "0750"; };
 # An enrollment needs more than these options can say.
 assert !(builtins.tryEval (policyOf { policy = { mode = "enrolled"; issuer = "opsmaru"; }; }).EXOS_POLICY_MODE).success;
 # The directory of the key is in the list only if ExOS makes the key.
