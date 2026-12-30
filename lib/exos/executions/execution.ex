@@ -10,6 +10,7 @@ defmodule ExOS.Executions.Execution do
     field :gateway, :string
     field :principal, :string
     field :target, :string
+    field :namespace, :string
     field :dispatch_id, :string
     field :request_sha256, :string
     field :step_id, :string

@@ -1,0 +1,52 @@
+{
+  "description": "Three entries as GET /journal returns them, from the first one of a journal: one of the namespace web, one of none, and one whose namespace ExOS does not know. entry_hash is the SHA-256 of exos-journal/1, a zero byte and the canonical JSON of the entry without entry_hash. The first previous_hash is 64 zeros. namespace is part of the hash and always there, also as null. The other fields are left out when they have no value. A verifier has to accept all three, and to refuse an entry whose namespace was changed or left out.",
+  "entries": [
+    {
+      "sequence": 1,
+      "recorded_at": 1798366044608,
+      "kind": "capability_intent",
+      "target": "exos-test",
+      "namespace": "web",
+      "principal": "agent",
+      "gateway": "macus",
+      "metadata": {
+        "operation_id": "incus_instance_list",
+        "contract_version": "1",
+        "correlation_id": "019b4a5e-0000-7000-8000-000000000001",
+        "decision": "allow"
+      },
+      "previous_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "entry_hash": "effdda7a585d312de365d03e946b7a85190b34bae97de401ccba505281a387ac"
+    },
+    {
+      "sequence": 2,
+      "recorded_at": 1798366044628,
+      "kind": "policy",
+      "target": "exos-test",
+      "namespace": null,
+      "principal": "system:exos",
+      "metadata": {
+        "event": "reader_key",
+        "key_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "previous_hash": "effdda7a585d312de365d03e946b7a85190b34bae97de401ccba505281a387ac",
+      "entry_hash": "19148927b1d91ba8e844d0b7fe826d31e2d27876384bfb7b0d09681aff718411"
+    },
+    {
+      "sequence": 3,
+      "recorded_at": 1798366044650,
+      "kind": "refusal",
+      "target": "exos-test",
+      "namespace": null,
+      "principal": "agent",
+      "gateway": "macus",
+      "metadata": {
+        "assertion_id": "KJ0V-BlBV3AVoSjH_LQYcw",
+        "code": "policy_refused",
+        "namespace_unknown": true
+      },
+      "previous_hash": "19148927b1d91ba8e844d0b7fe826d31e2d27876384bfb7b0d09681aff718411",
+      "entry_hash": "401c05936b814662fcc65db5932a16a6e31a8b64ea54d836fb13902bbe7f618d"
+    }
+  ]
+}

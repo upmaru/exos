@@ -7,6 +7,8 @@ defmodule ExOS.Repo.Migrations.CreateJournalEntries do
       add :recorded_at, :integer, null: false
       add :kind, :text, null: false
       add :target, :text
+      # One name within the target, or null for an entry that belongs to none.
+      add :namespace, :text
       add :principal, :text
       add :gateway, :text
       add :metadata, :text, null: false
@@ -18,6 +20,7 @@ defmodule ExOS.Repo.Migrations.CreateJournalEntries do
     end
 
     create index(:journal_entries, [:kind, :sequence])
+    create index(:journal_entries, [:target, :namespace, :sequence])
 
     # Entries are append-only. Retention (#9 task 5.2) will prune content through a
     # dedicated, journaled path rather than by lifting these triggers.

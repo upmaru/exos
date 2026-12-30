@@ -1,6 +1,6 @@
 # Design
 
-**Status: proposed.** Merging this plan accepts the two recommendations below.
+**Status: accepted.** The owner accepted the two recommendations below on 2026-12-30 by merging this plan.
 
 ## What the owner chooses
 
@@ -35,7 +35,7 @@
 | `capability_approvals` | None. The entry of its request has it |
 | The normals of [`add-approved-normals`](../add-approved-normals/design.md#2-the-record) | `namespace`, also in the unique index |
 
-**The journal has the value in one place.** A document in the metadata leaves out what the entry has in its own field, and whoever reads it takes it from there. Today `ExOS.Capability.Audit` writes the project of a read into the metadata of its intent as `project`. That goes away with the column. Nothing in ExOS reads it: only two tests do.
+**The journal has the value in one place.** A document in the metadata leaves out what the entry has in its own field, and whoever reads it takes it from there. ExOS refuses an entry with the key `namespace` in its metadata. Today `ExOS.Capability.Audit` writes the project of a read into the metadata of its intent as `project`. That goes away with the column. Nothing in ExOS reads it: only two tests do.
 
 The format stays `exos-journal/1`. Nothing outside the tests has written it yet. The page of `GET /journal` serves the same document, so a verifier needs nothing else.
 
@@ -71,7 +71,7 @@ The contract of an operation does, once and before any call.
 | A request through the router | `null` with `namespace_unknown` |
 | Everything else: the policy as a whole, searches, operations without a namespace, reader keys, checkpoints, removal of old entries | `null` |
 
-One function gives an entry its namespace. An entry that needs one and has none is refused, and the write fails, so that a new kind cannot be forgotten.
+One function gives an entry its namespace. An entry that needs one and has none is refused, and the write fails, so that a new kind cannot be forgotten. `ExOS.Journal.Namespace` has the list of these kinds. An entry that moves an execution or an approval has to have the namespace of its first entry. Otherwise the record does not move and the write is undone, and replay refuses it too.
 
 **A refusal tells the agent nothing new.** Whether its field has a name shows that the project is open to somebody. Only an operator reader can read a refusal, as today, because it belongs to no execution.
 

@@ -3,12 +3,15 @@ defmodule ExOS.Journal do
   The append-only execution journal (`add-execution-journal`, upmaru/exos#9).
 
   Each entry has a sequence, a time in Unix milliseconds, a kind, the target, principal
-  and gateway where known, canonical JSON metadata, an optional content digest and a
-  hash chain:
+  and gateway where known, the namespace within the target (`ExOS.Journal.Namespace`),
+  canonical JSON metadata, an optional content digest and a hash chain:
 
       entry_hash = SHA-256("exos-journal/1" <> <<0>> <> canonical JSON of
-        sequence, recorded_at, kind, target, principal, gateway, metadata,
+        sequence, recorded_at, kind, target, namespace, principal, gateway, metadata,
         content_sha256 and previous_hash)
+
+  A field without a value is left out. Only `namespace` is always there, as `null` for an
+  entry that belongs to none, so a reader sees that nobody forgot it.
 
   The first entry's `previous_hash` is 64 zeros. After a verified prefix is removed
   (`ExOS.Journal.Cut`), the chain starts at the hash of that cut. Database triggers
@@ -31,7 +34,7 @@ defmodule ExOS.Journal do
 
   alias ExOS.{Assertion, CanonicalJSON, Repo}
   alias ExOS.Gateway.{Keys, Seed}
-  alias ExOS.Journal.{AssertionUse, Content, Cut, Entry, Writer}
+  alias ExOS.Journal.{AssertionUse, Content, Cut, Entry, Namespace, Writer}
 
   @genesis String.duplicate("0", 64)
   @domain "exos-journal/1" <> <<0>>
@@ -48,6 +51,7 @@ defmodule ExOS.Journal do
   @type attrs :: %{
           required(:kind) => String.t(),
           optional(:target) => String.t() | nil,
+          optional(:namespace) => String.t() | nil,
           optional(:principal) => String.t() | nil,
           optional(:gateway) => String.t() | nil,
           optional(:metadata) => map(),
@@ -350,6 +354,7 @@ defmodule ExOS.Journal do
       "previous_hash" => entry.previous_hash
     }
     |> Map.reject(fn {_, value} -> is_nil(value) end)
+    |> Map.put("namespace", entry.namespace)
   end
 
   def document_hash(document) do
@@ -422,6 +427,21 @@ defmodule ExOS.Journal do
   end
 
   defp insert_row(attrs, now) do
+    with {:ok, metadata} <- CanonicalJSON.encode(Map.get(attrs, :metadata, %{})) do
+      # The check sees what is stored, where every key is a string.
+      case Namespace.check(Map.put(attrs, :metadata, Jason.decode!(metadata))) do
+        :ok ->
+          chain(attrs, metadata, now)
+
+        {:error, reason} ->
+          # The name itself can be anything that a caller sent.
+          Logger.error("Journal entry of the kind #{attrs.kind} refused: #{reason}")
+          {:error, :journal_unavailable}
+      end
+    end
+  end
+
+  defp chain(attrs, metadata, now) do
     {sequence, previous_hash} =
       case Repo.one(
              from(e in Entry,
@@ -434,27 +454,26 @@ defmodule ExOS.Journal do
         {sequence, hash} -> {sequence + 1, hash}
       end
 
-    with {:ok, metadata} <- CanonicalJSON.encode(Map.get(attrs, :metadata, %{})) do
-      entry = %Entry{
-        sequence: sequence,
-        recorded_at: now,
-        kind: Map.fetch!(attrs, :kind),
-        target: attrs[:target],
-        principal: attrs[:principal],
-        gateway: attrs[:gateway],
-        metadata: metadata,
-        content_sha256: attrs[:content_sha256],
-        previous_hash: previous_hash
-      }
+    entry = %Entry{
+      sequence: sequence,
+      recorded_at: now,
+      kind: Map.fetch!(attrs, :kind),
+      target: attrs[:target],
+      namespace: attrs[:namespace],
+      principal: attrs[:principal],
+      gateway: attrs[:gateway],
+      metadata: metadata,
+      content_sha256: attrs[:content_sha256],
+      previous_hash: previous_hash
+    }
 
-      persisted = %{entry | entry_hash: hash(entry)}
+    persisted = %{entry | entry_hash: hash(entry)}
 
-      with {:ok, inserted} <- Repo.insert(persisted) do
-        # An SQLite BEFORE INSERT trigger can silently ignore a write.
-        # Never return a receipt or signature for a missing journal row.
-        ^inserted = Repo.get!(Entry, sequence)
-        {:ok, inserted}
-      end
+    with {:ok, inserted} <- Repo.insert(persisted) do
+      # An SQLite BEFORE INSERT trigger can silently ignore a write.
+      # Never return a receipt or signature for a missing journal row.
+      ^inserted = Repo.get!(Entry, sequence)
+      {:ok, inserted}
     end
   end
 
