@@ -18,6 +18,7 @@ defmodule ExOS.Policy.Delivery do
   @patience :timer.seconds(5)
   # What tells a file from one that replaced it.
   @identity [:major_device, :inode, :type, :size, :mtime, :ctime]
+  @max_waiting 4
 
   @type outcome :: :active | :missing | {:refused, atom()}
   @type report :: %{
@@ -54,20 +55,18 @@ defmodule ExOS.Policy.Delivery do
   #
   # A process that waits for a pipe or a disk keeps one of the few threads for files, which
   # the database needs too, and nothing can end it. So the caller remembers it, and starts no
-  # other one for the same file. Another file has nothing to do with it.
+  # other one for the same file. Another file has nothing to do with it, but there are never
+  # more than four that wait.
   def read_checked(path, checked, owner, patience \\ @patience) do
     file = Map.take(checked, @identity)
 
-    if waits_for?(file),
+    if List.keymember?(waiting(), file, 1) or length(waiting()) >= @max_waiting,
       do: @unreadable,
       else: read_apart(file, fn -> open(path, checked, owner) end, patience)
   end
 
-  defp waits_for?(file) do
-    case Process.get(__MODULE__) do
-      {reader, ^file} -> Process.alive?(reader)
-      _ -> false
-    end
+  defp waiting do
+    for {reader, _} = waits <- Process.get(__MODULE__, []), Process.alive?(reader), do: waits
   end
 
   defp read_apart(file, read, patience) do
@@ -79,7 +78,7 @@ defmodule ExOS.Policy.Delivery do
     after
       patience ->
         Process.demonitor(ref, [:flush])
-        Process.put(__MODULE__, {reader, file})
+        Process.put(__MODULE__, [{reader, file} | waiting()])
         @unreadable
     end
   end

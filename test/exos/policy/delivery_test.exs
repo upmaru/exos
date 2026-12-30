@@ -88,9 +88,12 @@ defmodule ExOS.Policy.DeliveryTest do
     test = self()
 
     inside.(fn ->
+      before = Process.get(Delivery, [])
       # Nobody writes, so it would wait for ever, however long this is.
       {:error, :document_unreadable} = Delivery.read_checked(pipe, checked, uid, 100)
-      {reader, _} = Process.get(Delivery)
+      [{reader, _} | _] = Process.get(Delivery)
+      # Otherwise nobody reads it, because it counted as a file that somebody waits for.
+      false = List.keymember?(before, reader, 0)
       send(test, {:reader, reader})
     end)
 
@@ -600,11 +603,34 @@ defmodule ExOS.Policy.DeliveryTest do
       assert {:ok, bytes} = Delivery.read(file, uid)
       assert bytes == json("baseline", %{"revision" => 2})
 
-      again = hang(%{context | document: deliver_as(file <> ".other", "baseline")})
+      # Of another size, because it can get the inode of the first one in the same second.
+      other = file <> ".other"
+      deliver(other, json("baseline", %{"revision" => 1_000}))
+      again = hang(%{context | document: other})
       assert {:ok, _} = Delivery.read(file, uid)
       again.()
       release.()
       refute_received _
+    end
+
+    test "is not read while four readers wait, each for another file", context do
+      %{document: file, uid: uid} = context
+      deliver(file, json("baseline"))
+
+      [first | others] =
+        for n <- 1..4 do
+          assert {:ok, _} = Delivery.read(file, uid)
+          # Each has another size, so none is taken for a file before.
+          other = "#{file}.#{n}"
+          deliver(other, json("baseline", %{"revision" => 10 ** n}))
+          hang(%{context | document: other})
+        end
+
+      assert {:error, :document_unreadable} = Delivery.read(file, uid)
+      refute_received _
+      first.()
+      assert {:ok, _} = Delivery.read(file, uid)
+      Enum.each(others, & &1.())
     end
 
     test "is read again by the same process once its reader is gone", context do
@@ -614,11 +640,6 @@ defmodule ExOS.Policy.DeliveryTest do
       assert {:error, :document_unreadable} = Delivery.read(file, uid)
       release.()
       assert {:ok, _} = Delivery.read(file, uid)
-    end
-
-    defp deliver_as(file, kind) do
-      deliver(file, json(kind))
-      file
     end
 
     test "that ExOS may not open is refused, not missing", context do
