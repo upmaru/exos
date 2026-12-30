@@ -16,6 +16,9 @@ defmodule ExOS.Policy.Delivery do
   @root 0
   @unreadable {:error, :document_unreadable}
   @patience :timer.seconds(5)
+  # What tells a file from one that replaced it.
+  @identity [:major_device, :inode, :type, :size, :mtime, :ctime]
+  @max_waiting 4
 
   @type outcome :: :active | :missing | {:refused, atom()}
   @type report :: %{
@@ -48,10 +51,26 @@ defmodule ExOS.Policy.Delivery do
   @doc false
   # The path can lead to something else since the check, and Erlang cannot open a file
   # without following a link or waiting for a pipe. So another process opens it, for which
-  # nobody waits longer than `patience`, and reads only the file that was checked. A process
-  # that waits for a pipe keeps its thread. Only root can bring that about.
+  # nobody waits longer than `patience`, and reads only the file that was checked.
+  #
+  # A process that waits for a pipe or a disk keeps one of the few threads for files, which
+  # the database needs too, and nothing can end it. So the caller remembers it, and starts no
+  # other one for the same file. Another file has nothing to do with it, but there are never
+  # more than four that wait.
   def read_checked(path, checked, owner, patience \\ @patience) do
-    {pid, ref} = spawn_monitor(fn -> exit({:read, open(path, checked, owner)}) end)
+    file = Map.take(checked, @identity)
+
+    if List.keymember?(waiting(), file, 1) or length(waiting()) >= @max_waiting,
+      do: @unreadable,
+      else: read_apart(file, fn -> open(path, checked, owner) end, patience)
+  end
+
+  defp waiting do
+    for {reader, _} = waits <- Process.get(__MODULE__, []), Process.alive?(reader), do: waits
+  end
+
+  defp read_apart(file, read, patience) do
+    {reader, ref} = spawn_monitor(fn -> exit({:read, read.()}) end)
 
     receive do
       {:DOWN, ^ref, _, _, {:read, result}} -> result
@@ -59,7 +78,7 @@ defmodule ExOS.Policy.Delivery do
     after
       patience ->
         Process.demonitor(ref, [:flush])
-        Process.exit(pid, :kill)
+        Process.put(__MODULE__, [{reader, file} | waiting()])
         @unreadable
     end
   end
@@ -88,6 +107,22 @@ defmodule ExOS.Policy.Delivery do
        do: :ok
 
   defp trusted(_, _, _), do: @unreadable
+
+  @doc """
+  What tells the present file from one that replaced it, at `now` in Unix milliseconds.
+
+  The times of a file are in whole seconds, and a file system gives the inode of a removed
+  file to the next one. So two files of one second can look the same. A file from about now
+  therefore has no mark yet, and the next look reads it again.
+  """
+  @spec mark(Path.t(), integer()) :: term() | nil
+  def mark(path, now) do
+    case File.lstat(path, time: :posix) do
+      {:ok, %{ctime: changed}} when abs(changed - div(now, 1000)) <= 1 -> nil
+      {:ok, stat} -> Map.take(stat, @identity)
+      {:error, reason} -> reason
+    end
+  end
 
   # One byte more than the limit is enough to know that the file is too large.
   defp collect(file, bytes) do

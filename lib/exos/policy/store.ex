@@ -34,9 +34,10 @@ defmodule ExOS.Policy.Store do
 
   With a configured `file` the host delivers its baseline or standalone document there.
   This process looks at it each time it opens the policy, so at a start before ExOS takes
-  requests, and writes a report. Nothing that is wrong with the file changes the stored
-  policy. The document that is already active is skipped: a file that is still there proves
-  nothing, so it must not lift a stop because of the clock. See `ExOS.Policy.Delivery`.
+  requests, and reads it again within five seconds after it was replaced. Each time it
+  writes a report. Nothing that is wrong with the file changes the stored policy. The
+  document that is already active is skipped: a file that is still there proves nothing, so
+  it must not lift a stop because of the clock. See `ExOS.Policy.Delivery`.
   """
 
   use GenServer
@@ -60,6 +61,7 @@ defmodule ExOS.Policy.Store do
   }
 
   @tick :timer.seconds(30)
+  @look :timer.seconds(5)
   @challenge_ms 300_000
   @confirmation_window_ms 300_000
   @unavailable {:error, :policy_unavailable}
@@ -347,6 +349,7 @@ defmodule ExOS.Policy.Store do
         put(:clock, clock)
         :ok = Keys.subscribe()
         Process.send_after(self(), :tick, @tick)
+        if options[:file], do: Process.send_after(self(), :look, @look)
         # A report is never from an earlier run, also if this one cannot write its own.
         if options[:file] && options[:report], do: Delivery.remove(options[:report])
 
@@ -356,7 +359,9 @@ defmodule ExOS.Policy.Store do
            settings: nil,
            installation: nil,
            challenge: nil,
-           delivered: nil
+           delivered: nil,
+           mark: nil,
+           valid_from: nil
          })}
     end
   end
@@ -418,17 +423,40 @@ defmodule ExOS.Policy.Store do
   # Looks at the file of the host, takes its document and writes the report.
   defp deliver(%{options: options} = state) do
     if file = options[:file] do
-      {outcome, sha256} =
-        case Delivery.read(file, Keyword.get(options, :owner, 0)) do
-          {:ok, bytes} -> {take(state, bytes), hex(bytes)}
-          :missing -> {:missing, nil}
-          {:error, reason} -> {{:refused, reason}, nil}
-        end
+      # Before the file is read, so that one which replaces it from here on has another mark.
+      state = %{state | mark: Delivery.mark(file, clock()), valid_from: nil}
 
-      report(state, outcome, sha256)
+      case Delivery.read(file, Keyword.get(options, :owner, 0)) do
+        {:ok, bytes} ->
+          outcome = take(state, bytes)
+          report(%{state | valid_from: valid_from(outcome, bytes)}, outcome, hex(bytes))
+
+        :missing ->
+          report(state, :missing, nil)
+
+        {:error, reason} ->
+          report(state, {:refused, reason}, nil)
+      end
     else
       state
     end
+  end
+
+  # When a document that came too early can be taken. One that has expired never can.
+  defp valid_from({:refused, :policy_not_valid}, bytes) do
+    {:ok, %{not_before: from, expires_at: until}} = Document.parse(bytes)
+    if is_nil(until) or clock() < until, do: from
+  end
+
+  defp valid_from(_, _), do: nil
+
+  # Reads the file again only if it was replaced, or if its time has come.
+  defp look(%{options: options, mark: mark, valid_from: from} = state) do
+    now = clock()
+
+    if mark == nil or Delivery.mark(options[:file], now) != mark or (from && now >= from),
+      do: deliver(state),
+      else: state
   end
 
   defp hex(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
@@ -666,6 +694,11 @@ defmodule ExOS.Policy.Store do
     {:noreply, state |> follow() |> tick()}
   end
 
+  def handle_info(:look, state) do
+    Process.send_after(self(), :look, @look)
+    {:noreply, state |> follow() |> look()}
+  end
+
   def handle_info(:seed_changed, state), do: {:noreply, follow(state)}
 
   def handle_info(_, state), do: {:noreply, state}
@@ -684,15 +717,21 @@ defmodule ExOS.Policy.Store do
 
   # The database may have been unavailable at start.
   defp tick(%{settings: nil} = state) do
-    if lookup(:status) == @unavailable, do: open(state), else: state
+    if lookup(:status) == @unavailable, do: open(state), else: deliver_again(state)
   end
 
   defp tick(state) do
     for hold <- @holds, lookup(hold) == :unsaved, do: hold(state, hold)
     unless lookup(:clock_suspect), do: save_clock(state)
-    # The file is as it was, but the database may accept its document now.
-    if state.delivered == {:refused, :policy_unavailable}, do: deliver(state), else: state
+    deliver_again(state)
   end
+
+  # The file is as it was, but the disk may give it now, or the database accept its document.
+  defp deliver_again(%{delivered: {:refused, reason}} = state)
+       when reason in [:policy_unavailable, :document_unreadable],
+       do: deliver(state)
+
+  defp deliver_again(state), do: state
 
   # Without a recent mark a step back would go unnoticed, so a policy with a validity
   # window stops when the mark cannot be saved.

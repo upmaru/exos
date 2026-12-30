@@ -43,7 +43,13 @@ The module passes the path of the file as `EXOS_POLICY_FILE`. Other releases can
 
 ### 3. What happens with a file
 
-ExOS looks at the file each time it opens the policy: at the start, before the listener opens, and again if the seed names another host or the database was not available before. **While it runs, it checks every five seconds whether the file was replaced,** by its inode, size and times, and reads it only then. The table holds in every case.
+ExOS looks at the file each time it opens the policy: at the start, before the listener opens, and again if the seed names another host or the database was not available before. **While it runs, it checks every five seconds whether the file was replaced,** by its inode, size and times, and reads it only then. The table below holds in every case.
+
+Three cases need more than that:
+
+- **A file that is less than two seconds old** is read again at the next look. Its times are in whole seconds, and the inode of a removed file can be used again, so a second file of the same second could look like the first.
+- **A document that came before its `not_before`** is refused, and ExOS reads the file again once that time has come. A document that has expired is not looked at again.
+- **A file that could not be read** is read again every 30 seconds until that works, because the disk may have failed only for a moment. This is no refresh either: a document that is already stored is skipped as always.
 
 | The file | What ExOS does | `document.state` |
 | --- | --- | --- |
@@ -54,11 +60,11 @@ ExOS looks at the file each time it opens the policy: at the start, before the l
 | Is damaged, too large, or for another mode, issuer or host | Keeps the stored document | `refused` |
 | Is not there | Keeps the stored document | `missing` |
 
-**ExOS reads only the file that it checked.** It compares the device and inode of the open file with those of the check, so a link that takes its place in between is refused. Another process opens the file, and ExOS waits at most five seconds for it, so a pipe in its place cannot stop ExOS. Only root can exchange the file, because the directory belongs to root.
+**ExOS reads only the file that it checked.** It compares the device and inode of the open file with those of the check, so a link that takes its place in between is refused. Another process opens and reads the file, and ExOS waits at most five seconds for it. So neither a pipe in its place nor a disk that hangs while the file is opened or read stops the policy. While that process waits, ExOS starts no other one for the same file, which counts as unreadable until then. A file that replaces it is read at once, unless four processes wait already, each for another file. Then every file counts as unreadable until one of them ends. One that waits for a pipe ends only when somebody writes to the pipe or ExOS restarts. The look at the name, size and times of the file is not covered: a disk that hangs there blocks the process that keeps the policy until it answers. Only root can exchange the file, because the directory belongs to root.
 
 If nothing is stored, governed operations stay off. ExOS itself starts and runs on in every case.
 
-**A waiting request stays.** An approval belongs to this installation of the policy and not to one revision. ExOS checks the present policy again at the decision and at admission. So a request that the new document still allows goes on, and one that it does not allow ends as `not_submitted`.
+**A waiting request stays.** An approval belongs to this installation of the policy and not to one revision. ExOS checks the present policy again at the decision and at admission. So a request that the new document still allows goes on, and one that it does not allow ends as `not_submitted`. If the new document also names no approver for the project, nobody can decide any more: an approver gets the usual refusal, and the request ends as `not_submitted` when its approval expires.
 
 **The journal entries.** The activation has the kind `policy`, the event `baseline` or `standalone`, the principal `system:exos`, the revision and the digest. It has no content. The owner can read the document with `GET /policy`. In the same transaction, ExOS compares the `namespaces` in the grants of the new document with those of the one before, and writes one more entry for each target and project that differs: the event `namespace_opened` or `namespace_closed`, with the target and with the project as the [`namespace`](../record-journal-namespaces/design.md) of the entry. The policy and the journal use this general word, because not every provider has projects. For Incus it is the project. ExOS makes these entries itself, so a provisioner cannot open a project without one.
 
