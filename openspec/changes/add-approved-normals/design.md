@@ -46,7 +46,7 @@
 ```
 
 - **One for each agent, namespace, operation and target.** Two agents in one namespace have two normals. The total of each counts the whole namespace, not only what that agent made.
-- **Why the namespace and not the policy's `projects`:** a normal, the execution and their entries in the journal then have the same key, and another provider can use normals without a new record. The operation's contract says which input it is. What a normal limits, such as images and networks, has the words of the policy, because it is compared with the same plan.
+- **The namespace is the key,** as in the policy, the execution and the journal. So another provider can use normals without a new record. The operation's contract says which input it is. What a normal limits, such as images and networks, has the words of the policy, because it is compared with the same plan.
 - **`instance` has every part that the policy knows,** also profiles, config keys and device types. Otherwise a create could be approved automatically although it has a part that the owner never saw.
 - **`limits` are the most for one instance.** Less is always inside.
 - **It cannot list** a restricted setting, a restricted device or a host path. ExOS refuses such a normal.
@@ -198,7 +198,7 @@ A baseline gets the optional field `capacity`:
 
 | Field | Rule |
 | --- | --- |
-| `memory_bytes` | The memory limits of all **running** instances in the agents' projects, with those that are being made, are at most this. Otherwise the create is refused |
+| `memory_bytes` | The memory limits of all **running** instances in the agents' projects, with those that are being made, are at most this. Otherwise the create is refused. The agents' projects are the `namespaces` of the baseline's grants for this target |
 | `disk_bytes` | The sizes of the disks of **all** instances there are at most this. Otherwise the create is refused |
 | `keep_free_…` | If less than this would be free after the create had used all of its limit, the owner is asked (choice 5) |
 

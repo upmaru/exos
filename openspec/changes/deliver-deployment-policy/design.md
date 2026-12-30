@@ -58,7 +58,7 @@ If nothing is stored, governed operations stay off. ExOS itself starts and runs 
 
 **A waiting request stays.** An approval belongs to this installation of the policy and not to one revision. ExOS checks the present policy again at the decision and at admission. So a request that the new document still allows goes on, and one that it does not allow ends as `not_submitted`.
 
-**The journal entries.** The activation has the kind `policy`, the event `baseline` or `standalone`, the principal `system:exos`, the revision and the digest. It has no content. The owner can read the document with `GET /policy`. In the same transaction, ExOS compares the projects of the new document with those of the one before, and writes one more entry for each target and project that differs: the event `namespace_opened` or `namespace_closed`, with the target and with the project as the [`namespace`](../record-journal-namespaces/design.md) of the entry. The journal uses this general word, because not every provider has projects. ExOS makes these entries itself, so a provisioner cannot open a project without one.
+**The journal entries.** The activation has the kind `policy`, the event `baseline` or `standalone`, the principal `system:exos`, the revision and the digest. It has no content. The owner can read the document with `GET /policy`. In the same transaction, ExOS compares the `namespaces` in the grants of the new document with those of the one before, and writes one more entry for each target and project that differs: the event `namespace_opened` or `namespace_closed`, with the target and with the project as the [`namespace`](../record-journal-namespaces/design.md) of the entry. The policy and the journal use this general word, because not every provider has projects. For Incus it is the project. ExOS makes these entries itself, so a provisioner cannot open a project without one.
 
 **Who asked for it** is not in the file. It is in the owner grants that name the agent. They are signed, and their entry has the owner as principal. For each project in which another set of principals may do something, ExOS adds the event `namespace_access` with the names that were added and removed, at most 32 of each and the number of the others.
 
@@ -106,7 +106,7 @@ ExOS replaces `/run/exos/policy.json` in one step after each time that it read t
 
 ### 5. One list of projects for creates
 
-In `baseline` mode, `ExOS.Capability.Policy` takes the projects of a governed write from the active baseline: all projects of the grants that name the operation and the target. It does not read `ExOS.Capability.Governance`, also if it is set. The full decision for the caller, the project and the plan stays with the policy, at the submission and again at admission.
+In `baseline` mode, `ExOS.Capability.Policy` takes the projects of a governed write from the active baseline: all `namespaces` of the grants that name the operation and the target. It does not read `ExOS.Capability.Governance`, also if it is set. The full decision for the caller, the project and the plan stays with the policy, at the submission and again at admission.
 
 **The gateway counts only where the policy names one.** An entry of `new_principals` belongs to one gateway. The list `principals` has names without a gateway, so such a name counts from every gateway that the seed trusts. Reads work like that already. A host with more than one gateway leaves `principals` of its create grants empty and uses `new_principals`. Then no other gateway can submit a create.
 

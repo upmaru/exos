@@ -15,7 +15,7 @@ Macus.app Policy page ◀── /live ◀────────── activity
 Claude Code: policy.drafts.get  ◀──────────  applied | rejected + note
 ```
 
-upmaru/exos#5 defines owner grants in `baseline` mode: an allowlist of principals, targets, operations, projects, images, config keys, device types, limits and approvers, replaced as a whole by a designated owner through `PUT /policy/owner-grants`, refused entirely if any entry exceeds the baseline, and activated atomically. Agents never carry a designated owner principal.
+upmaru/exos#5 defines owner grants in `baseline` mode: an allowlist of principals, targets, operations, `namespaces` (for Incus the projects), images, config keys, device types, limits and approvers, replaced as a whole by a designated owner through `PUT /policy/owner-grants`, refused entirely if any entry exceeds the baseline, and activated atomically. Agents never carry a designated owner principal.
 
 ## Goals
 

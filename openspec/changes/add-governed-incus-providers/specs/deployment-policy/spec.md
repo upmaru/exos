@@ -71,7 +71,7 @@ In `baseline` and `standalone` mode, unless trusted deployment configuration nam
 
 ### Requirement: Allowlist policy content
 
-Policy SHALL grant principals, targets, operations, projects, image identities, image remotes, profiles, networks, instance types, config keys, device types and resource limits by explicit listing. ExOS SHALL deny anything a grant does not list. Settings the provider classifies as restricted SHALL additionally require a valid approval.
+Policy SHALL grant principals, targets, operations, namespaces, image identities, image remotes, profiles, networks, instance types, config keys, device types and resource limits by explicit listing. ExOS SHALL deny anything a grant does not list. For the Incus provider, a namespace SHALL be an Incus project. Settings the provider classifies as restricted SHALL additionally require a valid approval.
 
 #### Scenario: Unlisted config key
 

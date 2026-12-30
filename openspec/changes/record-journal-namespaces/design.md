@@ -41,7 +41,8 @@ The contract of an operation does, once and before any call.
 **Why not `resource_fields` itself:** it has another meaning. It names **every** input that selects something protected, and the approvals of core bind all of them. `git.clone` has three: `profile`, `workspace` and `source`. Nothing says which one of them would be the namespace. A list with one item, as the Incus operations have, would work only by chance.
 
 - **ExOS takes the value from the input after its check against the contract.** If a read names no project and ExOS fills in the only one, it takes that. It never takes it from a header, from the gateway, or from a text beside the input. A value that does not fit the pattern is refused as `invalid_input`.
-- **The same field decides and is recorded.** The policy decides with `projects`, and ExOS reads the project from the input property `project`. So a contract that has this property has to declare it as its namespace. Otherwise the journal could name another place than the one that the policy allowed.
+- **The same field decides and is recorded.** The policy compares its `namespaces` with the value of the declared field, and the journal records that value. So both always mean the same place. For Incus it is the input `project`.
+- **A contract with the input `project` has to declare it.** Without a namespace, a grant allows a read whatever its `namespaces` say. A provider that forgets the declaration must not escape the limit that way. ExOS cannot see this for a field with another name, so whoever reviews a provider has to look at it.
 - **A governed write has to have a namespace,** as it has to have a project today.
 - **The operations of ExOS core declare none for now.** A workspace could become one later. That would need no change of the journal.
 
@@ -75,7 +76,24 @@ One function gives an entry its namespace. An entry that needs one and has none 
 
 Today the entry of a request holds a keyed digest of its project. ExOS computes the digest for each project of an approver and compares. The key is only in memory, so after a restart nobody can be matched.
 
-Now ExOS compares the namespace of the entry with the approver's `projects` for its target. `resources_sha256` goes away for governed writes and stays for operations of ExOS core. After a restart a waiting write still ends, because its input is gone. But a late decision of its approver now gets `409 approval_closed`, which is true, and not `403 approval_refused`.
+Now ExOS compares the namespace of the entry with the approver's `namespaces` for its target. `resources_sha256` goes away for governed writes and stays for operations of ExOS core. After a restart a waiting write still ends, because its input is gone. But a late decision of its approver now gets `409 approval_closed`, which is true, and not `403 approval_refused`.
+
+### 6. The policy uses the same word
+
+**The owner decided this before the launch of ExOS.** In the policy document, the lists `projects` in `grants` and `approvers` become `namespaces`, in the baseline and in the owner grants. The pattern, the limits and the meaning of an empty list stay. ExOS refuses a document with `projects` like any unknown field. There is no alias and no conversion.
+
+It happens in two steps, because the declaration of decision 2 does not exist yet:
+
+1. **The field gets its new name,** in a code change of its own (task 0.2). ExOS still takes the value from the input `project`.
+2. **ExOS takes the value from the declared field** (task 1.2). Only then can the policy limit a provider with another word.
+
+What keeps its name:
+
+- `projects` in the signed list for the Incus access program. It names projects of Incus, and its format does not change.
+- The input `project` of the Incus operations.
+- Images, networks, profiles and the other lists of a grant.
+- The answer `project_required` with its list `projects`. It answers an agent that left out the input `project`.
+- The word "project" in everything that an owner sees.
 
 ## Alternatives considered
 
@@ -90,5 +108,5 @@ Now ExOS compares the namespace of the entry with the approver's `projects` for 
 
 - **Two versions of the hash.** An older verifier calls a new journal broken. The host updates its verifier together with ExOS. A shared fixture shows a mismatch in CI.
 - **A closed namespace keeps its entries.** They leave the journal only by age, as all others. A host should not give the name to something else.
-- **Two words for one thing.** The policy says `projects` where the journal says `namespace`. The rule in decision 2 keeps the two equal, and a test covers it.
-- **The policy checks only `project`.** A provider with another field can declare it for its reads, and the journal records it. But the policy cannot limit such a read to some of the names, and cannot allow a write there. That needs a change of the policy format.
+- **A host that still writes `projects`** gets its document refused, and the last accepted one counts. ExOS and its hosts change together.
+- **`project_required` is a word of Incus.** Another provider needs a general answer for a missing namespace. That can be added with the first one that needs it.
