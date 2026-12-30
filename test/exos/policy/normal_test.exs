@@ -12,7 +12,7 @@ defmodule ExOS.Policy.NormalTest do
 
   alias ExOS.Executions.Execution
   alias ExOS.{GovernedFixture, Policy, Repo}
-  alias ExOS.Policy.{Grant, Store}
+  alias ExOS.Policy.{Containment, Grant, Store}
 
   @now 1_700_000_000_000
   @values ~w(always normal restricted)
@@ -196,6 +196,65 @@ defmodule ExOS.Policy.NormalTest do
             {capped(@caps, @sized), @caps, :owner_grants}
           ] do
         assert {:deny, %{layer: ^layer}} = create(policy, limits)
+      end
+    end
+  end
+
+  describe "the limits of both documents" do
+    # Every choice of names, and for each name an amount below, at and above the other cap.
+    defp amounts do
+      for cpu <- [nil, 1, 2], memory <- [nil, 1, 2], disk <- [nil, 1, 2] do
+        for {name, value} <- [{"cpu", cpu}, {"memory_bytes", memory}, {"disk_bytes", disk}],
+            value,
+            into: %{},
+            do: {name, value}
+      end
+    end
+
+    defp limited(kind, limits) do
+      grants =
+        for {limits, n} <- Enum.with_index(limits),
+            do: grant(%{"id" => "g#{n}", "approval" => "normal", "limits" => limits})
+
+      extra = if kind == "baseline", do: %{"capacity" => [@room]}, else: %{}
+      document(kind, Map.put(extra, "grants", grants))
+    end
+
+    defp fits?(asked, caps),
+      do: Map.keys(asked) == Map.keys(caps) and Enum.all?(asked, fn {k, v} -> v <= caps[k] end)
+
+    test "each hold for a create, and an owner's grant that is contained is never wider" do
+      baselines = for caps <- amounts(), do: {caps, limited("baseline", [caps])}
+      owners = for caps <- amounts(), do: {caps, limited("owner_grants", [caps])}
+
+      for {most, baseline} <- baselines, {own, owner} <- owners do
+        policy = compose(baseline, owner)
+        [upper, lower] = policy.layers
+
+        allowed =
+          for asked <- amounts(), match?({:allow, _}, create(policy, asked)), do: asked
+
+        assert allowed == Enum.filter(amounts(), &(fits?(&1, most) and fits?(&1, own)))
+
+        # What the store accepts from an owner has the same names and fits below the baseline.
+        contained? = Containment.excess(lower, upper) == []
+        assert contained? == fits?(own, most)
+        if contained?, do: assert(allowed == Enum.filter(amounts(), &fits?(&1, own)))
+      end
+    end
+
+    test "do not combine out of two grants of one document" do
+      halves = [%{"cpu" => 2, "memory_bytes" => 1}, %{"cpu" => 1, "memory_bytes" => 2}]
+      whole = [%{"cpu" => 2, "memory_bytes" => 2}]
+      both = %{"cpu" => 2, "memory_bytes" => 2}
+
+      for {baseline, owner, layer} <- [
+            {halves, whole, :baseline},
+            {whole, halves, :owner_grants}
+          ] do
+        policy = compose(limited("baseline", baseline), limited("owner_grants", owner))
+        assert {:deny, %{layer: ^layer}} = create(policy, both)
+        for half <- halves, do: assert({:allow, _} = create(policy, half))
       end
     end
   end
