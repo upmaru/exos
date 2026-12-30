@@ -95,13 +95,15 @@ defmodule ExOS.Policy.Store do
   @doc "Returns the stored documents together with what `current/0` makes of them."
   @spec snapshot() :: {:ok, snapshot()} | {:error, atom()}
   def snapshot do
-    instance = :ets.whereis(__MODULE__)
+    opening = opening()
     result = read()
 
-    # The process holds a part of the answer. If it ended in between, that part is lost
-    # and looks like a policy that is not in force.
-    if :ets.whereis(__MODULE__) == instance, do: result, else: @unavailable
+    # The process holds a part of the answer. If it ended or opened the policy again in
+    # between, that part is lost and looks like a policy that is not in force.
+    if opening() == opening, do: result, else: @unavailable
   end
+
+  defp opening, do: {:ets.whereis(__MODULE__), lookup(:opening)}
 
   defp read do
     with {:ok, settings, id} <- status(),
@@ -343,6 +345,9 @@ defmodule ExOS.Policy.Store do
 
   # Selecting the installation ends one that the configuration no longer describes.
   defp open(state) do
+    # A read that comes later finds no policy, and one that is under way finds another opening.
+    put(:status, @unavailable)
+    put(:opening, make_ref())
     put(:usable, false)
 
     with {:ok, settings} <- Settings.parse(state.options),
@@ -428,9 +433,14 @@ defmodule ExOS.Policy.Store do
   defp resumes?(settings, _, _), do: settings.mode != :enrolled
 
   @impl true
-  def handle_call(_, _, %{settings: nil} = state), do: {:reply, lookup(:status), state}
+  # A change must not go to the host of a seed that is not the current one any more.
+  def handle_call(request, _from, state) do
+    state = follow(state)
 
-  def handle_call({:activate, bytes, signature}, _from, state) do
+    if state.settings, do: answer(request, state), else: {:reply, lookup(:status), state}
+  end
+
+  defp answer({:activate, bytes, signature}, state) do
     result =
       guarded(fn ->
         with {:ok, document} <- Document.parse(bytes),
@@ -442,7 +452,7 @@ defmodule ExOS.Policy.Store do
     {:reply, result, state}
   end
 
-  def handle_call({:owner_grants, bytes, principal, request}, _from, state) do
+  defp answer({:owner_grants, bytes, principal, request}, state) do
     result =
       guarded(fn ->
         with {:ok, baseline} <- designated(state, principal, request),
@@ -454,7 +464,7 @@ defmodule ExOS.Policy.Store do
     {:reply, result, state}
   end
 
-  def handle_call(:challenge, _from, %{settings: %{mode: :enrolled} = settings} = state) do
+  defp answer(:challenge, %{settings: %{mode: :enrolled} = settings} = state) do
     nonce = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
 
     challenge = %{
@@ -469,7 +479,7 @@ defmodule ExOS.Policy.Store do
     {:reply, {:ok, challenge}, %{state | challenge: {challenge, deadline}}}
   end
 
-  def handle_call({:confirm, payload, signature}, _, %{settings: %{mode: :enrolled}} = state) do
+  defp answer({:confirm, payload, signature}, %{settings: %{mode: :enrolled}} = state) do
     case Authority.verify_confirmation(state.settings, payload, signature) do
       {:ok, statement} ->
         {:reply, confirmed(state, statement), %{state | challenge: nil}}
@@ -479,7 +489,7 @@ defmodule ExOS.Policy.Store do
     end
   end
 
-  def handle_call(_, _, state), do: {:reply, {:error, :policy_wrong_mode}, state}
+  defp answer(_, state), do: {:reply, {:error, :policy_wrong_mode}, state}
 
   @impl true
   def handle_cast(:clock_moved_back, state) do
@@ -704,7 +714,10 @@ defmodule ExOS.Policy.Store do
 
     commit = fn change ->
       with {:ok, _} <- store(state, document, bytes, signature, change, now),
-           do: record.(change)
+           {:ok, _} = recorded <- record.(change),
+           # The seed may have changed since the check before. This one is the last step.
+           {:ok, _} <- located(state.settings),
+           do: recorded
     end
 
     with :ok <- valid(document, now),

@@ -448,7 +448,7 @@ defmodule ExOS.Policy.StoreTest do
     # A host whose ID is not the target that the grants name.
     defp host(seed, id), do: Keys.put(%{seed | host_id: id, targets: [target(), id]})
 
-    defp local, do: Keyword.delete(standalone(), :target)
+    defp local(options \\ standalone()), do: Keyword.delete(options, :target)
     defp for_host(id, overrides \\ %{}), do: json("standalone", Map.put(overrides, "target", id))
 
     test "is what a policy without a configured target is for", %{seed: seed} do
@@ -532,6 +532,7 @@ defmodule ExOS.Policy.StoreTest do
         log =
           capture_log(fn ->
             load.(damage)
+            :sys.get_state(Store)
             assert {:error, :policy_host_unknown} = Store.current()
             assert {:error, :policy_host_unknown} = Store.activate(for_host("mac-1"))
           end)
@@ -605,6 +606,123 @@ defmodule ExOS.Policy.StoreTest do
       :sys.get_state(Store)
       assert {:allow, _} = decide()
       assert Repo.aggregate(Installation, :count) == 1
+    end
+
+    test "takes a change back if the seed becomes another one before the commit",
+         %{seed: seed} do
+      test = self()
+
+      # Once the new revision is written, and before its transaction ends.
+      during = fn fun ->
+        handler = fn _, _, %{source: source, query: query}, _ ->
+          if source == "policy_revisions" and query =~ "INSERT" do
+            :telemetry.detach("during")
+            fun.()
+            send(test, :interrupted)
+          end
+        end
+
+        :ok = :telemetry.attach("during", [:ex_os, :repo, :query], handler, nil)
+        on_exit(fn -> :telemetry.detach("during") end)
+      end
+
+      host(seed, "mac-1")
+      start(local(baseline()))
+      own = fn id, revision -> json("owner_grants", %{"target" => id, "revision" => revision}) end
+      base = fn revision -> json("baseline", %{"target" => "mac-1", "revision" => revision}) end
+      assert {:ok, :activated} = Store.activate(base.(1))
+      assert {:ok, :activated} = Store.activate_owner_grants(own.("mac-1", 1), "owner")
+      {:ok, before} = Store.current()
+
+      for change <- [
+            fn -> Store.activate(base.(2)) end,
+            fn -> Store.activate_owner_grants(own.("mac-1", 2), "owner") end
+          ] do
+        during.(fn -> Keys.put({:error, :invalid}) end)
+
+        capture_log(fn ->
+          assert {:error, :policy_host_unknown} = change.()
+          assert_received :interrupted
+          :sys.get_state(Store)
+        end)
+
+        # The repaired seed brings back the policy from before the change.
+        host(seed, "mac-1")
+        :sys.get_state(Store)
+        assert Store.current() == {:ok, before}
+        assert Repo.aggregate(Revision, :count) == 2
+      end
+
+      during.(fn -> host(seed, "mac-2") end)
+      assert {:error, :policy_unavailable} = Store.activate(base.(2))
+      assert_received :interrupted
+      :sys.get_state(Store)
+      assert Repo.aggregate(Revision, :count) == 2
+      assert {:error, :policy_incomplete} = Store.current()
+    end
+
+    test "refuses a change for the host before, also before the store has noticed",
+         %{seed: seed} do
+      host(seed, "mac-1")
+      start(local())
+      assert {:ok, :activated} = Store.activate(for_host("mac-1"))
+
+      :sys.replace_state(Store, fn state ->
+        Phoenix.PubSub.unsubscribe(ExOS.PubSub, "gateway:keys")
+        state
+      end)
+
+      host(seed, "mac-2")
+      later = for_host("mac-1", %{"revision" => 2})
+      assert {:error, :policy_wrong_target} = Store.activate(later)
+      Keys.put({:error, :invalid})
+      capture_log(fn -> assert {:error, :policy_host_unknown} = Store.activate(later) end)
+      assert Repo.aggregate(Revision, :count) == 1
+    end
+
+    test "that changes during a read is no reason to call the policy unconfirmed",
+         %{seed: seed} do
+      host(seed, "mac-1")
+      start(local())
+      assert {:ok, :activated} = Store.activate(for_host("mac-1"))
+      {:ok, before} = Store.current()
+      test = self()
+
+      # `fun` runs once, at the first query of `pid` for the installation.
+      during = fn pid, fun ->
+        handler = fn _, _, %{source: source}, _ ->
+          if self() == pid and source == "policy_installations" do
+            :telemetry.detach("during")
+            send(test, {:seen, fun.()})
+          end
+        end
+
+        :ok = :telemetry.attach("during", [:ex_os, :repo, :query], handler, nil)
+        on_exit(fn -> :telemetry.detach("during") end)
+      end
+
+      # The store closes the policy while a caller reads it.
+      during.(test, fn ->
+        Keys.put({:error, :invalid})
+        :sys.get_state(Store)
+      end)
+
+      capture_log(fn -> assert {:error, :policy_unavailable} = Store.current() end)
+      assert_received {:seen, _}
+      host(seed, "mac-1")
+      :sys.get_state(Store)
+      assert Store.current() == {:ok, before}
+
+      # A caller reads while the store opens for another host, and the seed is back already.
+      # The store asks for its installation in the journal writer.
+      during.(Process.whereis(Writer), fn ->
+        host(seed, "mac-1")
+        Store.current()
+      end)
+
+      host(seed, "mac-2")
+      :sys.get_state(Store)
+      assert_received {:seen, {:error, :policy_unavailable}}
     end
 
     test "is followed by the tick if the news of a change was lost", %{seed: seed} do

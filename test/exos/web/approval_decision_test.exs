@@ -430,7 +430,35 @@ defmodule ExOS.Web.ApprovalDecisionTest do
       assert %{"code" => "journal_unavailable", "retryable" => true} = error
       assert waits?(id)
 
+      # So does the seed that says which host the policy is for.
       {:ok, seed} = Keys.current()
+      stop_supervised!(Store)
+      start_supervised!({Store, mode: :baseline, issuer: "macus"})
+
+      lose = fn _, _, %{query: query}, _ ->
+        if query =~ "policy_installations" do
+          :telemetry.detach("lose")
+          Keys.put({:error, :invalid})
+          send(test, :lost)
+        end
+      end
+
+      # The store learns of it only after the decision.
+      :ok = :sys.suspend(Store)
+      :ok = :telemetry.attach("lose", [:ex_os, :repo, :query], lose, nil)
+      on_exit(fn -> :telemetry.detach("lose") end)
+
+      capture_log(fn ->
+        error = error(post_decision(key, id, body), 503)
+        assert %{"code" => "journal_unavailable", "retryable" => true} = error
+      end)
+
+      assert_received :lost
+      :ok = Keys.put(seed)
+      :ok = :sys.resume(Store)
+      :sys.get_state(Store)
+      assert waits?(id)
+
       :ok = Keys.put(%{seed | reader: nil})
       error = error(post_decision(key, id, body), 503)
       assert %{"code" => "reader_key_unavailable", "retryable" => true} = error

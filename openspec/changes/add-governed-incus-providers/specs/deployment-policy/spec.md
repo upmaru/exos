@@ -49,6 +49,16 @@ In `baseline` and `standalone` mode, unless trusted deployment configuration nam
 - **WHEN** the host ID is `mac-1`, the grants name the target `vz-1`, and the seed lists both as targets
 - **THEN** the owner reads and changes the policy with requests for `mac-1`, and agents work on `vz-1`
 
+#### Scenario: Seed lost during use
+
+- **WHEN** the seed becomes unusable while an operator whom the policy names follows events, or while an approver's decision is under way
+- **THEN** the event stream skips none of them, and the decision can be repeated and does not end the write
+
+#### Scenario: Seed changes during an activation
+
+- **WHEN** the seed becomes unusable or names another host before the activation of a policy document has committed
+- **THEN** ExOS stores nothing of the document and answers with an error
+
 #### Scenario: Damaged seed
 
 - **WHEN** a damaged seed is loaded and later replaced by one that names the same host

@@ -8,6 +8,7 @@ defmodule ExOS.Web.LaterAgentTest do
 
   import Ecto.Query, only: [from: 2]
   import Phoenix.ChannelTest, only: [assert_push: 3, join: 3, refute_push: 3, socket: 3]
+  import ExUnit.CaptureLog
 
   alias ExOS.{Admission, Assertion, Dispatcher, Executions, GovernedFixture, Providers, Repo}
   alias ExOS.Assertion.Headers
@@ -575,6 +576,26 @@ defmodule ExOS.Web.LaterAgentTest do
 
       Repo.query!("ALTER TABLE away RENAME TO policy_installations")
       assert follow(key) == [{200, []}, {200, []}, {200, []}]
+
+      # A seed that gets damaged after the admission hides the host of the policy.
+      {:ok, seed} = Keys.current()
+      stop_supervised!(Store)
+      start_supervised!({Store, mode: :baseline, issuer: "macus"})
+      caller = %{gateway: "macus", principal: @agent, target: host_id()}
+      approver = %{caller | principal: "owner"} |> Map.put(:scopes, ["approvals.decide"])
+      assert Governance.named?(caller)
+      assert Governance.approver(approver)
+
+      capture_log(fn ->
+        Keys.put({:error, :invalid})
+        :sys.get_state(Store)
+        assert_raise ExOS.Policy.UnavailableError, fn -> Governance.named?(caller) end
+        assert_raise ExOS.Policy.UnavailableError, fn -> Governance.approver(approver) end
+      end)
+
+      Keys.put(seed)
+      :sys.get_state(Store)
+      assert Governance.named?(caller)
     end
   end
 end

@@ -154,10 +154,18 @@ defmodule ExOS.Executions.Decision do
       {:ok, {:ok, choice}}
     else
       # The operation went away or is another one now.
-      :error -> close(execution, "not_permitted", now)
-      {:error, {:policy, _, %{"policy_reason" => "policy_unavailable"}}} -> unreadable()
-      {:error, {:policy, _, evidence}} -> disallowed(execution, evidence, now)
-      {:error, _} = error -> error
+      :error ->
+        close(execution, "not_permitted", now)
+
+      {:error, {:policy, _, %{"policy_reason" => reason}}}
+      when reason in ["policy_unavailable", "policy_host_unknown"] ->
+        unreadable()
+
+      {:error, {:policy, _, evidence}} ->
+        disallowed(execution, evidence, now)
+
+      {:error, _} = error ->
+        error
     end
   end
 
