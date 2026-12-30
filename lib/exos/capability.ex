@@ -35,6 +35,7 @@ defmodule ExOS.Capability do
           input_schema: map(),
           result_schema: map(),
           resource_fields: [String.t()],
+          namespace_field: String.t() | nil,
           permissions: [String.t()],
           effects: :read_only | :destructive,
           idempotent: boolean(),
@@ -70,6 +71,9 @@ defmodule ExOS.Capability do
               {:ok, map()} | {:ok, map(), preview :: map()} | {:error, failure()}
   @optional_callbacks execute_stream: 4, plan: 2
 
+  # The same names that a policy can list.
+  @namespace ~r/\A[A-Za-z0-9_][A-Za-z0-9._-]{0,254}\z/
+
   @doc false
   def valid?(%{usage: text} = descriptor) do
     is_binary(text) and byte_size(text) in 1..2048 and String.valid?(text) and
@@ -89,14 +93,16 @@ defmodule ExOS.Capability do
           input_schema: input,
           result_schema: result,
           resource_fields: fields,
+          namespace_field: namespace,
           permissions: permissions,
           failure_codes: codes
         } = descriptor
       )
-      when map_size(descriptor) == 12 do
+      when map_size(descriptor) == 13 do
     effects?(descriptor) and metadata?(id, version, description) and
       Schema.valid?(input) and Schema.valid?(result, :result) and
       resource_fields?(input, fields) and permissions?(permissions) and
+      namespace_field?(namespace, input) and namespace in [nil | fields] and
       unique_list?(
         codes,
         &(&1 in [:not_found, :unavailable, :limit_exceeded, :failed, :incomplete, :transfer_limit])
@@ -105,16 +111,39 @@ defmodule ExOS.Capability do
 
   def valid?(_), do: false
 
-  # The host allows a governed write per project, and the caller chooses the rest of its
-  # input. The contract therefore has to name the project and limit the size.
+  # The host allows a governed write per namespace, and the caller chooses the rest of its
+  # input. The contract therefore has to name the namespace and limit the size.
   defp governed_input?(%{effects: :destructive} = descriptor) do
-    descriptor.resource_fields == ["project"] and
+    descriptor.resource_fields == [Map.get(descriptor, :namespace_field)] and
       Map.get(descriptor, :max_input_bytes) in 1..1_048_576
   end
 
   defp governed_input?(descriptor), do: not is_map_key(descriptor, :max_input_bytes)
 
-  @doc "Whether `input` fits the contract: its schema and, if it has one, its size limit."
+  @doc """
+  Whether a contract may declare this field as its namespace: a string at the top level of
+  the input, or `nil` for none. Without a namespace a grant allows a read whatever its
+  `namespaces` say. So a contract with the input `project` has to declare that one, and
+  cannot escape the limit by leaving it out.
+  """
+  @spec namespace_field?(term(), map()) :: boolean()
+  def namespace_field?(field, schema) do
+    case schema["properties"] do
+      %{"project" => _} when field != "project" -> false
+      _ when is_nil(field) -> true
+      %{^field => %{"type" => "string"}} -> true
+      _ -> false
+    end
+  end
+
+  @doc "Whether this can be the name of a namespace."
+  @spec namespace?(term()) :: boolean()
+  def namespace?(name), do: is_binary(name) and Regex.match?(@namespace, name)
+
+  @doc """
+  Whether `input` fits the contract: its schema, the name of its namespace and, if it has
+  one, its size limit.
+  """
   @spec accepts?(descriptor(), module() | Writes.t(), term()) :: boolean()
   def accepts?(_, %Writes{contract: contract}, input),
     do: Contract.check_input(contract, input) == :ok
@@ -125,6 +154,7 @@ defmodule ExOS.Capability do
   @spec accepts?(descriptor(), term()) :: boolean()
   def accepts?(descriptor, input) do
     Schema.accepts?(descriptor.input_schema, input) and
+      (descriptor.namespace_field == nil or namespace?(input[descriptor.namespace_field])) and
       case descriptor do
         %{max_input_bytes: max} -> byte_size(CanonicalJSON.encode!(input)) <= max
         _ -> true

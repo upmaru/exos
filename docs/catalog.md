@@ -37,7 +37,7 @@ Each item in `results` contains the full [public contract](capability-dispatch.m
 - ExOS answers a search only after journaling the query and the returned operation IDs, sealed to the [reader key](gateway-access.md#provision-a-journal-reader-key). Without that key it returns `503 reader_key_unavailable`.
 - ExOS fails closed with `503 catalog_unavailable` if it cannot verify the index or if registrations change during a lookup. Retry with a fresh assertion.
 
-For a provider's operation, `result_schema` and `input_schema` are the provider's own. They can be nested and larger than those of core. `resource_fields` is `["project"]` if the operation acts in a project, and `usage` then says what happens without one, for [reads](execution-intake.md#reads-of-a-provider) and [writes](execution-intake.md#governed-writes). The answer never names the caller's projects or the provider.
+For a provider's operation, `result_schema` and `input_schema` are the provider's own. They can be nested and larger than those of core. `namespace_field` names the field of the input for the [namespace](provider-protocol.md#the-namespace), such as `project`, or is `null`. `resource_fields` has the same field or nothing. For an operation with a namespace `usage` says what happens without one, for [reads](execution-intake.md#reads-of-a-provider) and [writes](execution-intake.md#governed-writes). The answer never names the caller's projects or the provider.
 
 ## Index choice
 

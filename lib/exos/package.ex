@@ -24,6 +24,7 @@ defmodule ExOS.Package do
       result_schema: schema(Map.merge(source, results)),
       permissions: ["package." <> id],
       resource_fields: ["profile"],
+      namespace_field: nil,
       effects: :read_only,
       idempotent: true,
       failure_codes: [:unavailable, :not_found],

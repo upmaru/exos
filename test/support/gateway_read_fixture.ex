@@ -52,6 +52,7 @@ defmodule ExOS.GatewayReadFixture do
       result_schema: schema("value"),
       permissions: @permissions,
       resource_fields: ["profile"],
+      namespace_field: nil,
       effects: :read_only,
       idempotent: true,
       failure_codes: [:not_found],

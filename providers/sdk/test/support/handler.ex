@@ -33,6 +33,7 @@ defmodule ExOS.Provider.TestHandler do
             "x-tama-scopes" => ["things.write"],
             "x-tama-destructive" => false,
             "x-exos-contract-version" => version,
+            "x-exos-namespace" => "name",
             "requestBody" => %{
               "required" => true,
               "content" => content.(object.(["name"], ["name"]))
@@ -54,6 +55,7 @@ defmodule ExOS.Provider.TestHandler do
             "x-tama-destructive" => false,
             "x-tama-bounds" => %{"max_output_bytes" => 40},
             "x-exos-contract-version" => version,
+            "x-exos-namespace" => "name",
             "x-exos-effects" => "read_only",
             "requestBody" => %{
               "required" => true,

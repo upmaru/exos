@@ -5,6 +5,8 @@ defmodule ExOS.Incus.Contracts do
   The schemas and texts are those of `opsmaru_incus`, except that a read of an instance
   names in `omitted` what it leaves out, and has no ETag. Only the operations listed here
   are taken from it. A change of a schema needs a new contract version.
+
+  Each acts in one project of Incus, so the input `project` is its namespace.
   """
   alias ExOS.Incus.{Instances, Values}
   alias Opsmaru.Incus.Operations.Composite
@@ -48,7 +50,13 @@ defmodule ExOS.Incus.Contracts do
       for {name, version} <- @versions, into: %{} do
         path = "/operations/" <> name
         %{"post" => operation} = all["paths"][path]
-        operation = Map.put(operation, "x-exos-contract-version", version)
+
+        operation =
+          Map.merge(operation, %{
+            "x-exos-contract-version" => version,
+            "x-exos-namespace" => "project"
+          })
+
         {path, %{"post" => contract(name, operation)}}
       end
 

@@ -14,6 +14,7 @@ defmodule ExOS.Environment.List do
       input_schema: Environment.object(%{}),
       result_schema: Environment.object(%{"environments" => Environment.identifiers()}),
       resource_fields: [],
+      namespace_field: nil,
       permissions: ["environment.read"],
       effects: :read_only,
       approval: :none,

@@ -18,6 +18,7 @@ defmodule ExOS.CapabilityPolicyTest do
         description: "Read a profile in a workspace.",
         permissions: ["profile.read", "workspace.read"],
         resource_fields: ["profile", "workspace"],
+        namespace_field: nil,
         input_schema: %{
           "type" => "object",
           "properties" => %{

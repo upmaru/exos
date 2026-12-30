@@ -41,7 +41,7 @@ A policy is one JSON object of at most 256 KiB in the format `exos-policy/1`. Th
 | --- | --- |
 | `principals`, `targets`, `operations` | Exact caller, target and operation IDs |
 | `new_principals` | Whom the owner may add, only in `baseline`. See [below](#agents-that-the-owner-names-later). |
-| `namespaces` | Exact names of the parts of a target where the operation may act. For Incus these are its projects, and ExOS reads the name from the input property `project`. |
+| `namespaces` | Exact names of the parts of a target where the operation may act. For Incus these are its projects. The contract of the operation [declares the input field](provider-protocol.md#the-namespace) that has the name. |
 | `profiles`, `networks`, `instance_types` | Exact names |
 | `images`, `image_remotes` | Full 64-character image fingerprints, and the names of the remotes they may come from. `local` is the host's own image store. |
 | `config_keys` | Exact configuration keys. `raw.*` is refused, so list `raw.lxc`. |

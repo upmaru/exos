@@ -99,6 +99,7 @@ defmodule ExOS.Workspace do
       input_schema: schema(Map.merge(@common, extra)),
       result_schema: schema(result),
       resource_fields: ["workspace"],
+      namespace_field: nil,
       permissions: [id],
       effects: if(read?, do: :read_only, else: :destructive),
       idempotent: read?,

@@ -654,6 +654,9 @@ defmodule ExOS.GovernedDispatchTest do
             fn plan -> {:ok, %{plan | profiles: "default"}} end,
             fn plan -> {:ok, %{plan | networks: [nil]}} end,
             fn plan -> {:ok, %{plan | namespace: 1}} end,
+            # Not the one in the input, which the contract declares.
+            fn plan -> {:ok, %{plan | namespace: "builds"}} end,
+            fn plan -> {:ok, %{plan | namespace: nil}} end,
             fn plan -> {:ok, %{plan | limits: []}} end,
             fn plan -> {:ok, %{plan | limits: %{"cpu" => "2"}}} end,
             fn plan -> {:ok, Map.put(plan, :principal, "owner")} end,

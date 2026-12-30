@@ -146,6 +146,7 @@ defmodule ExOS.Providers.ClientTest do
         max_result_bytes: 262_144,
         input_schema: %{},
         result_schema: %{},
+        namespace_field: nil,
         input: input,
         result: result
       }

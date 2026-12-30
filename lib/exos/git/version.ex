@@ -12,6 +12,7 @@ defmodule ExOS.Git.Version do
       result_schema: schema(%{"version" => 128, "generation" => 64, "pin" => 64}),
       permissions: ["git.version"],
       resource_fields: ["profile"],
+      namespace_field: nil,
       effects: :read_only,
       idempotent: true,
       failure_codes: [:unavailable],
