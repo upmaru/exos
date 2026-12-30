@@ -32,7 +32,7 @@ ExOS SHALL refuse to write an entry that needs a namespace and has none.
 
 ### Requirement: Journal read by namespace
 
-A reader SHALL be able to limit the journal, the activity feed and the list of executions to one namespace of one target, or to the entries that belong to none. A reader who sees more than one target SHALL have to name the target. The limit SHALL only take entries away from what the reader may see. An unknown namespace SHALL give an empty answer that does not say that it is unknown. A cursor SHALL keep its meaning with and without the limit.
+A reader SHALL be able to limit the journal, the activity feed and the list of executions to one namespace of one target, or to the entries that belong to none. A reader who sees more than one target SHALL have to name the target. The limit SHALL only take entries away from what the reader may see. An unknown namespace SHALL give an empty answer that does not say that it is unknown. A cursor SHALL keep its meaning with and without the limit. Neither the end of a page nor its size SHALL tell a reader of entries that they may not see. The signed path of a subscription SHALL have the limit, and a renewal SHALL NOT change it.
 
 A filtered answer SHALL say that it is filtered. It SHALL NOT count as a proof that the journal is complete, and verification SHALL read every entry.
 
@@ -45,6 +45,11 @@ A filtered answer SHALL say that it is filtered. It SHALL NOT count as a proof t
 
 - **WHEN** two targets have a namespace `web`, and a reader who sees both asks for `web` without a target
 - **THEN** ExOS refuses the filter, and with a target it answers with the entries of that one only
+
+#### Scenario: Entries of the host that name no target
+
+- **WHEN** an operator reader on the host ID asks the journal for the entries that belong to no namespace of the host
+- **THEN** they also get the entries that have no target, and a reader who asks for another target does not
 
 #### Scenario: Agent uses the filter
 

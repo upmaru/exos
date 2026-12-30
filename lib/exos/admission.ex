@@ -142,8 +142,8 @@ defmodule ExOS.Admission do
   end
 
   @doc "Admits a signed join or renewal on an already admitted socket."
-  def join(%Assertion{} = upgrade, topic, cursor, signed) do
-    path = "/" <> topic <> if(is_nil(cursor), do: "", else: "?after=#{cursor}")
+  def join(%Assertion{} = upgrade, topic, query, signed) do
+    path = "/" <> topic <> if(query == "", do: "", else: "?" <> query)
     request = %Request{assertion: signed, method: "JOIN", host: upgrade.host, uri: path}
 
     with {:ok, seed} <- seed([]),

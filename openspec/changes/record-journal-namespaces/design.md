@@ -80,9 +80,12 @@ One function gives an entry its namespace. An entry that needs one and has none 
 
 `GET /journal`, `GET /activity` and its topic, and `GET /executions` take `namespace=NAME`. `namespace=-` asks for the entries of none. A name never begins with a hyphen.
 
-- **The target always counts too.** It is the signed target of the request. A reader for the host ID, who sees the entries of every target, also names it with `target=`. Without it their filter is refused as `invalid_request`, because one name could mix two targets.
+- **The target always counts too.** It is the signed target of the request. A reader for the host ID, who sees the entries of every target, also names it with `target=`. Without it their filter is refused as `invalid_request`, because one name could mix two targets. The feed and the list of executions only ever have the signed target, so there it can be left out. Whoever names another target than the ones they get is refused too.
+- **An entry without a target belongs to the host.** So `namespace=-` on the host ID also gives those entries in `GET /journal`, to an operator, who sees them there without a filter. On another target it does not.
 - **It only takes away.** The rules about who may read what come first and do not change. An unknown namespace gives an empty page and not an error, so nobody learns which ones exist.
-- **A cursor stays a sequence of the whole journal.** A page can be empty and still have `more`, as today with entries that the reader may not see.
+- **A cursor stays a sequence of the whole journal.** A page can be empty and still have `more`, as today with entries that the reader may not see. For an operator a page has up to 64 entries of the namespace, however many others are between them. For everybody else it covers 64 entries of the journal, as without a filter. Otherwise its end would tell an agent how much others do in a namespace.
+- **The list of executions keeps the filter** in its continuation, so a request with `next` does not name it again.
+- **A subscription** has `namespace` in the payload of its join and in the signed path, after the cursor: `/activity:TARGET?after=17&namespace=web`. A renewal cannot change it. The stream of one execution takes no filter.
 - **It is no proof.** Between two entries of one namespace there are others. So a filtered page has `"filtered": true`, and a verifier refuses it. To verify, a reader takes every entry and checks the chain, and can filter afterwards by itself. The namespace in the entry is then proven too, because the hash covers it.
 
 ### 5. Approvers of a waiting request

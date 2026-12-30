@@ -27,6 +27,7 @@ defmodule ExOS.Web.ExecutionController do
     approval_closed: {409, "the request no longer waits for a decision"},
     plan_not_allowed: {409, "the policy no longer allows this plan"},
     invalid_cursor: {400, "the query does not hold a valid cursor"},
+    invalid_request: {400, "the query does not name one namespace of a target you can read"},
     snapshot_expired: {410, "start again from the first page"}
   }
 
@@ -70,9 +71,8 @@ defmodule ExOS.Web.ExecutionController do
   def index(%{assigns: %{admitted: %{assertion: a}}} = conn, _) do
     result =
       case conn.query_string do
-        "" -> Snapshot.page(a, nil)
-        "next=" <> next when byte_size(next) in 1..4_096 -> Snapshot.page(a, next)
-        _ -> {:error, :invalid_cursor}
+        "next=" <> next when byte_size(next) in 1..4_096 -> Snapshot.page(a, {:next, next})
+        query -> first_page(a, query)
       end
 
     case result do
@@ -84,17 +84,23 @@ defmodule ExOS.Web.ExecutionController do
     end
   end
 
-  def events(conn, _), do: replay(conn, "executions:" <> conn.path_params["id"])
+  defp first_page(a, query) do
+    with {:ok, _, filter} <- Cursor.parse(query, ~w(namespace target)),
+         do: Snapshot.page(a, filter)
+  end
+
+  def events(conn, _), do: replay(conn, "executions:" <> conn.path_params["id"], ~w(after))
 
   def activity(%{assigns: %{admitted: %{assertion: a}}} = conn, _),
-    do: replay(conn, "activity:" <> a.target)
+    do: replay(conn, "activity:" <> a.target, ~w(after namespace target))
 
   # The names and payloads are those of the channel's pushes.
-  defp replay(%{assigns: %{admitted: %{assertion: a}}} = conn, topic) do
-    with {:ok, cursor} <- Cursor.parse(conn.query_string),
-         {:ok, page} <- Events.page(a, topic, cursor) do
+  defp replay(%{assigns: %{admitted: %{assertion: a}}} = conn, topic, fields) do
+    with {:ok, cursor, filter} <- Cursor.parse(conn.query_string, fields),
+         {:ok, page} <- Events.page(a, topic, cursor, filter) do
       events = for {name, payload} <- page.events, do: %{event: name, payload: payload}
-      {:ok, %{events: events, after: page.after, more: page.more}}
+      body = %{events: events, after: page.after, more: page.more}
+      {:ok, if(filter, do: Map.put(body, :filtered, true), else: body)}
     end
     |> reply(conn)
   end

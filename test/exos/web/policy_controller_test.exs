@@ -607,6 +607,48 @@ defmodule ExOS.Web.PolicyControllerTest do
       if page["more"], do: page["entries"] ++ journal(key, page["after"]), else: page["entries"]
     end
 
+    test "a reader named for the host ID has to name the target of a namespace",
+         %{key: key, people: people} do
+      own_host_id()
+      names = with_host_readers(people.(["owner", "deputy"], ["agents"]), ["deputy"])
+      {:ok, :activated} = Store.activate(json("baseline", Map.put(names, "revision", 2)))
+      assert json_response(put_grants(key, grants(1, names)), 200)
+
+      for target <- [target(), "mac-1"], namespace <- ["web", nil] do
+        entry = %{kind: "refusal", target: target, namespace: namespace}
+        {:ok, _} = Journal.append(Map.put(entry, :metadata, %{"marked" => true}))
+      end
+
+      # What has no target belongs to the host, which is `mac-1` here.
+      {:ok, _} = Journal.append(%{kind: "refusal", metadata: %{"marked" => true}})
+
+      for name <- ["web", "-", "unknown"] do
+        refused(on_host(key, "/journal?namespace=#{name}"), 400, "invalid_request")
+      end
+
+      for target <- [target(), "mac-1"], {name, namespace} <- [{"web", "web"}, {"-", nil}] do
+        path = "/journal?namespace=#{name}&target=#{target}"
+        %{"entries" => entries, "filtered" => true} = json_response(on_host(key, path), 200)
+        assert Enum.all?(entries, &(&1["namespace"] == namespace))
+        marked = for %{"metadata" => %{"marked" => true}} = e <- entries, do: e["target"]
+        host_too = if target == "mac-1" and name == "-", do: [nil], else: []
+        assert marked == [target | host_too]
+        assert Enum.all?(entries, &(&1["target"] in [target | host_too]))
+      end
+
+      path = "/journal?namespace=web&target=unknown"
+      assert %{"entries" => [], "more" => false} = json_response(on_host(key, path), 200)
+
+      # The feed and the executions have only the signed target, so it need not be named.
+      for path <- ["/activity", "/executions"] do
+        for more <- ["", "&target=mac-1"],
+            do: assert(json_response(on_host(key, path <> "?namespace=web" <> more), 200))
+
+        path = path <> "?namespace=web&target=" <> target()
+        refused(on_host(key, path), 400, "invalid_request")
+      end
+    end
+
     defp caller(name, scopes),
       do: %{gateway: "macus", principal: name, target: target(), scopes: scopes}
 

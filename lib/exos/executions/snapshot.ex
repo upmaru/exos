@@ -8,7 +8,8 @@ defmodule ExOS.Executions.Snapshot do
   sequence and the position. It is encrypted under a key that ExOS creates at start and
   never stores, and it is bound to the caller, the target, the enrollment generation and
   what the caller could read. If any of these, or the retained journal, is no longer the
-  same, the snapshot has expired and the caller starts again from the first page.
+  same, the snapshot has expired and the caller starts again from the first page. It also
+  holds the filter of the first page, which counts for all of them.
   """
 
   import Ecto.Query
@@ -16,7 +17,7 @@ defmodule ExOS.Executions.Snapshot do
   alias ExOS.Capability.Approval
   alias ExOS.{Executions, Repo}
   alias ExOS.Executions.{Events, Execution}
-  alias ExOS.Journal.{Cut, Entry, Projection, Visibility}
+  alias ExOS.Journal.{Cut, Entry, Filter, Projection, Visibility}
 
   @page 32
   @recent 64
@@ -25,6 +26,7 @@ defmodule ExOS.Executions.Snapshot do
   @unresolved ~w(recorded awaiting_approval running indeterminate)
 
   @type t :: %{
+          optional(:filtered) => true,
           sequence: non_neg_integer(),
           approvals: [map()],
           executions: [Execution.t()],
@@ -36,29 +38,36 @@ defmodule ExOS.Executions.Snapshot do
     :persistent_term.put({__MODULE__, :key}, :crypto.strong_rand_bytes(64))
   end
 
-  @doc "The first page, or the page that `continuation` names."
-  @spec page(map(), String.t() | nil) :: {:ok, t()} | {:error, atom()}
-  def page(a, continuation) do
-    {:ok, page} = Repo.transaction(fn -> read(a, continuation) end, mode: :deferred)
+  @doc "The first page, limited by a filter if there is one, or the page that a continuation names."
+  @spec page(map(), Filter.t() | nil | {:next, String.t()}) :: {:ok, t()} | {:error, atom()}
+  def page(a, from) do
+    {:ok, page} = Repo.transaction(fn -> read(a, from) end, mode: :deferred)
     page
   rescue
     _ -> {:error, :journal_unavailable}
   end
 
-  defp read(a, continuation) do
+  defp read(a, from) do
     with {:ok, access} <- Executions.access(a),
-         state = %{
+         fresh = %{
            sequence: Repo.aggregate(Entry, :max, :sequence) || 0,
            cut: Cut.current().sequence,
            reader: reader(access),
            taken_at: now(),
            position: {:approvals, 0}
          },
-         {:ok, state} <- resume(state, continuation) do
+         {:ok, state} <- start(fresh, a, from) do
       {approvals, executions, position} = fill(access, state, state.position, @page, {[], []})
       next = if position != :done, do: seal(%{state | position: position})
 
-      {:ok, %{sequence: state.sequence, approvals: approvals, executions: executions, next: next}}
+      page = %{
+        sequence: state.sequence,
+        approvals: approvals,
+        executions: executions,
+        next: next
+      }
+
+      {:ok, if(state.filter, do: Map.put(page, :filtered, true), else: page)}
     end
   end
 
@@ -66,9 +75,7 @@ defmodule ExOS.Executions.Snapshot do
     {a.gateway, a.principal, a.target, a.generation, Visibility.rights(access)}
   end
 
-  defp resume(fresh, nil), do: {:ok, fresh}
-
-  defp resume(%{cut: cut, reader: reader} = fresh, continuation) do
+  defp start(%{cut: cut, reader: reader} = fresh, _, {:next, continuation}) do
     with {:ok, %{cut: ^cut, reader: ^reader} = state} <-
            Plug.Crypto.decrypt(key(), "snapshot", continuation),
          true <- fresh.taken_at - state.taken_at < ttl() do
@@ -76,6 +83,11 @@ defmodule ExOS.Executions.Snapshot do
     else
       _ -> {:error, :snapshot_expired}
     end
+  end
+
+  defp start(fresh, a, filter) do
+    with {:ok, filter} <- Filter.resolve(filter, a.target),
+         do: {:ok, Map.put(fresh, :filter, filter)}
   end
 
   defp seal(state), do: Plug.Crypto.encrypt(key(), "snapshot", state)
@@ -93,7 +105,9 @@ defmodule ExOS.Executions.Snapshot do
     rows = pending(access, state.sequence, last, room)
 
     visible =
-      for {entry, id} <- rows, Visibility.entry?(access, entry) do
+      for {entry, id} <- rows,
+          Filter.keeps?(state.filter, entry),
+          Visibility.entry?(access, entry) do
         %Approval{} = Projection.checked(Approval, id)
         Events.approval(entry)
       end
@@ -107,7 +121,7 @@ defmodule ExOS.Executions.Snapshot do
   end
 
   defp fill(access, state, {:unresolved, last}, room, {approvals, executions}) do
-    rows = unresolved(access, state.sequence, last, room)
+    rows = unresolved(access, state, last, room)
 
     position =
       if length(rows) < room, do: {:finished, nil, @recent}, else: {:unresolved, List.last(rows)}
@@ -118,7 +132,7 @@ defmodule ExOS.Executions.Snapshot do
 
   defp fill(access, state, {:finished, before, left}, room, {approvals, executions}) do
     limit = min(room, left)
-    rows = finished(access, before || state.sequence + 1, limit)
+    rows = finished(access, state, before || state.sequence + 1, limit)
 
     position =
       if length(rows) < limit or left == limit,
@@ -149,9 +163,9 @@ defmodule ExOS.Executions.Snapshot do
   end
 
   # An execution that moved on since was unresolved then, if it already existed.
-  defp unresolved(access, sequence, last, limit) do
+  defp unresolved(access, %{sequence: sequence, filter: filter}, last, limit) do
     Repo.all(
-      from x in Visibility.executions(access),
+      from x in Filter.narrow(Visibility.executions(access), filter),
         join: e in Entry,
         on: fragment("json_extract(?, '$.execution_id')", e.metadata) == x.id,
         where: e.kind == "execution_recorded" and e.sequence <= ^sequence,
@@ -163,9 +177,9 @@ defmodule ExOS.Executions.Snapshot do
     )
   end
 
-  defp finished(access, before, limit) do
+  defp finished(access, %{filter: filter}, before, limit) do
     Repo.all(
-      from x in Visibility.executions(access),
+      from x in Filter.narrow(Visibility.executions(access), filter),
         where: x.current_state not in @unresolved and x.journal_sequence < ^before,
         order_by: [desc: x.journal_sequence],
         limit: ^limit,

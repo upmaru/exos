@@ -80,7 +80,14 @@ defmodule ExOS.Journal.Checkpoint do
   of a cut that this reader itself accepted with `verify_cut/6`. Never pass one that
   only the host vouches for. A reader whose checkpoint is older than the cut, and that
   has no such manifest, gets `:incomplete_proof` and must report unverifiable history.
+
+  `entries` is a list, or a page of `GET /journal`. One that is `filtered` proves nothing and
+  gets `:incomplete_proof`, whatever is in it.
   """
+  def advance(host, public, previous, candidate, %{} = page),
+    do:
+      with({:ok, entries} <- whole(page), do: advance(host, public, previous, candidate, entries))
+
   def advance(host, public, previous, candidate, entries) do
     with {:ok, from, hash} <- anchor(host, public, previous),
          {:ok, to, expected} <- verify(host, public, candidate) do
@@ -100,8 +107,14 @@ defmodule ExOS.Journal.Checkpoint do
   `saved` is its own checkpoint, which must be at or after the cut. `previous` is the
   last manifest it accepted, or nil if nothing was removed yet. `entries` are all
   documents after that cut through `saved`. The gateway keeps the manifest durably
-  before it signs, because it is the only bridge across the removed entries.
+  before it signs, because it is the only bridge across the removed entries. `entries` can be
+  a page, as for `advance/5`.
   """
+  def verify_cut(host, public, saved, previous, manifest, %{} = page) do
+    with {:ok, entries} <- whole(page),
+         do: verify_cut(host, public, saved, previous, manifest, entries)
+  end
+
   def verify_cut(host, public, saved, previous, manifest, entries) do
     with {:ok, from, hash, digest} <- cut(host, public, previous),
          {:ok, cut, cut_hash, cut_digest} <- verify_manifest(host, public, manifest),
@@ -120,6 +133,10 @@ defmodule ExOS.Journal.Checkpoint do
   rescue
     _ -> {:error, :invalid_proof}
   end
+
+  defp whole(%{"filtered" => _}), do: {:error, :incomplete_proof}
+  defp whole(%{"entries" => entries}) when is_list(entries), do: {:ok, entries}
+  defp whole(_), do: {:error, :invalid_proof}
 
   defp snapshot(entries, digest) do
     entries
