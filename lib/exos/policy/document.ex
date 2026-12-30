@@ -99,6 +99,10 @@ defmodule ExOS.Policy.Document do
   @spec max_bytes() :: pos_integer()
   def max_bytes, do: @max_bytes
 
+  @doc "Whether a list of this name in a document can have `value`."
+  @spec value?(atom(), term()) :: boolean()
+  def value?(list, value), do: matches?(value, Map.fetch!(@patterns, list))
+
   @doc "Parses JSON. The digest covers the canonical encoding, so whitespace does not change it."
   @spec parse(binary()) :: {:ok, t()} | {:error, :policy_malformed | :policy_format_unsupported}
   def parse(json) when is_binary(json) and byte_size(json) <= @max_bytes do

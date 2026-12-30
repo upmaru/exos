@@ -509,7 +509,7 @@ defmodule ExOS.Journal.CutTest do
             "INSERT OR REPLACE INTO journal_markers SELECT * FROM journal_markers",
             "DELETE FROM journal_entries WHERE sequence = #{through + 1}",
             "INSERT INTO journal_cuts VALUES ('id', #{through + 2}, 'x', 'x', 'x', 'x')",
-            "INSERT INTO journal_markers VALUES ('id', 1000, 'dispatch', 'g', 'k', NULL)"
+            "INSERT INTO journal_markers VALUES ('id', 1000, 'dispatch', 'g', 'k', NULL, NULL)"
           ] do
         assert_raise Exqlite.Error, ~r/evidence|append-only/, fn -> Repo.query!(sql) end
       end

@@ -49,7 +49,7 @@
 - **The namespace is the key,** as in the policy, the execution and the journal. So another provider can use normals without a new record. The operation's contract says which input it is. What a normal limits, such as images and networks, has the words of the policy, because it is compared with the same plan.
 - **`instance` has every part that the policy knows,** also profiles, config keys and device types. Otherwise a create could be approved automatically although it has a part that the owner never saw.
 - **`limits` are the most for one instance.** Less is always inside.
-- **It cannot list** a restricted setting, a restricted device or a host path. ExOS refuses such a normal.
+- **It cannot list** a restricted setting, a restricted device or a host path. ExOS refuses such a normal. For a path there is no field, and no list takes one. Which settings are restricted, ExOS core knows only from the plan of a request, because the provider classifies them.
 - At most 64 items in each list and 16 KiB in all.
 
 ### 2. The record
@@ -60,7 +60,9 @@ ExOS cannot compare with an earlier approval. Its preview is sealed for the gate
 | --- | --- |
 | One revision of a normal | `active` → `replaced`; `active` → `withdrawn` |
 
-- **The journal is the source.** Setting a normal is an entry of the kind `normal`. The table is a projection of these entries, as for executions and approvals. It changes only through Eventful in the transaction that writes the entry, and there is no table of events. Replay restores it. When old entries are removed, the snapshot keeps the active revisions.
+- **The journal is the source.** Setting a normal is an entry of the kind `normal`. The table is a projection of these entries, as for executions and approvals. It changes only through Eventful in the transaction that writes the entry, and there is no table of events. Replay restores it.
+- **When old entries are removed, the snapshot keeps the active revisions.** The last entry that a normal has in the removed part stays whole, as a marker that the digest of the snapshot covers. So a gateway that acknowledges a removal has to compute it too. If that last entry is a withdrawal, it stays as well, because of the number.
+- **A revision never gets its number twice,** also after a withdrawal: the next normal of the same key counts on. So a revision in an approval always means the same limits. `base_revision` is 0 whenever none is active.
 - **A value that the entry has in a field of its own is not in the metadata too.** The entry has the target and the namespace of the normal in its fields `target` and `namespace`. The metadata has the rest of the document. Replay, and everyone else who reads the entry, puts the two back from there and gets the whole document of decision 1.
 
   | Value of the document | Where the entry has it |
@@ -70,6 +72,7 @@ ExOS cannot compare with an earlier approval. Its preview is sealed for the gate
   | `format`, `operation`, `revision`, `instance`, `namespace_total` | In the metadata |
 
   An entry that ends a normal follows the same rule. It has the agent, the operation and the revision, and no limits.
+- **Beside the document** the metadata has `event`, which is `set` or `withdrawn`. An entry that sets a normal also has `normal_id`, the ID of its row, and `execution_id` if it came with a decision. ExOS refuses any other key. One entry sets the new revision and replaces the one before.
 - **The digest is always that of the whole document,** with `target` and `namespace`, and never of the metadata. It is the SHA-256 of `exos-normal/1`, a zero byte and the document as canonical JSON. So the digest in a preview, in an approval and after a replay is the same. The comparison with a plan uses the values of the whole document too.
 - **The entry names who set it,** always a person who may, and the execution if it came with a decision.
 - **It has no passwords.** It lists the names of settings and never a value other than the three amounts.

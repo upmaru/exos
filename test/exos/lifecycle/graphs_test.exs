@@ -4,6 +4,7 @@ defmodule ExOS.Lifecycle.GraphsTest do
   alias ExOS.Capability.Approval
   alias ExOS.Executions.Execution
   alias ExOS.Lifecycle
+  alias ExOS.Normals.Normal
   alias ExOS.Policy.Installation
 
   @graphs %{
@@ -33,7 +34,8 @@ defmodule ExOS.Lifecycle.GraphsTest do
       {"pending", "deny", "denied"},
       {"pending", "expire", "expired"}
     ],
-    Installation => [{"active", "end", "ended"}]
+    Installation => [{"active", "end", "ended"}],
+    Normal => [{"active", "replace", "replaced"}, {"active", "withdraw", "withdrawn"}]
   }
 
   # What the entries in a journal say, with every outcome code that ExOS writes.
@@ -66,6 +68,11 @@ defmodule ExOS.Lifecycle.GraphsTest do
       {"approval_decided", %{"decision" => "deny"}, "denied"},
       {"approval_expired", %{}, "expired"},
       {"capability_intent", %{}, "consumed"}
+    ],
+    # The revision that was active before the entry.
+    Normal => [
+      {"normal", %{"event" => "set"}, "replaced"},
+      {"normal", %{"event" => "withdrawn"}, "withdrawn"}
     ]
   }
 
@@ -155,7 +162,8 @@ defmodule ExOS.Lifecycle.GraphsTest do
     final = [
       {Execution, ~w(succeeded denied failed not_submitted)},
       {Approval, ~w(denied expired consumed)},
-      {Installation, ~w(ended)}
+      {Installation, ~w(ended)},
+      {Normal, ~w(replaced withdrawn)}
     ]
 
     for {schema, states} <- final, state <- states, {_, name, _} <- @graphs[schema] do

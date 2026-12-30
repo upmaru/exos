@@ -12,7 +12,8 @@ defmodule ExOS.Journal.Cut do
 
   A cut never separates entries that belong together, and never includes an execution
   or a local call that is unfinished or indeterminate. One whose outcome was corrected
-  later can go with that correction. A cut also never includes an admission whose request
+  later can go with that correction. The entry of an active normal can go, because its
+  marker keeps it. A cut also never includes an admission whose request
   could still be delivered. What it may include by age is the caller's decision.
   """
 
@@ -25,6 +26,7 @@ defmodule ExOS.Journal.Cut do
   alias ExOS.Executions.Execution
   alias ExOS.Gateway.{Keys, Seed}
   alias ExOS.Journal.{AssertionUse, Checkpoint, Content, Entry, Marker, Writer}
+  alias ExOS.Normals.Normal
 
   @genesis String.duplicate("0", 64)
   @maintenance [start_within: 5_000, timeout: 600_000]
@@ -176,21 +178,18 @@ defmodule ExOS.Journal.Cut do
         where: e.sequence > ^base.sequence and e.sequence <= ^sequence,
         order_by: e.sequence
 
-    start = {{base.sequence, base.entry_hash}, base.snapshot_sha256, []}
-
-    {{^sequence, hash}, digest, markers} =
+    {{^sequence, hash}, markers} =
       entries
       |> Repo.stream(max_rows: 256)
-      |> Enum.reduce(start, fn entry, {link, digest, markers} ->
+      |> Enum.reduce({{base.sequence, base.entry_hash}, []}, fn entry, {link, markers} ->
         link = Journal.follow!(entry, link)
-
-        case Marker.from_document(Journal.document(entry)) do
-          nil -> {link, digest, markers}
-          marker -> {link, Marker.digest(marker, digest), [marker | markers]}
-        end
+        marker = Marker.from_document(Journal.document(entry))
+        {link, if(marker, do: [marker | markers], else: markers)}
       end)
 
-    %{sequence: sequence, entry_hash: hash, digest: digest, markers: Enum.reverse(markers)}
+    markers = markers |> Enum.reverse() |> Marker.kept()
+    digest = Enum.reduce(markers, base.snapshot_sha256, &Marker.digest/2)
+    %{sequence: sequence, entry_hash: hash, digest: digest, markers: markers}
   end
 
   defp exact(sequence, state) do
@@ -348,6 +347,8 @@ defmodule ExOS.Journal.Cut do
     true = markers(base) == cut.digest
     Repo.delete_all(from a in Approval, where: a.request_sequence <= ^cut.sequence)
     Repo.delete_all(from x in Execution, where: x.journal_sequence <= ^cut.sequence)
+    # An active normal stays. Its marker has its entry.
+    Repo.delete_all(from n in Normal, where: n.ended_sequence <= ^cut.sequence)
     count = cut.sequence - cut.base
     {^count, _} = Repo.delete_all(from e in Entry, where: e.sequence <= ^cut.sequence)
     :ok

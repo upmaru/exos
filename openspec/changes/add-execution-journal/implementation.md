@@ -44,7 +44,7 @@ A gateway passes the manifest, its own saved checkpoint and all entries since th
 
 `Cut.prune/4` requires that signature from a currently provisioned gateway key. It verifies the prefix again, then removes it in the transaction that appends the `entries_pruned` record. The manifest and acknowledgement stay in `journal_cuts`. Database triggers refuse to delete any entry that no recorded cut covers.
 
-**Snapshot.** No execution or approval spans a cut, so the snapshot holds only what must outlive the entries: used dispatch IDs, refusal keys and reader key changes ([Marker](../../../lib/exos/journal/marker.ex)). A repeated dispatch gets `dispatch_conflict`. Startup and rebuild check the markers against the acknowledged digest and the chained record, and stop with `snapshot_mismatch` if they differ.
+**Snapshot.** No execution or approval spans a cut, so the snapshot holds only what must outlive the entries: used dispatch IDs, refusal keys, reader key changes and the last entry of each [approved normal](../add-approved-normals/design.md#2-the-record) ([Marker](../../../lib/exos/journal/marker.ex)). A repeated dispatch gets `dispatch_conflict`. Startup and rebuild check the markers against the acknowledged digest and the chained record, and stop with `snapshot_mismatch` if they differ.
 
 A reader whose checkpoint is older than a cut, and that did not accept its manifest, gets `incomplete_proof`. It must report unverifiable history.
 

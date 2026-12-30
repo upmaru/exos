@@ -23,6 +23,8 @@ defmodule ExOS.Repo.Migrations.CreateJournalCuts do
       add :gateway, :text
       add :key, :text
       add :code, :text
+      # The whole entry, of what is still in force after it was removed.
+      add :document, :text
     end
 
     create unique_index(:journal_markers, [:sequence])
