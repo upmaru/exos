@@ -49,7 +49,7 @@
 - **The namespace is the key,** as in the policy, the execution and the journal. So another provider can use normals without a new record. The operation's contract says which input it is. What a normal limits, such as images and networks, has the words of the policy, because it is compared with the same plan.
 - **`instance` has every part that the policy knows,** also profiles, config keys and device types. Otherwise a create could be approved automatically although it has a part that the owner never saw.
 - **`limits` are the most for one instance.** Less is always inside.
-- **It cannot list** a restricted setting, a restricted device or a host path. ExOS refuses such a normal. For a path there is no field, and no list takes one. Which settings are restricted, ExOS core knows only from the plan of a request, because the provider classifies them.
+- **It cannot list** a restricted setting, a restricted device or a host path. ExOS refuses such a normal. For a path there is no field, and no list takes one. Which settings are restricted, ExOS core knows only from the plan of a request, because the provider classifies them. `PUT /normals` has no plan, so there a normal can come to list one. That permits nothing: a restricted setting always asks, also if the normal lists it (decision 3).
 - At most 64 items in each list and 16 KiB in all.
 
 ### 2. The record
