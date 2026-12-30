@@ -358,7 +358,7 @@ A namespace is the part of the target that an operation acts in. For Incus it is
 - **The field is a string at the top level of the input**, with exactly `"type": "string"`.
 - **`null` says that a read has none.** A grant then allows it whatever its `namespaces` say. Every other operation needs a namespace.
 - **An input `project` has to be the declared field.** Core also refuses a call with an input `project` that the contract does not declare. It cannot see such a mistake for a field with another name, so whoever reviews a provider has to look at it.
-- **The `effects` of a plan name the namespace under the same field.** A plan for another one than the input names is not used.
+- **The `effects` of a plan name the namespace under the same field.** A plan for another one than the input names is not used. So the field of a write cannot be called `image`, `instance_type`, `profiles`, `networks`, `config`, `devices` or `limits`, which the `effects` already use.
 
 A contract that breaks a rule, or declares nothing, cannot be packaged, and core does not activate its provider.
 

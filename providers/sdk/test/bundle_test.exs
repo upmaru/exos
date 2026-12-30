@@ -121,6 +121,14 @@ defmodule ExOS.Provider.BundleTest do
     # Only a read can have none.
     assert {:ok, _} = build.("thing_get", %{"site" => text}, nil)
     assert {:error, :invalid_namespace} = build.("thing_create", %{"site" => text}, nil)
+
+    # The effects of a plan use these names for something else.
+    for field <- ~w(image instance_type profiles networks config devices limits) do
+      assert {:ok, _} = build.("thing_get", %{field => text}, field)
+
+      assert {field, {:error, :invalid_namespace}} ==
+               {field, build.("thing_create", %{field => text}, field)}
+    end
   end
 
   test "a destructive operation cannot be marked as read-only" do

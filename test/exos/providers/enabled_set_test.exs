@@ -180,8 +180,11 @@ defmodule ExOS.Providers.EnabledSetTest do
       assert {:ok, bundle} = load.(read.(input.(%{"site" => text}, nil)))
       assert bundle.contracts["thing_get"].namespace_field == nil
 
-      # A write has to have one.
-      refused = [write.(input.(%{"site" => text}, nil))]
+      # A write has to have one, and not under a name that the effects of a plan use.
+      used = ~w(image instance_type profiles networks config devices limits)
+      for field <- used, do: assert({:ok, _} = load.(read.(input.(%{field => text}, field))))
+      refused = for field <- used, do: write.(input.(%{field => text}, field))
+      refused = [write.(input.(%{"site" => text}, nil)) | refused]
 
       refused =
         refused ++

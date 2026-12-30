@@ -16,7 +16,9 @@ defmodule ExOS.Provider.Bundle do
   Each operation says with `x-exos-namespace` which field of its input is the namespace,
   the part of the target that the policy decides on: the name of a string property at the
   top level, or `null` for none. Only a read can have none. An operation with the property
-  `project` must declare that one.
+  `project` must declare that one. The field of a write cannot be called `image`,
+  `instance_type`, `profiles`, `networks`, `config`, `devices` or `limits`, because the
+  `effects` of its plan already use these names.
   """
   alias ExOS.Provider
   alias TamaDEX.{Cassette, Profile}
@@ -27,6 +29,9 @@ defmodule ExOS.Provider.Bundle do
   @effects "x-exos-effects"
   @namespace "x-exos-namespace"
   @max_read 262_144
+
+  # The `effects` of a plan have the namespace under its own field, beside these.
+  @effect_fields ~w(image instance_type profiles networks config devices limits)
 
   @enforce_keys [:manifest, :operations]
   defstruct [:manifest, :operations]
@@ -141,13 +146,15 @@ defmodule ExOS.Provider.Bundle do
   defp namespace?(%{extensions: %{@namespace => field} = extensions} = operation) do
     case operation.input_schema["properties"] do
       %{"project" => _} when field != "project" -> false
-      _ when is_nil(field) -> is_map_key(extensions, @effects)
-      %{^field => %{"type" => "string"}} -> true
+      _ when is_nil(field) -> read?(extensions)
+      %{^field => %{"type" => "string"}} -> read?(extensions) or field not in @effect_fields
       _ -> false
     end
   end
 
   defp namespace?(_), do: false
+
+  defp read?(extensions), do: is_map_key(extensions, @effects)
 
   # The largest result of a read, or nil for an operation that needs a plan.
   defp max_read(%{extensions: %{@effects => "read_only"}, bounds: bounds}),

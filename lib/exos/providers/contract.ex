@@ -10,6 +10,7 @@ defmodule ExOS.Providers.Contract do
     * A read declares its largest result, up to 256 KiB.
     * Every operation declares with `x-exos-namespace` which field of its input is the
       namespace that the policy decides with, or `null` for none. Only a read can have none.
+      That of a write cannot have the name of another part of a plan's `effects`.
   """
   alias ExOS.Capability
   alias ExOS.Providers.Schema
@@ -18,6 +19,9 @@ defmodule ExOS.Providers.Contract do
 
   # For every input, and for the result of an operation that declares no size.
   @max_value 65_536
+
+  # The `effects` of a plan have the namespace under its own field, beside these.
+  @effect_fields ~w(image instance_type profiles networks config devices limits)
 
   @enforce_keys [
     :operation_id,
@@ -132,7 +136,7 @@ defmodule ExOS.Providers.Contract do
   # A missing declaration is an error too, not an operation without a namespace.
   defp namespace(%{extensions: %{"x-exos-namespace" => field}} = operation, effects) do
     if Capability.namespace_field?(field, operation.input_schema) and
-         (is_binary(field) or effects == :read_only),
+         (effects == :read_only or (is_binary(field) and field not in @effect_fields)),
        do: {:ok, field},
        else: :error
   end
