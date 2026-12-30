@@ -236,12 +236,16 @@ pkgs.testers.runNixOSTest {
             f" ${pkgs.curl}/bin/curl -skv --http1.1 --cert {run}/pair/client.crt --key {run}/pair/client.key"
             f" '${enabled.url}/1.0/operations/{operation}/wait?timeout=-1&project=agents'"
         )
-        machine.wait_until_succeeds(f"grep '^> GET' /root/{name}.log", timeout=60)
+        # Incus has both requests, this one and the provider's own.
+        for timeout in ["", "-v"]:
+            machine.wait_until_succeeds(
+                f"grep 'operations/{operation}/wait' /root/requests | grep {timeout} -e 'timeout=-1'", timeout=60
+            )
         t.assertTrue(running(operation))
         return operation
 
     def thaw(name, operation):
-        """Lets the create end, and checks that nobody who waited for it was cut off."""
+        """Lets the create end, and returns its receipt. Nobody who waited for it was cut off."""
         t.assertTrue(running(operation))
         machine.succeed(f"systemctl is-active wait-{name}", "fsfreeze -u /slow")
         machine.wait_until_succeeds(f"grep -q metadata /root/{name}.json", timeout=60)
@@ -249,10 +253,14 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(waited["metadata"]["status"], "Success")
         # From here on only the provider knows how it ended.
         machine.wait_until_fails(f"incus query '/1.0/operations/{operation}?project=agents'", timeout=60)
+        machine.succeed(f"incus query '/1.0/instances/{name}?project=agents'")
         ended = receipt(name)
+        t.assertEqual(ended["native_ref"]["operation_id"], operation)
+        return ended
+
+    def completed(ended):
         t.assertEqual((ended["stage"], ended["error"]), ("completed", None))
         t.assertEqual(ended["result"]["status"], "completed")
-        machine.succeed(f"incus query '/1.0/instances/{name}?project=agents'")
 
     def wait_for_provider(fingerprint):
         """Waits until the running provider has the certificate with this fingerprint."""
@@ -400,6 +408,8 @@ pkgs.testers.runNixOSTest {
             "truncate -s 512M /slow.img && mkfs.ext4 -q /slow.img && mkdir /slow && mount -o loop /slow.img /slow",
             "mkdir /slow/pool && incus storage create slow dir source=/slow/pool",
             "incus project create more -c restricted=true",
+            "systemd-run --unit=requests -p Environment=HOME=/root -p StandardOutput=file:/root/requests"
+            " /run/current-system/sw/bin/incus monitor --type=logging --format=json",
         )
         for project in ["agents", "open", "default"]:
             machine.succeed(
@@ -534,11 +544,11 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(status()["state"], "ready")
         for project in ["agents", "more"]:
             t.assertIn("result", instances(project))
-        thaw("adding", operation)
+        completed(thaw("adding", operation))
         t.assertEqual((show("exos-incus", "MainPID"), show("exos-incus", "NRestarts")), (before, "0"))
         t.assertEqual(status()["certificate"]["fingerprint"], fingerprint)
 
-    with subtest("A create that Incus accepted is followed after its project was closed"):
+    with subtest("A create that Incus accepted ends after its project was closed, and the provider sees it"):
         late = plan("late")
         operation = start_create("closing")
         t.assertEqual(hand_over(revision=10, generation=5, projects=["more"])["projects"], ["more"])
@@ -546,11 +556,20 @@ pkgs.testers.runNixOSTest {
         # One that was admitted before and arrives now is not sent.
         refused = ask("submissions", *late)["receipt"]
         t.assertEqual((refused["stage"], refused["error"]["kind"]), ("not_submitted", "project_not_allowed"))
-        # The provider that follows it may also be another run.
+        # The request with which the provider waits is older than the change, and stays.
+        completed(thaw("closing", operation))
+        machine.fail("incus query '/1.0/instances/late?project=agents'")
+
+    with subtest("A provider that asks again after the project was closed does not learn the end"):
+        t.assertEqual(hand_over(revision=11, generation=5, projects=["agents"])["projects"], ["agents"])
+        operation = start_create("unseen")
+        t.assertEqual(hand_over(revision=12, generation=5, projects=["more"])["projects"], ["more"])
+        t.assertEqual(request("GET", f"/1.0/operations/{operation}/wait?timeout=0&project=agents")[0], 403)
         machine.succeed("systemctl restart exos-incus")
         wait_for_provider(fingerprint)
-        thaw("closing", operation)
-        machine.fail("incus query '/1.0/instances/late?project=agents'")
+        # The instance is there. The receipt does not claim that, and names the operation.
+        ended = thaw("unseen", operation)
+        t.assertEqual((ended["stage"], ended["error"]["kind"]), ("indeterminate", "unknown_outcome"))
 
     with subtest("Root can take ExOS off this Incus"):
         machine.fail("exos-incus-access")

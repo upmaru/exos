@@ -29,7 +29,7 @@ Accepted as recommended with the merge:
 | On the Unix socket of Incus everybody is an administrator | Incus `internal/server/auth/driver_tls.go` |
 | A restricted certificate without a project can use no project. It still sees the names of certificates, networks and storage pools, but no image and no profile, also none of `default` | the same, and task 3.2 |
 | **A restricted client cannot change its projects, its name or its restriction.** It can exchange its own certificate for another one in the same entry, and change the description. Incus also means to let it delete the entry, but 7.0.2 refuses that with 403, because it checks a condition the wrong way round. Nothing here depends on that | Incus `cmd/incusd/certificates.go`, and task 3.2 |
-| A changed list of projects holds from the next request on. An accepted operation can still be followed, because that needs a trusted certificate and no project | Incus `certificates.go`, `operations.go` |
+| A changed list of projects holds from the next request on. **That includes the request that waits for an accepted operation**: Incus 7.0.2 refuses it with 403 once its project is off the certificate, and 7.0.1 did not. A request that waits already stays until its own time is over. The create itself runs on, because Incus cannot cancel one | Incus `certificates.go`, `operations.go`, and task 3.2 |
 | Incus refuses a list with a project that does not exist, takes a deleted project off, and follows a renamed one | Incus `certificates.go`, `internal/server/db/cluster/schema.go` |
 | In a cluster all members share one list of certificates. A change on one is passed on to the others that are up | Incus `certificates.go` |
 | ExOS verifies signed policies as ML-DSA-65 over `"exos-policy/1"`, a zero byte and the exact bytes | [`docs/deployment-policy.md`](../../../docs/deployment-policy.md) |
@@ -211,7 +211,9 @@ A list with a higher generation replaces the certificate, also a damaged, exchan
 
 A start of the machine has the same order: the entry is right first, and then the provider may start. So one comparison with Incus does all of it, and an interrupted one is just repeated.
 
-A stop at any point is finished at the next start. The same list again changes nothing, so a lost answer does no harm. A create that is running ends as `indeterminate` only if the provider misses its end while it restarts, as [today](../../../docs/incus-provider.md#outcome-of-a-create).
+A stop at any point is finished at the next start. The same list again changes nothing, so a lost answer does no harm. A create that is running ends as `indeterminate` only if the provider misses its end while it restarts, as [today](../../../docs/incus-provider.md#outcome-of-a-create), or if the same list also closes its project.
+
+**A create that runs while its project is closed.** Incus finishes it. The provider learns the end only from a request that waited at Incus before the change, and one waits for up to a minute. If the create takes longer, or the provider restarts, Incus refuses each further question. The receipt then ends as `indeterminate` with the operation as its reference, although the instance may be there. That is true and claims nothing false, so the program does not wait for running creates: closing a project has to hold at once.
 
 **A restored backup with an old certificate** has a lower generation than the next list, so it is replaced with that list. Before it, the certificate covers nothing.
 
