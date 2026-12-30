@@ -157,9 +157,17 @@ Every other move is refused, and the file stays as it is. A record that these mo
 
 The states have to be stored. Incus alone cannot tell an entry that was never added, because a run was interrupted, from one that somebody removed. The program adds the first again and not the second.
 
-**This record does not use Eventful, as an exception for this program only.** Elsewhere in ExOS a stored state changes [only through Eventful](../adopt-eventful-state-machines/design.md#1-the-rule), with an entry in the journal. Eventful needs a database. That would bring Ecto and a native SQLite library into the one program with administrator's access to Incus. And there is no journal here to write to, because the program never calls core. This is no example for other records.
+**This record does not use Eventful, as an exception for this program only.** The owner accepted it on 30 December 2026. Elsewhere in ExOS a stored state changes [only through Eventful](../adopt-eventful-state-machines/design.md#1-the-rule), with an entry in the journal. Eventful needs a database. That would bring Ecto and a native SQLite library into the one program with administrator's access to Incus. And there is no journal here to write to, because the program never calls core. This is no example for other records.
 
 **Why it makes a new pair if there is none.** The key proves no history. Incus only has to learn the new one. A damaged file is different: something wrote there, and the owner should know. If the disk of the directory is missing, the host must not start the program, as for the [checkpoint key](../../../docs/gateway-access.md#provision-the-checkpoint-key).
+
+**Out of a damaged state** leads a list with a higher generation, and nothing else.
+
+- If the record is whole, that is an ordinary replacement.
+- If the record cannot be read, the program removes the entries whose names it knows from the directories, then the record and the pairs, and starts over. The generation has to be higher than every one in the names of the directories. If there are none, it has to be higher than that of the first list that arrived with the damage.
+- A state directory that others can use is for root to repair. Nothing in it is changed.
+
+If the disk takes nothing, a list still counts until the next start of the machine, so that it can close a project. If it asks for a higher generation, the old certificate covers nothing, and the reason is `state_damaged`.
 
 If everything is gone, the program no longer knows its old entry. It cannot guess, so the old entry stays until a list names its fingerprint in `revoked`. A host that keeps the fingerprints it has seen, as Macus will, sends that with the next list.
 
@@ -176,12 +184,17 @@ The key is never in a log, an answer, an argument or an environment variable. sy
 | It finds | It does |
 | --- | --- |
 | A project left out before is now restricted, or one in force no longer is | Covers it, or takes it off |
-| Another list of projects, another name, or `restricted` is off | Puts it back, and reports when and what |
+| Another list of projects, another name, or `restricted` is off | Puts it back, and reports when and what. Of several it reports the most serious: `restricted`, then `name`, then `projects` |
+| Another type than `client` | Puts it back, and reports `restricted`, because Incus restricts only this type |
+| A project was deleted | Reports it as `missing`. Incus takes it off itself, so that is no change by hand |
 | A project was renamed | Takes the new name off, because nobody opened it, and reports the old one as `missing` |
 | The entry is gone, and Incus had accepted it | Refuses with `entry_removed`. It does not add it again: somebody may have wanted to stop ExOS |
 | Its name with another certificate | Removes the entry, because somebody else has that key, and refuses with `entry_exchanged` |
 | Incus serves another certificate than before | Passes the new fingerprint on, and the provider restarts |
-| Incus does not answer | Reports `incus_unavailable`, and tries again |
+| Incus does not answer | Reports `incus_unavailable`, and tries again after five seconds |
+| The seed cannot be read, or has no key of the gateway | Takes all projects off, and reports `no_authority`. Without a key nobody can close a project with a list |
+
+After a restart of the program alone it does not know what it had set before. So it puts a changed list of projects back without a report.
 
 `state_damaged`, `entry_removed`, `entry_exchanged` and an expired certificate stay until a list with a higher generation arrives. Every other refusal ends by itself when its cause is gone.
 
@@ -193,21 +206,23 @@ A list with a higher generation replaces the certificate, also a damaged, exchan
 2. Add its entry to Incus without a project, under a new ID, and note it as `accepted`.
 3. Remove the old entry. From here on the old key is worthless.
 4. Delete the old files, and then forget the old pair.
-5. Write the file for the provider, which restarts.
-6. Cover the projects of the list.
+5. Cover the projects of the list.
+6. Check [the listener](#8-the-listener-of-incus) and write the file for the provider, which restarts. The file of the old pair was removed before step 3.
+
+A start of the machine has the same order: the entry is right first, and then the provider may start. So one comparison with Incus does all of it, and an interrupted one is just repeated.
 
 A stop at any point is finished at the next start. The same list again changes nothing, so a lost answer does no harm. A create that is running ends as `indeterminate` only if the provider misses its end while it restarts, as [today](../../../docs/incus-provider.md#outcome-of-a-create).
 
 **A restored backup with an old certificate** has a lower generation than the next list, so it is replaced with that list. Before it, the certificate covers nothing.
 
-**Removing.** An empty list closes everything. `exos-incus-access remove`, run by root when ExOS leaves a machine, removes the entry and then the files. It asks nobody and needs no list, because it only takes away.
+**Removing.** An empty list closes everything. `exos-incus-access remove`, run by root when ExOS leaves a machine, removes the entry and then the files. It asks nobody and needs no list, because it only takes away. While the program runs it refuses, because that would make a new certificate for the list that it has. If Incus does not answer, the files stay, because only they say which entry it is.
 
 ### 8. The listener of Incus
 
 The host sets it up, because on a machine whose Incus was there first the address belongs to somebody else. The program gets the URL as a setting. Before the provider may start, it
 
 - compares `core.https_address` of Incus with the URL, and reports `listener_conflict` if Incus is set to listen elsewhere,
-- connects once and compares the certificate it is shown with the one that Incus names on the Unix socket. If they differ, another program sits there. That, or no answer, is `listener_unavailable`.
+- connects once and compares the certificate it is shown with the one that Incus names on the Unix socket. If they differ, another program sits there. That, or no answer, is `listener_unavailable`. If nobody answers, a provider that runs already keeps its file, because it checks the certificate itself. In the other cases the file is removed.
 
 A loopback address is the recommendation. Whoever has a copy of the key can then use it only on that machine.
 
@@ -216,7 +231,7 @@ A loopback address is the recommendation. Whoever has a copy of the key can then
 `services.exos.incusAccess` has these options: `enable`, `package`, `url`, `socket` (the Unix socket of Incus), `stateDirectory`, and `authority`, which is now only the ID of a gateway in the seed.
 
 - The program starts after Incus and only if the seed exists.
-- When a certificate is ready, it writes `/run/exos-incus-access/provider.json` with the URL and the fingerprint of Incus. The unit of `exos-incus` starts when this file appears and restarts when it changes.
+- When a certificate is ready, it writes `/run/exos-incus-access/provider.json` with the URL and the fingerprint of Incus. `pair` beside it is a link to the directory with `client.crt` and `client.key`. The file is removed before the link changes and is written after it. The unit of `exos-incus` starts when this file appears and restarts when it changes.
 - **The provider gets this file and the current pair as credentials of its unit.** systemd reads them as root, so the user of the provider needs no access to either directory. The provider reads address and fingerprint from there, instead of the two variables of today.
 - **ExOS core does not depend on it.** If the program or the provider is off, core, other providers, Incus and all workloads run on.
 

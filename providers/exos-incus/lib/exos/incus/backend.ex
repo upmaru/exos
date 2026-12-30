@@ -105,10 +105,13 @@ defmodule ExOS.Incus.Backend do
   defp covered(_, _),
     do: refuse("project_not_allowed", "the provider's certificate covers no project")
 
-  # The spellings of true in Incus configuration.
+  # The values that Incus itself takes for true.
   defp restricted_project(%{"config" => %{"restricted" => value}})
-       when value in ["true", "1", "yes", "on"],
-       do: :ok
+       when is_binary(value) do
+    if String.downcase(value) in ["true", "1", "yes", "on"],
+      do: :ok,
+      else: restricted_project(nil)
+  end
 
   defp restricted_project(_),
     do: refuse("unrestricted_project", "the project is not an Incus restricted project")

@@ -56,4 +56,13 @@ defmodule ExOS.IncusAccess.Lists do
     {:ok, signature} = MLDSA65.sign(private, domain <> <<0>> <> payload)
     AccessList.encode(payload, signature)
   end
+
+  @doc "A private key as bytes, as hex, as a list of numbers, and each line of its file."
+  def secrets(pem) do
+    [{_, der, _}] = :public_key.pem_decode(pem)
+    raw = elem(:public_key.der_decode(:ECPrivateKey, der), 2)
+    lines = pem |> String.split("\n") |> Enum.filter(&(byte_size(&1) == 64))
+    numbers = raw |> :binary.bin_to_list() |> inspect(limit: :infinity) |> String.slice(1..60)
+    [raw, Base.encode16(raw), Base.encode16(raw, case: :lower), numbers | lines]
+  end
 end

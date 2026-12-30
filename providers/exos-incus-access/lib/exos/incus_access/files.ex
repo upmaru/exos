@@ -57,6 +57,25 @@ defmodule ExOS.IncusAccess.Files do
     with :ok <- result, do: closed
   end
 
+  @doc """
+  Puts a file with mode 0600 in the place of another one, or of none. It is not flushed, so
+  this is only for `/run`.
+  """
+  @spec replace(Path.t(), binary()) :: :ok | {:error, atom()}
+  def replace(path, content) do
+    draft = path <> ".new"
+
+    with :ok <- discard(draft),
+         :ok <- File.touch(draft),
+         :ok <- File.chmod(draft, 0o600),
+         :ok <- File.write(draft, content),
+         do: File.rename(draft, path)
+  end
+
+  @doc "Removes a file that may be gone already."
+  @spec discard(Path.t()) :: :ok | {:error, atom()}
+  def discard(path), do: with({:error, :enoent} <- File.rm(path), do: :ok)
+
   @doc "Reads a regular file of at most 64 KiB with exactly this mode and owner."
   @spec read(Path.t(), non_neg_integer(), owner()) :: {:ok, binary()} | {:error, atom()}
   def read(path, mode, owner) do
