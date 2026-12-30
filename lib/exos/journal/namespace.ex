@@ -19,7 +19,10 @@ defmodule ExOS.Journal.Namespace do
   @spec name?(term()) :: boolean()
   def name?(name), do: is_binary(name) and Regex.match?(@name, name)
 
-  @doc "Whether an entry with these attributes may be written. The reason never has the name."
+  @doc """
+  Whether an entry with these attributes may be written. The metadata is the stored one, with
+  strings as keys. The reason never has the name.
+  """
   @spec check(map()) :: :ok | {:error, String.t()}
   def check(attrs) do
     metadata = attrs[:metadata] || %{}

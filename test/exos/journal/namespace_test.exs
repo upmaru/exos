@@ -152,6 +152,14 @@ defmodule ExOS.Journal.NamespaceTest do
       end
     end
 
+    test "also if the keys of its metadata are atoms, which are stored as strings" do
+      opened = %{kind: "policy", metadata: %{event: "namespace_opened"}}
+      assert refused(opened) =~ "it has no namespace"
+      assert refused(%{metadata: %{namespace: "web"}}) =~ "its metadata has a namespace"
+      assert refused(%{namespace: "web", metadata: %{namespace_unknown: true}}) =~ "unknown"
+      assert {:ok, _} = Journal.append(attrs(Map.put(opened, :namespace, "web")))
+    end
+
     # Returns the log. The first entry of the write is a good one.
     defp refused(more) do
       before = Repo.all(Entry)

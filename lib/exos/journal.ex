@@ -427,18 +427,21 @@ defmodule ExOS.Journal do
   end
 
   defp insert_row(attrs, now) do
-    case Namespace.check(attrs) do
-      :ok ->
-        chain(attrs, now)
+    with {:ok, metadata} <- CanonicalJSON.encode(Map.get(attrs, :metadata, %{})) do
+      # The check sees what is stored, where every key is a string.
+      case Namespace.check(Map.put(attrs, :metadata, Jason.decode!(metadata))) do
+        :ok ->
+          chain(attrs, metadata, now)
 
-      {:error, reason} ->
-        # The name itself can be anything that a caller sent.
-        Logger.error("Journal entry of the kind #{attrs.kind} refused: #{reason}")
-        {:error, :journal_unavailable}
+        {:error, reason} ->
+          # The name itself can be anything that a caller sent.
+          Logger.error("Journal entry of the kind #{attrs.kind} refused: #{reason}")
+          {:error, :journal_unavailable}
+      end
     end
   end
 
-  defp chain(attrs, now) do
+  defp chain(attrs, metadata, now) do
     {sequence, previous_hash} =
       case Repo.one(
              from(e in Entry,
@@ -451,28 +454,26 @@ defmodule ExOS.Journal do
         {sequence, hash} -> {sequence + 1, hash}
       end
 
-    with {:ok, metadata} <- CanonicalJSON.encode(Map.get(attrs, :metadata, %{})) do
-      entry = %Entry{
-        sequence: sequence,
-        recorded_at: now,
-        kind: Map.fetch!(attrs, :kind),
-        target: attrs[:target],
-        namespace: attrs[:namespace],
-        principal: attrs[:principal],
-        gateway: attrs[:gateway],
-        metadata: metadata,
-        content_sha256: attrs[:content_sha256],
-        previous_hash: previous_hash
-      }
+    entry = %Entry{
+      sequence: sequence,
+      recorded_at: now,
+      kind: Map.fetch!(attrs, :kind),
+      target: attrs[:target],
+      namespace: attrs[:namespace],
+      principal: attrs[:principal],
+      gateway: attrs[:gateway],
+      metadata: metadata,
+      content_sha256: attrs[:content_sha256],
+      previous_hash: previous_hash
+    }
 
-      persisted = %{entry | entry_hash: hash(entry)}
+    persisted = %{entry | entry_hash: hash(entry)}
 
-      with {:ok, inserted} <- Repo.insert(persisted) do
-        # An SQLite BEFORE INSERT trigger can silently ignore a write.
-        # Never return a receipt or signature for a missing journal row.
-        ^inserted = Repo.get!(Entry, sequence)
-        {:ok, inserted}
-      end
+    with {:ok, inserted} <- Repo.insert(persisted) do
+      # An SQLite BEFORE INSERT trigger can silently ignore a write.
+      # Never return a receipt or signature for a missing journal row.
+      ^inserted = Repo.get!(Entry, sequence)
+      {:ok, inserted}
     end
   end
 
