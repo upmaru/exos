@@ -753,7 +753,7 @@ defmodule ExOS.Policy.DeliveryTest do
               ] do
             deliver(context.document, bytes)
             restart(options(context))
-            for mark <- ["marked", "beef"], do: refute(File.read!(context.report) =~ mark)
+            for mark <- ["marked", "beefbeef"], do: refute(File.read!(context.report) =~ mark)
           end
 
           refuse_entries()
@@ -765,7 +765,8 @@ defmodule ExOS.Policy.DeliveryTest do
 
       assert log =~ "The delivered policy document is active"
       assert log =~ "The delivered policy document is refused (policy_malformed)"
-      for mark <- ["marked", "beef"], do: refute(log =~ mark)
+      # Four letters would also be in one of its random hashes now and then.
+      for mark <- ["marked", "beefbeef"], do: refute(log =~ mark)
     end
   end
 end
