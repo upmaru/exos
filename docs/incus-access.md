@@ -101,7 +101,7 @@ sudo curl --silent --unix-socket /run/exos-incus-access/control.sock http://exos
 | `certificate` | `fingerprint`, `generation` and `not_after` |
 | `projects` | The projects in force |
 | `skipped` | Projects of the list that are left out, each with `project` and `reason` |
-| `corrected` | `at` and `kind` of the last change by hand that was put back: `projects`, `name` or `restricted` |
+| `corrected` | `at` and `kind` of the last change by hand that was put back: `projects`, `name` or `restricted`. A renamed project counts as one of `projects` |
 
 Names of projects and the fingerprint are not for agents.
 
@@ -153,7 +153,7 @@ The program looks again once a minute.
 | Taken over | Can still | Cannot |
 | --- | --- | --- |
 | **ExOS core** | Have the provider make instances in every project on the list and read all instances there, without an approval and whatever the policy says. Write false entries into the journal | Stop, delete or run commands in an instance, because the provider has no such operation. Reach another project. Change the list |
-| **`exos-incus`** | Everything that Incus allows in the projects on the list: make, change, stop and delete instances, run commands in them, read their settings with the passwords in them. Report false results. Copy the key, and use it from wherever the listener can be reached. Exchange or delete its certificate in Incus | Reach another project, or make an instance with more rights than a restricted project allows. Change the list |
+| **`exos-incus`** | Everything that Incus allows in the projects on the list: make, change, stop and delete instances, run commands in them, read their settings with the passwords in them. Report false results. Copy the key, and use it from wherever the listener can be reached. Exchange its certificate in Incus, or delete it in a version that allows that | Reach another project, or make an instance with more rights than a restricted project allows. Change the list |
 | **Whoever holds the signing key** | Open every project that is restricted. The program refuses all others. Remove any restricted client certificate whose name starts with `exos-incus:`, through `revoked`. That includes one that a person gave such a name | Open an unrestricted project, or get administrator's access |
 | **The program, or root on the machine** | Everything in Incus, and with a cluster in the whole cluster | |
 

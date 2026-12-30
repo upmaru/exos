@@ -27,8 +27,8 @@ Accepted as recommended with the merge:
 | --- | --- |
 | Before each plan, create and read the provider asks Incus whether its certificate is restricted, covers the project, and whether the project is restricted. It has no setting for the Unix socket | [`docs/incus-provider.md`](../../../docs/incus-provider.md) |
 | On the Unix socket of Incus everybody is an administrator | Incus `internal/server/auth/driver_tls.go` |
-| A restricted certificate without a project can use no project. It still sees the names of certificates, networks and storage pools, and the images and profiles of `default` | the same |
-| **A restricted client cannot change its projects, its name or its restriction.** It can exchange its own certificate for another one in the same entry, change the description, and delete the entry | Incus `cmd/incusd/certificates.go` |
+| A restricted certificate without a project can use no project. It still sees the names of certificates, networks and storage pools, but no image and no profile, also none of `default` | the same, and task 3.2 |
+| **A restricted client cannot change its projects, its name or its restriction.** It can exchange its own certificate for another one in the same entry, and change the description. Incus also means to let it delete the entry, but 7.0.2 refuses that with 403, because it checks a condition the wrong way round. Nothing here depends on that | Incus `cmd/incusd/certificates.go`, and task 3.2 |
 | A changed list of projects holds from the next request on. An accepted operation can still be followed, because that needs a trusted certificate and no project | Incus `certificates.go`, `operations.go` |
 | Incus refuses a list with a project that does not exist, takes a deleted project off, and follows a renamed one | Incus `certificates.go`, `internal/server/db/cluster/schema.go` |
 | In a cluster all members share one list of certificates. A change on one is passed on to the others that are up | Incus `certificates.go` |
@@ -111,7 +111,7 @@ The program refuses a list and changes nothing if the signature, the issuer, the
 | Taken over | Can still | Cannot |
 | --- | --- | --- |
 | **ExOS core** | Have the provider make instances in every project on the list and read all instances there, without an approval and whatever the policy says. Write false entries into the journal | Stop, delete or run commands in an instance, because the provider has no such operation. Reach another project. Change the list |
-| **`exos-incus`** | Everything that Incus allows in the projects on the list: make, change, stop and delete instances, run commands in them, read their settings with the passwords in them. Report false results. Copy the key, and use it from wherever the listener can be reached. Exchange or delete its certificate in Incus | Reach another project, or make an instance with more rights than a restricted project allows. Change the list |
+| **`exos-incus`** | Everything that Incus allows in the projects on the list: make, change, stop and delete instances, run commands in them, read their settings with the passwords in them. Report false results. Copy the key, and use it from wherever the listener can be reached. Exchange its certificate in Incus, or delete it in a version that allows that | Reach another project, or make an instance with more rights than a restricted project allows. Change the list |
 | **Whoever holds the signing key** | Open every project that is restricted. The program refuses all others | Open an unrestricted project, or get administrator's access |
 | **The program, or root on the machine** | Everything in Incus, and with a cluster in the whole cluster | |
 
@@ -187,7 +187,7 @@ The key is never in a log, an answer, an argument or an environment variable. sy
 | Another list of projects, another name, or `restricted` is off | Puts it back, and reports when and what. Of several it reports the most serious: `restricted`, then `name`, then `projects` |
 | Another type than `client` | Puts it back, and reports `restricted`, because Incus restricts only this type |
 | A project was deleted | Reports it as `missing`. Incus takes it off itself, so that is no change by hand |
-| A project was renamed | Takes the new name off, because nobody opened it, and reports the old one as `missing` |
+| A project was renamed | Takes the new name off, because nobody opened it, and reports the old one as `missing`. In Incus that looks the same as a name that somebody added, so it is also reported as put back |
 | The entry is gone, and Incus had accepted it | Refuses with `entry_removed`. It does not add it again: somebody may have wanted to stop ExOS |
 | Its name with another certificate | Removes the entry, because somebody else has that key, and refuses with `entry_exchanged` |
 | Incus serves another certificate than before | Passes the new fingerprint on, and the provider restarts |

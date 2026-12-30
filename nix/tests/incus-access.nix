@@ -421,13 +421,12 @@ pkgs.testers.runNixOSTest {
     with subtest("A certificate without a project reads and changes nothing in any project"):
         t.assertEqual(status()["projects"], [])
         before = everything()
+        # It sees these names, and nothing of the images and profiles of `default`.
+        for kind in ["certificates", "networks", "storage-pools"]:
+            t.assertNotEqual(json.loads(request("GET", f"/1.0/{kind}")[1])["metadata"], [])
         image = before["images?recursion=1&project=default"][0]["fingerprint"]
-        for path in [
-            "certificates", "networks", "networks?recursion=1", "storage-pools", "storage-pools/slow", "operations",
-            f"images/{image}", "images/aliases/tiny", "images?project=default", "profiles?project=default",
-        ]:
-            code, text = request("GET", f"/1.0/{path}")
-            print(f"SEES {path}: {code} {marker in text} {text[-260:]}")
+        for path in [f"images/{image}", "images/aliases/tiny"]:
+            t.assertEqual(request("GET", f"/1.0/{path}")[0], 404)
         for project in ["agents", "open", "default", "more"]:
             for path in [
                 f"instances?recursion=1&project={project}", f"instances/witness?project={project}",
@@ -437,7 +436,10 @@ pkgs.testers.runNixOSTest {
                 "projects?recursion=1", f"storage-pools/slow/volumes?recursion=1&project={project}",
             ]:
                 code, text = request("GET", f"/1.0/{path}")
-                print(f"GET {path}: {code} {marker in text} {text[:120]}")
+                if code == 200:
+                    t.assertEqual(json.loads(text)["metadata"], [], path)
+                else:
+                    t.assertIn(code, [403, 404], path)
             for method, path, body in [
                 ("POST", f"instances?project={project}", {"name": "new", "source": {"type": "image", "alias": "tiny"}}),
                 ("PUT", f"instances/witness/state?project={project}", {"action": "start", "timeout": 5}),
@@ -449,9 +451,8 @@ pkgs.testers.runNixOSTest {
                 ("POST", "projects", {"name": "new"}),
                 ("PATCH", "", {"config": {"core.https_address": ":9443"}}),
             ]:
-                code, text = request(method, f"/1.0/{path}".rstrip("/"), body)
-                print(f"{method} {path}: {code} {text[:160]}")
-                t.assertIn(code, [403, 404])
+                code, _ = request(method, f"/1.0/{path}".rstrip("/"), body)
+                t.assertIn(code, [403, 404], f"{method} {path}")
             t.assertIn("error", instances(project))
         t.assertEqual(everything(), before)
 
@@ -462,10 +463,9 @@ pkgs.testers.runNixOSTest {
         fields = {name: entry[name] for name in ["name", "type", "restricted", "projects", "description", "certificate"]}
         for change in [{"projects": ["agents", "open"]}, {"projects": []}, {"name": "other"}, {"restricted": False}]:
             for method, body in [("PUT", fields | change), ("PATCH", change)]:
-                code, text = request(method, f"/1.0/certificates/{fingerprint}", body)
-                print(f"{method} {change}: {code} {text[:160]}")
+                code, _ = request(method, f"/1.0/certificates/{fingerprint}", body)
+                t.assertEqual(code, 403, f"{method} {change}")
                 t.assertEqual(entries()[fingerprint], entry)
-                t.assertIn(code, [400, 403])
 
     with subtest("An exchanged certificate is removed, and the provider stops"):
         machine.succeed(
@@ -495,30 +495,32 @@ pkgs.testers.runNixOSTest {
             wait_for_state("refused", "entry_removed")
             t.assertEqual(entries(), others)
 
-    with subtest("A renamed and a deleted project are missing, and that is no change by hand"):
+    with subtest("A renamed and a deleted project are missing, and the new name is not opened"):
         both = {"revision": 7, "generation": 5, "projects": ["agents", "more"]}
         hand_over(**both)
         now = wait_for_state("ready")
         fingerprint = now["certificate"]["fingerprint"]
-        corrected = now.get("corrected")
+        t.assertIsNone(now.get("corrected"))
         wait_for_provider(fingerprint)
 
         def without_more(now):
             t.assertEqual((now["projects"], now["skipped"]), (["agents"], [{"project": "more", "reason": "missing"}]))
-            t.assertEqual(now.get("corrected"), corrected)
             t.assertEqual(entries()[fingerprint]["projects"], ["agents"])
+            return now.get("corrected")
 
         t.assertEqual(entries()[fingerprint]["projects"], ["agents", "more"])
         machine.succeed("incus project rename more less")
         # Incus follows the new name, which nobody opened.
         t.assertEqual(entries()[fingerprint]["projects"], ["agents", "less"])
-        without_more(hand_over(**both))
+        # A name that somebody added looks the same, so the program reports it like one.
+        corrected = without_more(hand_over(**both))
+        t.assertEqual(corrected["kind"], "projects")
         t.assertIn("error", instances("less"))
         machine.succeed("incus project rename less more")
         t.assertEqual(hand_over(**both)["projects"], ["agents", "more"])
         machine.succeed("incus project delete more")
         t.assertEqual(entries()[fingerprint]["projects"], ["agents"])
-        without_more(hand_over(**both))
+        t.assertEqual(without_more(hand_over(**both)), corrected)
         machine.succeed("incus project create more -c restricted=true")
         t.assertEqual(hand_over(**both)["projects"], ["agents", "more"])
 
