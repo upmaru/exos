@@ -21,51 +21,68 @@ defmodule ExOS.Incus.ClosedProjectTest do
     {incus, provider}
   end
 
-  # The provider asks Incus about the create again, and it is still open.
-  defp still_followed(incus, provider) do
+  # Incus refuses each question about the create, and the provider asks again.
+  defp still_asked(incus, provider) do
     asked = Incus.waits(incus)
     eventually(fn -> Incus.waits(incus) > asked + 1 end)
     assert %{"stage" => "accepted", "native_ref" => @ref} = stored(provider)
   end
 
   # Only the stored receipt counts, because reading it over the socket asks Incus.
-  defp ends_as(incus, provider, result) do
+  defp ended(incus, provider) do
     eventually(fn -> stored(provider)["stage"] != "accepted" end)
-
-    assert %{"stage" => "completed", "native_ref" => @ref, "error" => nil} =
-             receipt = stored(provider)
-
-    assert receipt["result"]["status"] == result
     assert length(Incus.writes(incus)) == 1
+    stored(provider)
   end
 
+  # What Incus knows about the create from now on: its status, or nothing.
+  defp operation(incus, status),
+    do: Incus.change(incus, [:operations, Incus.operation()], status)
+
   for {status, result} <- [{200, "completed"}, {400, "failed"}] do
-    test "an accepted create is followed until it ends as #{result}" do
+    test "the provider does not learn that an accepted create #{result}" do
       {incus, provider} = closed_after_acceptance()
       # The project is closed for everything new.
       assert {422, _, %{"error" => %{"refusal" => refusal}}} = plan(provider)
       assert refusal["kind"] == "project_not_allowed"
 
-      still_followed(incus, provider)
-      Incus.finish(incus, unquote(status))
-      ends_as(incus, provider, unquote(result))
+      still_asked(incus, provider)
+      operation(incus, unquote(status))
+      still_asked(incus, provider)
+      operation(incus, nil)
+
+      assert %{"stage" => "indeterminate", "native_ref" => @ref, "result" => nil} =
+               receipt = ended(incus, provider)
+
+      assert receipt["error"]["kind"] == "unknown_outcome"
+    end
+
+    test "it learns that the create #{result} if the project is opened again in time" do
+      {incus, provider} = closed_after_acceptance()
+      still_asked(incus, provider)
+      Incus.change(incus, [:certificates, "provider", "projects"], ["agents"])
+      operation(incus, unquote(status))
+
+      assert %{"stage" => "completed", "native_ref" => @ref, "error" => nil} =
+               receipt = ended(incus, provider)
+
+      assert receipt["result"]["status"] == unquote(result)
     end
   end
 
-  test "an accepted create is followed by a provider that starts afterwards" do
+  test "a provider that starts afterwards does not learn the end either" do
     {incus, provider} = closed_after_acceptance()
     provider = restart(provider, incus)
-    still_followed(incus, provider)
-    Incus.finish(incus)
-    ends_as(incus, provider, "completed")
+    still_asked(incus, provider)
+    operation(incus, nil)
+    assert %{"stage" => "indeterminate", "native_ref" => @ref} = ended(incus, provider)
   end
 
-  test "reading the receipt of an accepted create finds its end" do
+  test "reading the receipt says what is known" do
     {incus, provider} = closed_after_acceptance()
-    assert %{"stage" => "accepted"} = receipt!(receipt(provider))
-    Incus.finish(incus)
-    assert %{"stage" => "completed", "native_ref" => @ref} = receipt!(receipt(provider))
-    ends_as(incus, provider, "completed")
+    assert %{"stage" => "accepted", "native_ref" => @ref} = receipt!(receipt(provider))
+    operation(incus, nil)
+    assert %{"stage" => "indeterminate", "native_ref" => @ref} = receipt!(receipt(provider))
   end
 
   test "a create that was admitted before and submitted afterwards is not sent" do

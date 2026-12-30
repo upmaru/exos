@@ -3,6 +3,7 @@
 let
   cfg = config.services.exos;
   key = cfg.checkpointKey;
+  delivery = cfg.policy.directory;
   package = pkgs.callPackage ../package.nix {};
   stop = import ./stop.nix { inherit pkgs; };
 
@@ -147,6 +148,19 @@ in
         example = "macus";
         description = "Who issues the baseline or the standalone policy of this host.";
       };
+
+      directory = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "/var/lib/exos-policy";
+        description = ''
+          Absolute path outside the Nix store where the provisioner of this host puts the
+          policy document: `baseline.json` or `standalone.json`, after the mode. The
+          directory is made if it is missing. It belongs to root, and ExOS can only read
+          it. ExOS looks at the file when it starts and says in `/run/exos/policy.json`
+          what became of it. Null means that ExOS looks for no document.
+        '';
+      };
     };
 
     # Without a value ExOS uses its own default.
@@ -163,6 +177,15 @@ in
       {
         assertion = (cfg.policy.mode == null) == (cfg.policy.issuer == null);
         message = "services.exos.policy needs both mode and issuer, or neither.";
+      }
+      {
+        assertion = delivery == null || cfg.policy.mode != null;
+        message = "services.exos.policy.directory needs services.exos.policy.mode.";
+      }
+      {
+        assertion = delivery == null
+          || lib.hasPrefix "/" delivery && !lib.hasPrefix "${builtins.storeDir}/" "${delivery}/";
+        message = "services.exos.policy.directory must be an absolute path outside the Nix store.";
       }
     ] ++ lib.optionals key.create [
       {
@@ -183,6 +206,10 @@ in
     users.users.exos = {
       isSystemUser = true;
       group = "exos";
+    };
+
+    systemd.tmpfiles.settings = lib.mkIf (delivery != null) {
+      "10-exos-policy".${delivery}.d = { user = "root"; group = "exos"; mode = "0750"; };
     };
 
     systemd.services.exos-checkpoint-key = lib.mkIf key.create {
@@ -242,7 +269,11 @@ in
         EXOS_JOURNAL_FREE_MIB = cfg.journal.freeMiB;
         EXOS_POLICY_MODE = cfg.policy.mode;
         EXOS_POLICY_ISSUER = cfg.policy.issuer;
+        EXOS_POLICY_FILE =
+          if delivery == null || cfg.policy.mode == null then null
+          else "${delivery}/${cfg.policy.mode}.json";
       });
+      unitConfig = lib.mkIf (delivery != null) { RequiresMountsFor = [ delivery ]; };
       serviceConfig = stop // {
         ExecStart = "${package}/bin/exos start";
         User = "exos";

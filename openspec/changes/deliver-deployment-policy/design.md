@@ -1,6 +1,6 @@
 # Design
 
-**Status: proposed.** Merging this plan accepts the three recommendations below. Nothing of it was run. Task 1.5 checks it in a VM.
+**Status: accepted.** The owner accepted the three recommendations below on 2026-12-30 by merging [upmaru/exos#139](https://github.com/upmaru/exos/pull/139). Task 1.5 checks the result in a VM.
 
 ## What the owner chooses
 
@@ -54,6 +54,8 @@ ExOS looks at the file each time it opens the policy: at the start, before the l
 | Is damaged, too large, or for another mode, issuer or host | Keeps the stored document | `refused` |
 | Is not there | Keeps the stored document | `missing` |
 
+**ExOS reads only the file that it checked.** It compares the device and inode of the open file with those of the check, so a link that takes its place in between is refused. Another process opens the file, and ExOS waits at most five seconds for it, so a pipe in its place cannot stop ExOS. Only root can exchange the file, because the directory belongs to root.
+
 If nothing is stored, governed operations stay off. ExOS itself starts and runs on in every case.
 
 **A waiting request stays.** An approval belongs to this installation of the policy and not to one revision. ExOS checks the present policy again at the decision and at admission. So a request that the new document still allows goes on, and one that it does not allow ends as `not_submitted`.
@@ -91,7 +93,7 @@ ExOS replaces `/run/exos/policy.json` in one step after each time that it read t
 | `format` | Always `exos-policy-report/1`. A reader treats another format as no report |
 | `mode` | `baseline` or `standalone` |
 | `target` | The host that the policy is for, or `null` without a usable seed |
-| `document.state` | `active`, `refused` or `missing` |
+| `document.state` | `active`, `refused` or `missing`. **`active` means that the file is the stored document, not that the policy is in force** |
 | `document.reason` | A code from the list below for `refused`, otherwise `null` |
 | `document.sha256` | SHA-256 of the exact bytes that ExOS read, in lower-case hex. `null` if there is no file, or if it cannot be read or is too large. It tells the provisioner whether ExOS has read the present file |
 | `active` | Revision and digest of the stored baseline or standalone document for this host, or `null`. The digest is that of the canonical JSON, as in `GET /policy` |
@@ -99,9 +101,11 @@ ExOS replaces `/run/exos/policy.json` in one step after each time that it read t
 
 **Reasons:** `document_unreadable`, `document_too_large`, `policy_malformed`, `policy_format_unsupported`, `policy_wrong_mode`, `policy_wrong_issuer`, `policy_wrong_target`, `policy_not_valid`, `policy_older`, `policy_revision_conflict`, `policy_host_unknown`, `policy_settings_invalid` and `policy_unavailable`. A reader treats an unknown reason as `refused` without a known cause.
 
+`policy_unavailable` says nothing about the document: ExOS could not read or save at that moment, and tries again within 30 seconds. Once the document is stored, the report says `active`, whatever fails after that.
+
 - All fields are always there. ExOS adds a field only with a new format.
 - **It has no names** of projects, images, agents or owners.
-- **It is no health check.** It does not say whether the owner grants are there or have expired. `GET /policy` does, once a baseline is active.
+- **It is no health check.** A document that was accepted and has expired since then is still `active` in the report, also after a restart, because it is still the stored one. The report also does not say whether the clock stopped the policy, or whether the owner grants are there or have expired. In `baseline` mode, `status` in `GET /policy` says whether the policy counts now. A provisioner knows the `expires_at` of its own document.
 - If ExOS cannot write the report, it logs that and runs on.
 
 ### 5. One list of projects for creates

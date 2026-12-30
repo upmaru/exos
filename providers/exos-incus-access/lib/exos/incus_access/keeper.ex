@@ -298,8 +298,13 @@ defmodule ExOS.IncusAccess.Keeper do
   def handle_info(:compare, %{pass: nil} = state), do: {:noreply, compare(state)}
   def handle_info(_, state), do: {:noreply, state}
 
-  # A newer list has arrived.
-  defp ended(_, list, %{list: other} = state) when list != other, do: compare(state)
+  # A newer list has arrived. What this pass changed in Incus is still its own change, and
+  # what it put back was one by hand.
+  defp ended({:ok, found}, list, %{list: other} = state) when list != other,
+    do: compare(%{state | known: found.known, corrected: corrected(found, state)})
+
+  defp ended(_, list, %{list: other} = state) when list != other,
+    do: compare(%{state | known: %{state.known | projects: nil}})
 
   defp ended(:start_over, _, state) do
     Logger.warning("The state was damaged. Starts over with a new certificate, as the list asks")
@@ -331,16 +336,15 @@ defmodule ExOS.IncusAccess.Keeper do
   end
 
   defp ended({:ok, found}, _, state) do
-    corrected =
-      if found.corrected,
-        do: %{at: state.options.now.(), kind: found.corrected},
-        else: state.corrected
-
+    corrected = corrected(found, state)
     state = Map.merge(state, Map.take(found, [:reason, :projects, :skipped, :known]))
     soon? = found.reason == :listener_unavailable
     wait = if soon?, do: state.options.retry, else: state.options.every
     finish(%{state | detail: nil, corrected: corrected, compared: revision(state)}, wait)
   end
+
+  defp corrected(%{corrected: nil}, state), do: state.corrected
+  defp corrected(%{corrected: kind}, state), do: %{at: state.options.now.(), kind: kind}
 
   defp finish(state, wait) do
     state = tell(%{state | tries: 0})

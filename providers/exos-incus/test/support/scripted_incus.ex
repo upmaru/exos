@@ -7,13 +7,14 @@ defmodule ExOS.Incus.ScriptedIncus do
   the request's body that returns `{status, body}` or `:hang_up`. `:before` is called with
   each request before it is answered, so that a test can change the state at that point.
 
-  A restricted certificate without a project gets the answers of Incus 7.0.1, as read in
-  its source. The project itself, an instance and a create there are refused with 403
-  (`CheckPermission` in `internal/server/auth/driver_tls.go`, which `allowPermission` in
-  `cmd/incusd/daemon.go` calls before anything else happens). A list of its instances is
-  empty (`cmd/incusd/instances_get.go`). An operation can still be waited for:
-  `operationWaitGet` in `cmd/incusd/operations.go` asks only whether the certificate is
-  trusted, and not for a project.
+  A restricted certificate without a project gets the answers of Incus 7.0.2, as read in
+  its source and seen in `nix/tests/incus-access.nix`. The project itself, an instance and
+  a create there are refused with 403 (`CheckPermission` in
+  `internal/server/auth/driver_tls.go`, which `allowPermission` in `cmd/incusd/daemon.go`
+  calls before anything else happens). A list of its instances is empty
+  (`cmd/incusd/instances_get.go`). To wait for an operation there is refused with 403 too
+  (`operationWaitGet` in `cmd/incusd/operations.go`), as long as Incus knows the operation.
+  That is checked when the request arrives, so one that waits already gets its answer.
   """
   @behaviour Plug
   import Plug.Conn
@@ -198,12 +199,10 @@ defmodule ExOS.Incus.ScriptedIncus do
     request = {conn.method, conn.request_path, query, body}
     Agent.get(agent, & &1.before).(request)
     state = Agent.get_and_update(agent, &{&1, %{&1 | requests: [request | &1.requests]}})
-    state = wait(conn.path_info, query, state, agent)
-
     path = tl(conn.path_info)
 
     case not_covered(conn.method, path, query, state) ||
-           answer(conn.method, path, query, body, state) do
+           answer(conn.method, path, query, body, wait(path, query, state, agent)) do
       :hang_up ->
         {_, request} = conn.adapter
         Process.exit(request.pid, :kill)
@@ -218,8 +217,8 @@ defmodule ExOS.Incus.ScriptedIncus do
   end
 
   # The answer if the certificate is restricted and lacks the project of the request.
-  defp not_covered(method, path, query, %{certificates: certificates}) do
-    project = project(method, path, query)
+  defp not_covered(method, path, query, %{certificates: certificates} = state) do
+    project = project(method, path, query, state)
 
     with true <- is_binary(project),
          %{"restricted" => true, "projects" => projects} <- certificates["provider"],
@@ -232,13 +231,24 @@ defmodule ExOS.Incus.ScriptedIncus do
     end
   end
 
-  # An operation is not looked up by its project.
-  defp project("GET", ["projects", name], _), do: name
-  defp project(_, ["instances" | _], query), do: query["project"] || "default"
-  defp project(_, _, _), do: nil
+  defp project("GET", ["projects", name], _, _), do: name
+  defp project(_, ["instances" | _], query, _), do: query["project"] || "default"
+
+  defp project(_, ["operations", id | _], query, state),
+    do: known(state, id) && (query["project"] || "default")
+
+  defp project(_, _, _, _), do: nil
+
+  # The state of an operation, or `nil` once Incus has forgotten it.
+  defp known(state, id) do
+    case state.operations[id] do
+      {:ended, status, at} -> if now() - at < 5_000, do: status
+      other -> other
+    end
+  end
 
   # A wait ends with the operation, or when its time is over.
-  defp wait([_, "operations", id, "wait"], %{"timeout" => seconds}, state, agent),
+  defp wait(["operations", id, "wait"], %{"timeout" => seconds}, state, agent),
     do: wait_until(id, state, agent, now() + 1_000 * String.to_integer(seconds))
 
   defp wait(_, _, state, _), do: state
@@ -312,9 +322,9 @@ defmodule ExOS.Incus.ScriptedIncus do
   end
 
   defp answer("GET", ["operations", id, "wait"], query, _, state) do
-    case state.operations[id] do
+    case known(state, id) do
       nil ->
-        forgotten()
+        refusal(404, "Operation not found")
 
       # The test says what the operation came to while Incus was asked to wait.
       {:after_wait, status} ->
@@ -322,9 +332,6 @@ defmodule ExOS.Incus.ScriptedIncus do
 
       :running ->
         sync(operation(103))
-
-      {:ended, status, at} ->
-        if now() - at < 5_000, do: sync(operation(status)), else: forgotten()
 
       status when is_integer(status) ->
         sync(operation(status))
@@ -336,8 +343,6 @@ defmodule ExOS.Incus.ScriptedIncus do
 
   defp answer("POST", ["instances"], _, body, state), do: state.create.(body)
   defp answer(_, _, _, _, _), do: refusal(404, "not found")
-
-  defp forgotten, do: refusal(404, "Operation not found")
 
   defp found(nil, _), do: refusal(404, "not found")
   defp found({_, _} = answer, _), do: answer

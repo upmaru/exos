@@ -155,7 +155,8 @@ defmodule ExOS.Journal.Projection do
       journal_sequence: entry.sequence,
       principal: entry.principal,
       gateway: entry.gateway,
-      target: entry.target
+      target: entry.target,
+      namespace: entry.namespace
     }
   end
 
@@ -187,6 +188,7 @@ defmodule ExOS.Journal.Projection do
   # What the entry has to say about the record before it, and what it adds to it.
   defp apply_entry(%Execution{} = record, initial, entry, m) do
     same_actor!(initial, entry)
+    same_namespace!(initial, entry)
     ensure!(Map.get(m, "step_id", record.step_id) == record.step_id)
 
     %{
@@ -201,6 +203,7 @@ defmodule ExOS.Journal.Projection do
 
   defp apply_entry(%Approval{} = record, initial, entry, m) do
     ensure!(entry.target == initial.target)
+    same_namespace!(initial, entry)
     approval(record, initial, entry, m)
   end
 
@@ -302,6 +305,10 @@ defmodule ExOS.Journal.Projection do
 
   defp same_actor!(a, b),
     do: ensure!(a.gateway == b.gateway and a.principal == b.principal and a.target == b.target)
+
+  # Every entry of a record belongs where its first one does. So an entry that leaves the
+  # namespace out, or names another, cannot move the record, and its write is undone.
+  defp same_namespace!(a, b), do: ensure!(a.namespace == b.namespace)
 
   defp ensure!(true), do: :ok
   defp ensure!(_), do: invalid!()

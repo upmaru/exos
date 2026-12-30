@@ -95,6 +95,10 @@ defmodule ExOS.Policy.Document do
           operator_readers: [%{principals: [String.t()], targets: [String.t()]}]
         }
 
+  @doc "The size of the largest document that ExOS accepts."
+  @spec max_bytes() :: pos_integer()
+  def max_bytes, do: @max_bytes
+
   @doc "Parses JSON. The digest covers the canonical encoding, so whitespace does not change it."
   @spec parse(binary()) :: {:ok, t()} | {:error, :policy_malformed | :policy_format_unsupported}
   def parse(json) when is_binary(json) and byte_size(json) <= @max_bytes do

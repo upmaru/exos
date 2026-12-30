@@ -4,6 +4,7 @@ defmodule ExOS.Journal.Entry do
 
   `metadata` is stored as canonical JSON text, so the chain hash is computed over the
   same bytes that are stored. Metadata never holds request or response content.
+  `namespace` counts only together with `target` (`ExOS.Journal.Namespace`).
   """
 
   use Ecto.Schema
@@ -13,6 +14,7 @@ defmodule ExOS.Journal.Entry do
     field(:recorded_at, :integer)
     field(:kind, :string)
     field(:target, :string)
+    field(:namespace, :string)
     field(:principal, :string)
     field(:gateway, :string)
     field(:metadata, :string)
