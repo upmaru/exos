@@ -47,7 +47,7 @@ defmodule ExOS.JournalFixtures do
   the namespace of what it is about. A governed write is in `agents`.
   """
   def append(kind, metadata, now, text \\ nil),
-    do: append_in(namespace(metadata), kind, metadata, now, text)
+    do: append_about(namespace(metadata), kind, metadata, now, text)
 
   @doc "The namespace of the execution or approval that the metadata names."
   def namespace(%{"governed" => "write"}), do: "agents"
@@ -65,7 +65,7 @@ defmodule ExOS.JournalFixtures do
     )
   end
 
-  defp append_in(namespace, kind, metadata, now, text) do
+  defp append_about(namespace, kind, metadata, now, text) do
     attrs = %{kind: kind, metadata: metadata, target: GatewayFixtures.host_id()}
     attrs = Map.merge(attrs, %{principal: "agent", gateway: "macus", namespace: namespace})
 
@@ -99,7 +99,7 @@ defmodule ExOS.JournalFixtures do
     ids = %{"execution_id" => UUIDv7.generate(), "step_id" => "step"}
     operation = %{"operation_id" => "read", "contract_version" => "1"}
     text = "request " <> dispatch
-    append_in(namespace(more), "request", Map.merge(ids, operation), now, text)
+    append_about(namespace(more), "request", Map.merge(ids, operation), now, text)
 
     receipt = %{
       "admission_sequence" => admission.sequence,
