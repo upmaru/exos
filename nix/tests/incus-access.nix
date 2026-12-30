@@ -8,6 +8,14 @@ let
   ask = "${pkgs.python3}/bin/python3 -I ${./provider/ask.py}";
   access = "${pkgs.python3}/bin/python3 -I ${./incus_access.py}";
 
+  # An image for creates. Nothing in it ever runs.
+  image = pkgs.runCommand "exos-test-image.tar.gz" { } ''
+    mkdir -p rootfs/etc
+    echo test > rootfs/etc/hostname
+    echo '{"architecture": "${pkgs.stdenv.hostPlatform.linuxArch}", "creation_date": 1}' > metadata.yaml
+    tar --owner=0 --group=0 --sort=name -czf $out metadata.yaml rootfs
+  '';
+
   modules = [
     ../modules/exos.nix
     ../modules/providers.nix
@@ -167,6 +175,85 @@ pkgs.testers.runNixOSTest {
             f"runuser -u exos -- ${ask} {provider} /provider/reads {shlex.quote(json.dumps(body))}"
         ))
 
+    def request(method, path, body=None, key=f"{run}/pair"):
+        """Asks Incus itself with the provider's certificate. Returns the status and the answer."""
+        data = f"--data-raw {shlex.quote(json.dumps(body))}" if body is not None else ""
+        answer = machine.succeed(
+            f"curl -sk --max-time 30 --cert {key}/client.crt --key {key}/client.key -X {method} {data} "
+            f"-w '\\n%{{http_code}}' {shlex.quote('${enabled.url}' + path)}"
+        )
+        text, code = answer.rsplit("\n", 1)
+        return int(code), text
+
+    def everything():
+        """What Incus has in all projects, as an administrator sees it."""
+        paths = ["projects?recursion=1", "certificates?recursion=1", "storage-pools?recursion=1"]
+        for project in ["agents", "open", "default", "more"]:
+            paths += [f"{kind}?recursion=1&project={project}" for kind in ["instances", "images", "profiles"]]
+        return {path: json.loads(machine.succeed(f"incus query {shlex.quote('/1.0/' + path)}")) for path in paths}
+
+    def ask(route, body, digest=""):
+        return json.loads(machine.succeed(
+            f"runuser -u exos -- ${ask} {provider} /provider/{route} {shlex.join([json.dumps(body), digest])}"
+        ))
+
+    def plan(name):
+        """Plans a create in `agents`. Returns what ExOS submits after it admitted the plan."""
+        operation = {
+            "provider": "exos-incus", "target": "local", "generation": "1",
+            "operation_id": "incus_instance_create", "contract_version": "1",
+        }
+        root = {"type": "disk", "path": "/", "pool": "slow"}
+        planned = ask("plans", operation | {"input": {
+            "project": "agents", "name": name, "image": {"alias": "tiny"}, "devices": {"root": root},
+        }})
+        t.assertIn("digest", planned)
+        return operation | {
+            "execution_id": name, "step_id": "step", "policy": "test", "restricted": [],
+            "plan": planned["plan"], "guard": planned["guard"],
+        }, planned["digest"]
+
+    def receipt(name):
+        step = machine.succeed(f"printf %s {shlex.quote(json.dumps([name, 'step'], separators=(',', ':')))} | sha256sum")
+        return json.loads(machine.succeed(
+            f"runuser -u exos -- ${ask} {provider} /provider/receipts/sha256:{step.split()[0]}"
+        ))["receipt"]
+
+    def running(operation):
+        """Whether Incus still works on it. It forgets an operation five seconds after its end."""
+        status, found = machine.execute(f"incus query '/1.0/operations/{operation}?project=agents'")
+        return status == 0 and json.loads(found)["status"] == "Running"
+
+    def start_create(name):
+        """Has a create accepted that cannot end before `thaw`, and one more client that waits for it."""
+        planned = plan(name)
+        machine.succeed("fsfreeze -f /slow")
+        accepted = ask("submissions", *planned)["receipt"]
+        t.assertEqual((accepted["stage"], accepted["native_ref"]["project"]), ("accepted", "agents"))
+        operation = accepted["native_ref"]["operation_id"]
+        machine.succeed(
+            f"systemd-run --unit=wait-{name} -p StandardOutput=file:/root/{name}.json -p StandardError=file:/root/{name}.log"
+            f" ${pkgs.curl}/bin/curl -skv --http1.1 --cert {run}/pair/client.crt --key {run}/pair/client.key"
+            f" '${enabled.url}/1.0/operations/{operation}/wait?timeout=-1&project=agents'"
+        )
+        machine.wait_until_succeeds(f"grep '^> GET' /root/{name}.log", timeout=60)
+        t.assertTrue(running(operation))
+        return operation
+
+    def thaw(name, operation):
+        """Lets the create end, and checks that nobody who waited for it was cut off."""
+        t.assertTrue(running(operation))
+        machine.succeed(f"systemctl is-active wait-{name}", "fsfreeze -u /slow")
+        machine.wait_until_succeeds(f"grep -q metadata /root/{name}.json", timeout=60)
+        waited = json.loads(machine.succeed(f"cat /root/{name}.json"))
+        t.assertEqual(waited["metadata"]["status"], "Success")
+        # From here on only the provider knows how it ended.
+        machine.wait_until_fails(f"incus query '/1.0/operations/{operation}?project=agents'", timeout=60)
+        ended = receipt(name)
+        t.assertEqual((ended["stage"], ended["error"]), ("completed", None))
+        t.assertEqual(ended["result"]["status"], "completed")
+        machine.succeed(f"incus query '/1.0/instances/{name}?project=agents'")
+
     def wait_for_provider(fingerprint):
         """Waits until the running provider has the certificate with this fingerprint."""
         machine.wait_until_succeeds(
@@ -307,11 +394,158 @@ pkgs.testers.runNixOSTest {
         third = wait_for_state("ready")["certificate"]["fingerprint"]
         wait_for_provider(third)
 
+    marker = "only-for-its-project"
+    with subtest("Every project has something that nobody else should see"):
+        machine.succeed(
+            "truncate -s 512M /slow.img && mkfs.ext4 -q /slow.img && mkdir /slow && mount -o loop /slow.img /slow",
+            "mkdir /slow/pool && incus storage create slow dir source=/slow/pool",
+            "incus project create more -c restricted=true",
+        )
+        for project in ["agents", "open", "default"]:
+            machine.succeed(
+                f"incus image import ${image} --alias tiny --project {project} marker={marker}",
+                f"incus init tiny witness --project {project} -s slow -c user.marker={marker}",
+                f"incus project set {project} user.marker={marker}",
+                f"incus profile set default user.marker={marker} --project {project}",
+            )
+
+    with subtest("A project that is taken off is closed for the next request"):
+        t.assertIn(marker, request("GET", "/1.0/instances/witness?project=agents")[1])
+        hand_over(revision=4, generation=3, projects=[])
+        code, text = request("GET", "/1.0/instances/witness?project=agents")
+        t.assertIn(code, [403, 404])
+        t.assertNotIn(marker, text)
+        t.assertIn("error", instances("agents"))
+        wait_for_state("ready")
+
+    with subtest("A certificate without a project reads and changes nothing in any project"):
+        t.assertEqual(status()["projects"], [])
+        before = everything()
+        for project in ["agents", "open", "default", "more"]:
+            for path in [
+                f"instances?recursion=1&project={project}", f"instances/witness?project={project}",
+                f"instances/witness/state?project={project}", f"projects/{project}",
+                f"images?recursion=1&project={project}", f"profiles?recursion=1&project={project}",
+                f"profiles/default?project={project}", "instances?recursion=1&all-projects=true",
+                "projects?recursion=1", f"storage-pools/slow/volumes?recursion=1&project={project}",
+            ]:
+                code, text = request("GET", f"/1.0/{path}")
+                print(f"GET {path}: {code} {marker in text} {text[:120]}")
+            for method, path, body in [
+                ("POST", f"instances?project={project}", {"name": "new", "source": {"type": "image", "alias": "tiny"}}),
+                ("PUT", f"instances/witness/state?project={project}", {"action": "start", "timeout": 5}),
+                ("PATCH", f"instances/witness?project={project}", {"description": "changed"}),
+                ("DELETE", f"instances/witness?project={project}", None),
+                ("POST", f"instances/witness/exec?project={project}", {"command": ["true"], "wait-for-websocket": False}),
+                ("PATCH", f"projects/{project}", {"description": "changed"}),
+                ("PATCH", f"profiles/default?project={project}", {"description": "changed"}),
+                ("POST", "projects", {"name": "new"}),
+                ("PATCH", "", {"config": {"core.https_address": ":9443"}}),
+            ]:
+                code, text = request(method, f"/1.0/{path}".rstrip("/"), body)
+                print(f"{method} {path}: {code} {text[:160]}")
+                t.assertIn(code, [403, 404])
+            t.assertIn("error", instances(project))
+        t.assertEqual(everything(), before)
+
+    with subtest("The certificate cannot widen its own access"):
+        hand_over(revision=5, generation=3, projects=["agents"])
+        fingerprint = wait_for_state("ready")["certificate"]["fingerprint"]
+        entry = entries()[fingerprint]
+        fields = {name: entry[name] for name in ["name", "type", "restricted", "projects", "description", "certificate"]}
+        for change in [{"projects": ["agents", "open"]}, {"projects": []}, {"name": "other"}, {"restricted": False}]:
+            for method, body in [("PUT", fields | change), ("PATCH", change)]:
+                code, text = request(method, f"/1.0/certificates/{fingerprint}", body)
+                print(f"{method} {change}: {code} {text[:160]}")
+                t.assertEqual(entries()[fingerprint], entry)
+                t.assertIn(code, [400, 403])
+
+    with subtest("An exchanged certificate is removed, and the provider stops"):
+        machine.succeed(
+            "mkdir /root/theirs && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -days 30"
+            " -subj /CN=theirs -keyout /root/theirs/client.key -out /root/theirs/client.crt",
+        )
+        theirs = fields | {"certificate": machine.succeed("cat /root/theirs/client.crt")}
+        code, text = request("PUT", f"/1.0/certificates/{fingerprint}", theirs)
+        t.assertEqual(code, 200, text)
+        t.assertIn(marker, request("GET", "/1.0/instances/witness?project=agents", key="/root/theirs")[1])
+        # The same list again makes the program look at once.
+        hand_over(revision=5, generation=3, projects=["agents"])
+        wait_for_state("refused", "entry_exchanged")
+        t.assertEqual(entries(), others)
+        t.assertNotIn(marker, request("GET", "/1.0/instances/witness?project=agents", key="/root/theirs")[1])
+        machine.wait_until_succeeds("test $(systemctl show -P ActiveState exos-incus) = inactive", timeout=120)
+
+    with subtest("An entry that its own certificate deleted is not added again"):
+        hand_over(revision=6, generation=4, projects=["agents"])
+        fingerprint = wait_for_state("ready")["certificate"]["fingerprint"]
+        code, text = request("DELETE", f"/1.0/certificates/{fingerprint}")
+        t.assertEqual(code, 200, text)
+        for _ in range(2):
+            hand_over(revision=6, generation=4, projects=["agents"])
+            wait_for_state("refused", "entry_removed")
+            t.assertEqual(entries(), others)
+
+    with subtest("A renamed and a deleted project are missing, and that is no change by hand"):
+        both = {"revision": 7, "generation": 5, "projects": ["agents", "more"]}
+        hand_over(**both)
+        now = wait_for_state("ready")
+        fingerprint = now["certificate"]["fingerprint"]
+        corrected = now.get("corrected")
+        wait_for_provider(fingerprint)
+
+        def without_more(now):
+            t.assertEqual((now["projects"], now["skipped"]), (["agents"], [{"project": "more", "reason": "missing"}]))
+            t.assertEqual(now.get("corrected"), corrected)
+            t.assertEqual(entries()[fingerprint]["projects"], ["agents"])
+
+        t.assertEqual(entries()[fingerprint]["projects"], ["agents", "more"])
+        machine.succeed("incus project rename more less")
+        # Incus follows the new name, which nobody opened.
+        t.assertEqual(entries()[fingerprint]["projects"], ["agents", "less"])
+        without_more(hand_over(**both))
+        t.assertIn("error", instances("less"))
+        machine.succeed("incus project rename less more")
+        t.assertEqual(hand_over(**both)["projects"], ["agents", "more"])
+        machine.succeed("incus project delete more")
+        t.assertEqual(entries()[fingerprint]["projects"], ["agents"])
+        without_more(hand_over(**both))
+        machine.succeed("incus project create more -c restricted=true")
+        t.assertEqual(hand_over(**both)["projects"], ["agents", "more"])
+
+    with subtest("Another project can be opened while a create runs, and nothing is interrupted"):
+        hand_over(revision=8, generation=5, projects=["agents"])
+        wait_for_state("ready")
+        t.assertIn("error", instances("more"))
+        before = show("exos-incus", "MainPID")
+        operation = start_create("adding")
+        t.assertEqual(hand_over(revision=9, generation=5, projects=["agents", "more"])["projects"], ["agents", "more"])
+        t.assertEqual(status()["state"], "ready")
+        for project in ["agents", "more"]:
+            t.assertIn("result", instances(project))
+        thaw("adding", operation)
+        t.assertEqual((show("exos-incus", "MainPID"), show("exos-incus", "NRestarts")), (before, "0"))
+        t.assertEqual(status()["certificate"]["fingerprint"], fingerprint)
+
+    with subtest("A create that Incus accepted is followed after its project was closed"):
+        late = plan("late")
+        operation = start_create("closing")
+        t.assertEqual(hand_over(revision=10, generation=5, projects=["more"])["projects"], ["more"])
+        t.assertIn("error", instances("agents"))
+        # The provider that follows it may also be another run.
+        machine.succeed("systemctl restart exos-incus")
+        wait_for_provider(fingerprint)
+        # One that was admitted before and arrives now is not sent.
+        refused = ask("submissions", *late)["receipt"]
+        t.assertEqual((refused["stage"], refused["error"]["kind"]), ("not_submitted", "project_not_allowed"))
+        thaw("closing", operation)
+        machine.fail("incus query '/1.0/instances/late?project=agents'")
+
     with subtest("Root can take ExOS off this Incus"):
         machine.fail("exos-incus-access")
         # While the program runs it would make a new one.
         machine.fail("exos-incus-access remove")
-        t.assertIn(third, entries())
+        t.assertIn(fingerprint, entries())
         machine.succeed("systemctl stop exos-incus-access", "exos-incus-access remove")
         t.assertEqual(machine.succeed(f"ls -A {state}"), "")
         machine.wait_until_succeeds("test $(systemctl show -P ActiveState exos-incus) = inactive", timeout=120)
