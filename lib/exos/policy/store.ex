@@ -12,6 +12,8 @@ defmodule ExOS.Policy.Store do
   before. It refuses while there is no usable policy:
 
     * `:policy_unconfigured`, `:policy_settings_invalid`: no valid mode is configured.
+    * `:policy_host_unknown`: the policy is for the host of the seed, and there is no
+      usable seed.
     * `:policy_incomplete`: a document of the mode is missing.
     * `:policy_unconfirmed`: an enrolled host restarted and has not proved that its
       policy is still the current one.
@@ -24,6 +26,11 @@ defmodule ExOS.Policy.Store do
       the database cannot be read, or this process is starting.
 
   Without a configured mode the process does not start.
+
+  Without a configured target the policy is for the host ID of the seed. Every read
+  compares the two, so a policy never counts for another host. When the seed names
+  another one, the installation ends. While there is no usable seed it is kept, and it is
+  in force again once the seed names its host.
   """
 
   use GenServer
@@ -31,6 +38,7 @@ defmodule ExOS.Policy.Store do
 
   import Ecto.Query
 
+  alias ExOS.Gateway.Keys
   alias ExOS.{Journal, Lifecycle, Policy, Repo}
   alias ExOS.Journal.{Content, Writer}
 
@@ -87,13 +95,15 @@ defmodule ExOS.Policy.Store do
   @doc "Returns the stored documents together with what `current/0` makes of them."
   @spec snapshot() :: {:ok, snapshot()} | {:error, atom()}
   def snapshot do
-    instance = :ets.whereis(__MODULE__)
+    opening = opening()
     result = read()
 
-    # The process holds a part of the answer. If it ended in between, that part is lost
-    # and looks like a policy that is not in force.
-    if :ets.whereis(__MODULE__) == instance, do: result, else: @unavailable
+    # The process holds a part of the answer. If it ended or opened the policy again in
+    # between, that part is lost and looks like a policy that is not in force.
+    if opening() == opening, do: result, else: @unavailable
   end
+
+  defp opening, do: {:ets.whereis(__MODULE__), lookup(:opening)}
 
   defp read do
     with {:ok, settings, id} <- status(),
@@ -175,9 +185,29 @@ defmodule ExOS.Policy.Store do
 
   defp status do
     case lookup(:status) do
-      {:ready, settings, id} -> {:ok, settings, id}
+      {:ready, settings, id} -> with {:ok, _} <- located(settings), do: {:ok, settings, id}
       {:error, _} = error -> error
       nil -> if starting?(), do: @unavailable, else: {:error, :policy_unconfigured}
+    end
+  end
+
+  # The seed can change at any time, and this process learns of it a moment later.
+  defp located(settings) do
+    with true <- lookup(:follows_seed) == true,
+         {:ok, host} when host != settings.target <- seed_host() do
+      @unavailable
+    else
+      {:error, _} = error -> error
+      _ -> {:ok, settings}
+    end
+  end
+
+  defp seed_host do
+    case Keys.current() do
+      {:ok, %{host_id: host}} -> {:ok, host}
+      # The keys are there again in a moment.
+      {:error, :keys_unavailable} -> @unavailable
+      {:error, _} -> {:error, :policy_host_unknown}
     end
   end
 
@@ -305,6 +335,7 @@ defmodule ExOS.Policy.Store do
       {clock, options} ->
         :ets.new(__MODULE__, [:named_table, :protected, read_concurrency: true])
         put(:clock, clock)
+        :ok = Keys.subscribe()
         Process.send_after(self(), :tick, @tick)
         {:ok, open(%{options: options, settings: nil, installation: nil, challenge: nil})}
     end
@@ -314,9 +345,13 @@ defmodule ExOS.Policy.Store do
 
   # Selecting the installation ends one that the configuration no longer describes.
   defp open(state) do
+    # A read that comes later finds no policy, and one that is under way finds another opening.
+    put(:status, @unavailable)
+    put(:opening, make_ref())
     put(:usable, false)
 
     with {:ok, settings} <- Settings.parse(state.options),
+         {:ok, settings} <- locate(settings),
          {:ok, %Installation{} = installation} <-
            write(fn -> {:ok, select_installation(settings, clock())} end),
          evidence when not is_tuple(evidence) or elem(evidence, 1) != :enrollment_lost <-
@@ -345,6 +380,13 @@ defmodule ExOS.Policy.Store do
     Logger.error("Policy start failed with #{kind}")
     refuse(state, :policy_unavailable)
   end
+
+  defp locate(%Settings{target: nil} = settings) do
+    put(:follows_seed, true)
+    with {:ok, host} <- seed_host(), do: {:ok, %{settings | target: host}}
+  end
+
+  defp locate(settings), do: {:ok, settings}
 
   defp refuse(state, reason) do
     Logger.error("No deployment policy can be used (#{reason})")
@@ -399,9 +441,14 @@ defmodule ExOS.Policy.Store do
   defp resumes?(settings, _, _), do: settings.mode != :enrolled
 
   @impl true
-  def handle_call(_, _, %{settings: nil} = state), do: {:reply, lookup(:status), state}
+  # A change must not go to the host of a seed that is not the current one any more.
+  def handle_call(request, _from, state) do
+    state = follow(state)
 
-  def handle_call({:activate, bytes, signature}, _from, state) do
+    if state.settings, do: answer(request, state), else: {:reply, lookup(:status), state}
+  end
+
+  defp answer({:activate, bytes, signature}, state) do
     result =
       guarded(fn ->
         with {:ok, document} <- Document.parse(bytes),
@@ -413,7 +460,7 @@ defmodule ExOS.Policy.Store do
     {:reply, result, state}
   end
 
-  def handle_call({:owner_grants, bytes, principal, request}, _from, state) do
+  defp answer({:owner_grants, bytes, principal, request}, state) do
     result =
       guarded(fn ->
         with {:ok, baseline} <- designated(state, principal, request),
@@ -425,7 +472,7 @@ defmodule ExOS.Policy.Store do
     {:reply, result, state}
   end
 
-  def handle_call(:challenge, _from, %{settings: %{mode: :enrolled} = settings} = state) do
+  defp answer(:challenge, %{settings: %{mode: :enrolled} = settings} = state) do
     nonce = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
 
     challenge = %{
@@ -440,7 +487,7 @@ defmodule ExOS.Policy.Store do
     {:reply, {:ok, challenge}, %{state | challenge: {challenge, deadline}}}
   end
 
-  def handle_call({:confirm, payload, signature}, _, %{settings: %{mode: :enrolled}} = state) do
+  defp answer({:confirm, payload, signature}, %{settings: %{mode: :enrolled}} = state) do
     case Authority.verify_confirmation(state.settings, payload, signature) do
       {:ok, statement} ->
         {:reply, confirmed(state, statement), %{state | challenge: nil}}
@@ -450,7 +497,7 @@ defmodule ExOS.Policy.Store do
     end
   end
 
-  def handle_call(_, _, state), do: {:reply, {:error, :policy_wrong_mode}, state}
+  defp answer(_, state), do: {:reply, {:error, :policy_wrong_mode}, state}
 
   @impl true
   def handle_cast(:clock_moved_back, state) do
@@ -463,10 +510,24 @@ defmodule ExOS.Policy.Store do
   @impl true
   def handle_info(:tick, state) do
     Process.send_after(self(), :tick, @tick)
-    {:noreply, tick(state)}
+    {:noreply, state |> follow() |> tick()}
   end
 
+  def handle_info(:seed_changed, state), do: {:noreply, follow(state)}
+
   def handle_info(_, state), do: {:noreply, state}
+
+  # Opens the policy again if the seed names another host than before, or none, or one again.
+  defp follow(%{settings: settings} = state) do
+    if lookup(:follows_seed) == true and moved?(settings, seed_host()),
+      do: open(state),
+      else: state
+  end
+
+  defp moved?(_, @unavailable), do: false
+  defp moved?(nil, {:ok, _}), do: lookup(:status) == {:error, :policy_host_unknown}
+  defp moved?(nil, _), do: false
+  defp moved?(%{target: target}, host), do: host != {:ok, target}
 
   # The database may have been unavailable at start.
   defp tick(%{settings: nil} = state) do
@@ -661,7 +722,10 @@ defmodule ExOS.Policy.Store do
 
     commit = fn change ->
       with {:ok, _} <- store(state, document, bytes, signature, change, now),
-           do: record.(change)
+           {:ok, _} = recorded <- record.(change),
+           # The seed may have changed since the check before. This one is the last step.
+           {:ok, _} <- located(state.settings),
+           do: recorded
     end
 
     with :ok <- valid(document, now),

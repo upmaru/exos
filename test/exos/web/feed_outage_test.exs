@@ -472,6 +472,40 @@ defmodule ExOS.Web.FeedOutageTest do
     assert count.() == failed
   end
 
+  test "a policy whose host nobody knows is a failed read too", %{key: key} do
+    before = tip()
+    %{id: id} = submit(key)
+    allow("other")
+    submit(key, "other")
+    a = %{principal: "owner", gateway: "macus", target: host_id(), scopes: @both}
+    a = Map.merge(a, %{api_version: "1", generation: nil})
+
+    count = fn ->
+      with {:ok, %{events: events}} <- Events.page(a, @topic, before), do: length(events)
+    end
+
+    # The policy is for the host of the seed.
+    {:ok, seed} = Keys.current()
+    start_supervised!({Store, mode: :standalone, issuer: "operator"})
+    {:ok, :activated} = Store.activate(Jason.encode!(fields("standalone", %{})))
+    Application.put_env(:exos, Audit, %{})
+    assert count.() == 5
+
+    capture_log(fn ->
+      Keys.put({:error, :invalid})
+      :sys.get_state(Store)
+    end)
+
+    failed = {:unavailable, UnavailableError}
+    assert count.() == failed
+    assert Events.allowed(a, @topic) == failed
+    assert Audit.lookup(a, id) == {:error, :journal_unavailable}
+
+    Keys.put(seed)
+    :sys.get_state(Store)
+    assert count.() == 5
+  end
+
   test "a connection pool that has just died is a failed read", %{key: key} do
     a = %{principal: "owner", gateway: "macus", target: host_id(), scopes: ["executions.read"]}
     a = Map.merge(a, %{api_version: "1", generation: nil})

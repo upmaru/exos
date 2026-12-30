@@ -11,7 +11,7 @@ If the gateway is remote, terminate a private, mutually authenticated encrypted 
 ## Provision a gateway
 
 1. Generate an ML-DSA-65 key pair on the gateway with Teals 0.3.0. Retain the private key in gateway-owned protected storage. Export only the raw 1,952-byte public key using unpadded base64url (2,603 characters). Never deploy a fixture key.
-2. Select a stable host ID, lowercase routing domain and explicit target allowlist. Install a version 1 JSON seed outside the Nix store and agent workspaces. Only the trusted provisioner should be able to change it. Replace the placeholder below with the exported public key.
+2. Select a stable host ID, lowercase routing domain and explicit target allowlist. Include the host ID in the targets if the gateway reads or changes the [deployment policy](deployment-policy.md#select-a-mode) or reads checkpoints. Another host ID ends the policy of the host. Install a version 1 JSON seed outside the Nix store and agent workspaces. Only the trusted provisioner should be able to change it. Replace the placeholder below with the exported public key.
 3. On NixOS, set `services.exos.seedFile` to the absolute seed path and activate the configuration. The file must exist for systemd to start the unit with `LoadCredential=`. Other releases can set `EXOS_SEED_FILE` to a service-readable file. Development loads `.integration/dev/seed.json`.
 4. Configure the [execution grants](execution-intake.md#host-authorization) separately. A trusted signing key alone grants no operation.
 
