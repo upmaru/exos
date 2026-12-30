@@ -59,6 +59,7 @@ Records that other changes add:
 - **execution step** (`add-batch-execution`): `pending` → `running` (dispatch) → `ok` (complete) | `failed` (fail) | `unknown` (lose, by `system:exos` after a restart); `pending` → `not_run` (skip). No transition leaves `unknown`.
 - **execution** with several steps: `pending` → `awaiting_approval` (require) → `approved` (approve) | `denied` (deny) | `expired`; `pending` | `approved` → `running` → `settled` | `failed` | `unknown`.
 - **policy draft** (`add-policy-drafts`): `proposed` → `applied` | `rejected` | `withdrawn` | `stale` | `expired`; `proposed` → `proposed` (revise); a draft refused by the baseline is created `refused` and has no transitions.
+- **approved normal** (`add-approved-normals`), one record for each revision: `active` → `replaced` (replace) | `withdrawn` (withdraw).
 - **agent** (`add-agent-gateway`): `planned` → `provisioning` → `ready` | `failed`; `ready` → `stopped` → `ready`; any → `removed`.
 - **agent task** (`add-agent-delegation`): `running` → `waiting` (ask) → `running` (answer); `running` | `waiting` → `settled` | `failed` | `interrupted`.
 - **instance mount** (`add-agent-delegation`): `requested` → `mounted` | `refused`; `mounted` → `unmounted`.

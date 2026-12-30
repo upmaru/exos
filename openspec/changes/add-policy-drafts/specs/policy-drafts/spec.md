@@ -36,7 +36,7 @@ ExOS SHALL provide `policy.drafts.propose`, `policy.drafts.get` and `policy.draf
 
 ### Requirement: Comparison and widening marks
 
-ExOS SHALL compute each draft's added, removed and changed entries against its base revision and SHALL mark every entry that widens access: a new operation, target, project, image or remote, config key or device type, a raised limit, a new approver or operator reader, or a removed approval requirement. The marks SHALL come from the documents alone.
+ExOS SHALL compute each draft's added, removed and changed entries against its base revision and SHALL mark every entry that widens access: a new operation, target, project, image or remote, config key or device type, a raised limit, a new approver or operator reader, a removed approval requirement, or an approval that a normal may give where a person had to. A draft SHALL NOT contain an approved normal. The marks SHALL come from the documents alone.
 
 #### Scenario: Widening explained as narrowing
 
