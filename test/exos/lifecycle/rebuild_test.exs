@@ -54,6 +54,10 @@ defmodule ExOS.Lifecycle.RebuildTest do
       metadata = Journal.metadata(entry)
       assert Namespace.check(%{Map.from_struct(entry) | metadata: metadata}) == :ok
       for name <- ~w(project projects namespace), do: refute(is_map_key(metadata, name))
+
+      # Only the request for an operation of ExOS core has the digest of its resources.
+      core? = entry.kind == "approval_requested" and not is_map_key(metadata, "execution_id")
+      assert is_map_key(metadata, "resources_sha256") == core?
     end
   end
 

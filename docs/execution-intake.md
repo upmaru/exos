@@ -414,7 +414,7 @@ A 200 means only that the decision is recorded. An approved write then starts by
 | 409 | `plan_not_allowed` | The policy no longer allows this plan, so the approval ended the write as `not_submitted`. A denial never gets this answer |
 | 503 | `journal_unavailable`, `reader_key_unavailable` | Nothing was decided. Retry |
 
-After a lost answer send the same decision again with a fresh assertion. After a restart of ExOS a first decision on an older request gets `approval_refused`, because its write has ended.
+After a lost answer send the same decision again with a fresh assertion. After a restart of ExOS a first decision on an older request gets `approval_closed`, because its write has ended. Whoever could not decide it before still gets `approval_refused`.
 
 ## Approved writes
 

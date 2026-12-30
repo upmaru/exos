@@ -28,8 +28,9 @@ defmodule ExOS.Capability.Approvals do
   end
 
   @doc """
-  Binds a pending request to the resources it is about, without naming them. Like
-  the plan digest it is keyed, so it confirms nothing to a reader of the database.
+  Binds a pending request for an operation of ExOS core to the resources it is about, without
+  naming them. Like the plan digest it is keyed, so it confirms nothing to a reader of the
+  database. The request of a governed write has its namespace instead.
   """
   def resources_digest(approval_id, resources) do
     key = :persistent_term.get({__MODULE__, :plan_key})
@@ -60,14 +61,8 @@ defmodule ExOS.Capability.Approvals do
 
   defp save_preview(context, plan, descriptor, module, now, governed) do
     hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
-    resources = Governance.resources(descriptor, plan.input)
-
-    metadata =
-      Map.merge(metadata(plan, hash), %{
-        "issued_at" => now,
-        "resources_sha256" => resources_digest(plan.approval_id, resources)
-      })
-
+    metadata = plan |> metadata(hash) |> Map.put("issued_at", now)
+    metadata = Map.merge(metadata, resources(descriptor, plan))
     namespace = Capability.Namespace.of(descriptor, plan.input)
 
     # The policy check, the request and its evidence share one transaction.
@@ -87,6 +82,13 @@ defmodule ExOS.Capability.Approvals do
       error -> error
     end
   end
+
+  # The policy names the approvers of a governed write by the namespace of its entry. The host
+  # names those of other operations by their resources.
+  defp resources(%{governed: true}, _), do: %{}
+
+  defp resources(descriptor, %{approval_id: id, input: input}),
+    do: %{"resources_sha256" => resources_digest(id, Map.take(input, descriptor.resource_fields))}
 
   defp store_request(%{metadata: metadata} = attrs, issued_at, propose) do
     expiry = metadata["expires_at"]
