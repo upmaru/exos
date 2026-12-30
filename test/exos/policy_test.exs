@@ -234,6 +234,86 @@ defmodule ExOS.PolicyTest do
     end
   end
 
+  describe "a namespace is open" do
+    defp open?(policy, name \\ "agents", target \\ target()),
+      do: Policy.open?(policy, target, name, @now)
+
+    test "if every document grants one principal one operation there, also with an approval" do
+      assert open?(policy(:baseline))
+      assert open?(policy(:baseline, %{baseline: grants(%{"approval" => "always"})}))
+      refute open?(policy(:baseline), "builds")
+      refute open?(policy(:baseline), "agents", "exos-vz-2")
+
+      for kind <- [:baseline, :owner_grants],
+          other <- [
+            %{"namespaces" => ["builds"]},
+            %{"principals" => ["agent:pi"]},
+            %{"operations" => ["incus_instance_delete"]}
+          ] do
+        refute open?(policy(:baseline, %{kind => grants(other)}))
+      end
+
+      for kind <- [:baseline, :owner_grants],
+          do: refute(open?(policy(:baseline, %{kind => %{"grants" => []}})))
+    end
+
+    test "to a new principal that the owner names, and to nobody before that" do
+      baseline = %{"grants" => [open_grant()]}
+      assert open?(policy(:baseline, %{baseline: baseline}))
+      refute open?(policy(:baseline, %{baseline: baseline, owner_grants: %{"grants" => []}}))
+      other = grants(%{"principals" => ["service:ci"]})
+      refute open?(policy(:baseline, %{baseline: baseline, owner_grants: other}))
+    end
+
+    test "only if one grant of each document has both, and never two together" do
+      [one, other] = ["incus_instance_list", "incus_instance_get"]
+      pi = %{"principals" => ["agent:pi"], "operations" => [other]}
+      apart = %{"grants" => [grant(%{"operations" => [one]}), grant(Map.put(pi, "id", "b"))]}
+      # The baseline gives each of them one operation, and the owner the other one.
+      crossed = grants(%{"operations" => [other]})
+      refute open?(policy(:baseline, %{baseline: apart, owner_grants: crossed}))
+      assert open?(policy(:baseline, %{baseline: apart, owner_grants: grants(pi)}))
+      assert open?(policy(:baseline, %{baseline: grants(pi), owner_grants: apart}))
+    end
+
+    test "or not, for documents that are as large as they can be, without a pair for each" do
+      names = fn prefix -> for n <- 1..256, do: "#{prefix}#{n}" end
+      operations = names.("operation_")
+      large = %{"principals" => names.("agent:a"), "operations" => operations}
+      other = %{large | "principals" => names.("robot:b")}
+      last = %{"principals" => ["agent:a256"], "operations" => ["operation_256"]}
+      many = for n <- 1..12, do: grant(Map.put(other, "id", "g#{n}"))
+      new = %{"new_principals" => [%{"gateway" => "macus", "prefix" => "agent:"}]}
+      baseline = &policy(:baseline, %{baseline: %{"grants" => &1}, owner_grants: &2})
+
+      for {policy, expected} <- [
+            {baseline.([grant(large)], grants(last)), true},
+            {baseline.([grant(large)], grants(large)), true},
+            {baseline.([grant(large)], grants(other)), false},
+            {baseline.(many, %{"grants" => many}), true},
+            {baseline.(many, grants(large)), false},
+            {baseline.([grant(Map.merge(other, new))], grants(large)), true},
+            {baseline.([], %{"grants" => many}), false},
+            {baseline.(many, %{"grants" => []}), false}
+          ] do
+        # One pair for each principal and operation would be 65,536 for each grant.
+        {:reductions, before} = Process.info(self(), :reductions)
+        assert open?(policy) == expected
+        {:reductions, later} = Process.info(self(), :reductions)
+        assert later - before < 500_000
+      end
+    end
+
+    test "only while the policy is valid, which is checked before any grant" do
+      policy = policy(:enrolled)
+      # It would fail on these.
+      broken = %{policy | layers: for(layer <- policy.layers, do: %{layer | grants: :broken})}
+      refute Policy.open?(broken, target(), "agents", 2_000_000_000_000)
+      assert open?(policy)
+      refute Policy.open?(policy, target(), "agents", 2_000_000_000_000)
+    end
+  end
+
   test "a caller is named if every document grants it one same operation" do
     caller = %{gateway: "macus", principal: "agent:claude", target: target()}
     [list, get] = ["incus_instance_list", "incus_instance_get"]

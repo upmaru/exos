@@ -5,7 +5,7 @@ defmodule ExOS.Web.DeclaredNamespaceTest do
   """
   use ExOS.ProviderWriteCase
 
-  alias ExOS.Capability.{Budget, Governance}
+  alias ExOS.Capability.Governance
   alias ExOS.{PolicyFixtures, ProviderFixture}
 
   @create "site_create"
@@ -54,22 +54,6 @@ defmodule ExOS.Web.DeclaredNamespaceTest do
     assert %{"stage" => "awaiting_approval", "execution_id" => id} = receipt
     assert_received {:planned, %{"input" => ^input}}
     id
-  end
-
-  # Holds what waits for its slot until the policy has changed.
-  defp held(start, change) do
-    budget = Process.whereis(Budget)
-    :ok = :sys.suspend(budget)
-    result = start.()
-
-    until(fn ->
-      {:messages, messages} = Process.info(budget, :messages)
-      Enum.any?(messages, &match?({:"$gen_call", _, {:reserve, _, _}}, &1))
-    end)
-
-    change.()
-    :ok = :sys.resume(budget)
-    result
   end
 
   test "a grant for one site allows a read and a create there", %{key: key} do

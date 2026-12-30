@@ -162,6 +162,7 @@ defmodule ExOS.Journal.Routed do
     admission
     |> Map.take([:gateway, :principal, :target])
     |> Map.merge(%{kind: kind, metadata: metadata})
+    |> Journal.Namespace.put(:unknown)
   end
 
   # Only the admission says whether the size alone is enough.
@@ -190,6 +191,7 @@ defmodule ExOS.Journal.Routed do
       admission
       |> Map.take([:gateway, :principal, :target])
       |> Map.merge(%{kind: "request", metadata: %{"admission_sequence" => sequence}})
+      |> Journal.Namespace.put(:unknown)
 
     case append_sealed(attrs, content, now) do
       {:ok, _} -> {:ok, body}

@@ -175,7 +175,7 @@ Use the existing [execution journal](../openspec/changes/add-execution-journal/d
 
 The journal is the source of truth for approval state. The `capability_approvals` projection links the request, decision and any consuming intent to their journal sequences. Each update commits with its event.
 
-Each dispatch has one correlation ID. Entries include sequence, time and known gateway, principal and target. Decisions about [governed operations](#governed-operations) name the [policy](deployment-policy.md#at-admission) that made them. Metadata holds only identifiers and decisions, never argument values, grants, results or exception messages. The one exception is the project of a provider's read, which its intent names under `project`.
+Each dispatch has one correlation ID. Entries include sequence, time and known gateway, principal and target. Decisions about [governed operations](#governed-operations) name the [policy](deployment-policy.md#at-admission) that made them. Metadata holds only identifiers and decisions, never argument values, grants, results or exception messages. The namespace of a call, such as an Incus project, stands in the field `namespace` of each of its entries.
 
 ### Sealed content
 

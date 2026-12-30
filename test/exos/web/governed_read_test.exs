@@ -345,7 +345,9 @@ defmodule ExOS.Web.GovernedReadTest do
     assert [{request, _}] = entries("request")
     assert request |> open_content() |> Jason.decode!() == body
     assert [{intent, decided}] = entries("capability_intent")
-    assert %{"project" => "agents", "policy" => %{"revision" => 1} = policy} = decided
+    assert %{"policy" => %{"revision" => 1} = policy} = decided
+    refute is_map_key(decided, "project")
+    assert intent.namespace == "agents"
     assert request.sequence < intent.sequence
 
     assert [{outcome, %{"code" => "ok", "policy" => ^policy} = ended}] =
@@ -582,7 +584,8 @@ defmodule ExOS.Web.GovernedReadTest do
       policy([grant()])
       assert json_response(submit(key, body("incus_instance_list", %{})), 202)["result"]
       assert_received {:asked, %{"input" => %{"project" => "agents"}}}
-      assert [{_, %{"project" => "agents"}}] = entries("capability_intent")
+      assert [{%{namespace: "agents"}, metadata}] = entries("capability_intent")
+      refute is_map_key(metadata, "project")
     end
 
     test "several are named to the caller and not to the journal", %{key: key} do
@@ -984,7 +987,9 @@ defmodule ExOS.Web.GovernedReadTest do
       scopes: ["journal.read"]
     }
 
-    assert {:ok, [%{metadata: %{"project" => "agents"}}, outcome]} = Audit.lookup(caller, id)
+    assert {:ok, [intent, outcome]} = Audit.lookup(caller, id)
+    assert {intent.namespace, outcome.namespace} == {"agents", "agents"}
+    refute is_map_key(intent.metadata, "project")
     assert %{"length" => _, "sha256" => _} = outcome.metadata["result"]
   end
 end

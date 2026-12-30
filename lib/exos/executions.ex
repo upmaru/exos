@@ -14,7 +14,7 @@ defmodule ExOS.Executions do
 
   alias ExOS.Admission.Admitted
   alias ExOS.{Capability, Dispatcher, Journal, Repo, UUIDv7}
-  alias ExOS.Capability.{Approval, Governance}
+  alias ExOS.Capability.{Approval, Governance, Namespace}
   alias ExOS.Executions.{Decision, Execution, Pending, Submission, Unsent, Write}
   alias ExOS.Journal.{Content, Projection, Retention, Visibility}
   alias ExOS.Providers.Reads
@@ -55,33 +55,45 @@ defmodule ExOS.Executions do
 
   # Outside the writer, because checking an input can take a second. The result only counts
   # for a new receipt: an existing one can be recovered whatever the policy says now. It is
-  # a read, `:write`, a refusal, or `nil` for an operation that the host has to list.
+  # a read, `:write`, a refusal, or `nil` for an operation that the host has to list, and
+  # the namespace of what will be recorded.
   defp prepare(a, step) do
     cond do
       write = Write.contract(a.target, step) -> prepare_write(a, step, write)
-      Capability.operation_id?(step.operation_id) -> nil
+      Capability.operation_id?(step.operation_id) -> listed(a, step)
       true -> prepare_read(a, step)
     end
   end
 
-  defp prepare_write(a, step, contract) do
+  defp listed(a, step), do: {nil, Namespace.named(a.target, step.operation_id, step.input)}
+
+  defp prepare_write(a, step, {descriptor, _} = contract) do
     case Write.check(a, step, contract) do
-      :ok -> :write
-      {:error, refusal} -> refusal
+      :ok -> {:write, Namespace.of(descriptor, step.input)}
+      {:error, refusal} -> {refusal, nil}
     end
   end
 
   defp prepare_read(a, step) do
     case Reads.prepare(caller(a), step.operation_id, step.contract_version, step.input) do
-      {:ok, read} -> read
-      {:error, %{code: :unknown}} -> nil
+      {:ok, read} -> {read, read.request.namespace}
+      {:error, %{code: :unknown}} -> listed(a, step)
       # The same answer as for an operation that does not exist.
-      {:error, %{code: :unavailable} = refusal} -> %{refusal | code: :execution_forbidden}
-      {:error, refusal} -> refusal
+      {:error, %{code: :unavailable} = refusal} -> {%{refusal | code: :execution_forbidden}, nil}
+      {:error, refusal} -> {refusal, nil}
     end
   end
 
   defp caller(a), do: Map.take(a, [:gateway, :principal, :target, :scopes])
+
+  @doc "The namespace for the entry of a submission that was refused with this body."
+  @spec refused_namespace(Admitted.t(), term()) :: Namespace.t()
+  def refused_namespace(%Admitted{assertion: a}, body) do
+    case Submission.parse(body) do
+      {:ok, step} -> Namespace.refused(a.target, step.operation_id, step.input)
+      _ -> :unknown
+    end
+  end
 
   @doc "Ends an execution that has not started. One that did start is left alone."
   @spec close(String.t(), String.t()) :: :ok | {:error, atom()}
@@ -140,9 +152,9 @@ defmodule ExOS.Executions do
 
   # Only a new receipt needs room and the sealed request. Without them an existing one
   # can still be recovered.
-  defp intake(admission, step, read) do
+  defp intake(admission, step, work) do
     record = fn request ->
-      Journal.Writer.run(fn -> record(admission, step, read, request) end)
+      Journal.Writer.run(fn -> record(admission, step, work, request) end)
     end
 
     with :ok <- Retention.ready(),
@@ -423,12 +435,13 @@ defmodule ExOS.Executions do
   defp create(%{assertion: %{deadline: deadline}}, _, _, _, now) when deadline <= now,
     do: {:error, :assertion_expired}
 
-  defp create(%{assertion: a, journal_sequence: sequence}, step, work, request, now) do
+  defp create(%{assertion: a} = admission, step, {work, namespace}, request, now) do
     grants = grants(a)
 
     with :ok <- permitted(a, step, work, grants),
          {:ok, sealed} <- request(request),
-         {:ok, execution} <- persist(a, sequence, step, {sealed, governed(work)}, now) do
+         {:ok, execution} <-
+           persist(admission, step, {sealed, governed(work), namespace}, now) do
       {:ok, next(execution, a, step, work, grants)}
     end
   end
@@ -446,7 +459,8 @@ defmodule ExOS.Executions do
       else: execution
   end
 
-  defp persist(a, sequence, step, {request, governed}, now) do
+  defp persist(admission, step, {request, governed, namespace}, now) do
+    %{assertion: a, journal_sequence: sequence} = admission
     id = UUIDv7.generate()
 
     metadata = %{
@@ -463,9 +477,9 @@ defmodule ExOS.Executions do
     attrs = Map.take(a, [:gateway, :principal, :target])
     submitted = Map.merge(attrs, %{kind: "request", metadata: metadata, content: request})
     recorded = Map.merge(attrs, %{kind: "execution_recorded", metadata: receipt})
+    append = &(&1 |> Journal.Namespace.put(namespace) |> Journal.append_in_transaction(now))
 
-    with {:ok, _} <- Journal.append_in_transaction(submitted, now),
-         {:ok, _} <- Journal.append_in_transaction(recorded, now) do
+    with {:ok, _} <- append.(submitted), {:ok, _} <- append.(recorded) do
       {:ok, Repo.insert!(Projection.load(Execution, id))}
     else
       {:error, :reader_key_changed} = changed -> changed

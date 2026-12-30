@@ -497,6 +497,8 @@ defmodule ExOS.AdmissionTest do
       assert [refusal] = entries("refusal")
       assert refusal.principal == "agent:claude"
       assert Journal.metadata(refusal)["scope"] == "incus.native"
+      # Nobody read which project it is about.
+      assert {refusal.namespace, Journal.metadata(refusal)["namespace_unknown"]} == {nil, true}
     end
 
     test "Docker without docker.engine", %{private: private, seed: seed} do

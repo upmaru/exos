@@ -13,6 +13,7 @@ defmodule ExOS.Providers.Contract do
       That of a write cannot have the name of another part of a plan's `effects`.
   """
   alias ExOS.Capability
+  alias ExOS.Journal.Namespace
   alias ExOS.Providers.Schema
 
   @max_read 262_144
@@ -110,7 +111,7 @@ defmodule ExOS.Providers.Contract do
   defp namespace?(field, %{"project" => _}) when field != "project", do: false
 
   defp namespace?(field, %{} = input) when is_map_key(input, field),
-    do: Capability.namespace?(input[field])
+    do: Namespace.name?(input[field])
 
   defp namespace?(_, _), do: true
 

@@ -237,6 +237,13 @@ defmodule ExOS.Web.ExecutionControllerTest do
       assert %{"stage" => "succeeded", "result" => %{"done" => true}} =
                json_response(read(key, governed, scopes, "admitted"), 202)
 
+      # The host lists this read of ExOS core, and its contract declares the field.
+      %{namespace: "agents", journal_sequence: outcome} =
+        Repo.get_by!(Execution, dispatch_id: "admitted")
+
+      assert Repo.get!(Entry, outcome).namespace == "agents"
+      assert Repo.get_by!(Execution, dispatch_id: "before").namespace == nil
+
       activate(2, [])
       refused = json_response(read(key, governed, scopes, "refused"), 404)
       assert refused["error"]["code"] == "unavailable"

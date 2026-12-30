@@ -116,8 +116,13 @@ defmodule ExOS.Journal.RoutedTest do
                "provider" => "exos-containers-gateway",
                "status" => 201,
                "resource" => "4f1c",
-               "ended_at" => @ended
+               "ended_at" => @ended,
+               "namespace_unknown" => true
              }
+
+      # Nobody reads the project out of a request to the provider's own API.
+      assert %{namespace: nil} = entry
+      assert %{"namespace_unknown" => true} = hd(metadata("routed_request"))
 
       assert {:ok, _} = Journal.verify_chain()
     end
@@ -148,7 +153,7 @@ defmodule ExOS.Journal.RoutedTest do
         assert {:ok, :known} = Routed.record(@docker, outcome(sequence))
 
         expected = %{"admission_sequence" => sequence, "provider" => @docker.id}
-        expected = Map.put(expected, "ended_at", @ended)
+        expected = Map.merge(expected, %{"ended_at" => @ended, "namespace_unknown" => true})
         expected = if status, do: Map.put(expected, "status", status), else: expected
         assert List.last(metadata("routed_outcome")) == expected
       end
@@ -162,7 +167,8 @@ defmodule ExOS.Journal.RoutedTest do
       record = outcome(sequence, %{"status" => nil, "resource" => nil})
       assert {:ok, :recorded} = Routed.record(@docker, record)
       assert [metadata] = metadata("routed_outcome")
-      assert Map.keys(metadata) == ["admission_sequence", "ended_at", "provider"]
+      keys = ["admission_sequence", "ended_at", "namespace_unknown", "provider"]
+      assert Map.keys(metadata) == keys
     end
 
     test "that repeats stores nothing, even if it differs", context do
@@ -290,7 +296,8 @@ defmodule ExOS.Journal.RoutedTest do
       assert [request] = entries("request")
       assert [outcome] = entries("routed_outcome")
       assert outcome.sequence == request.sequence + 1
-      assert %{principal: "owner", gateway: "macus"} = request
+      assert %{principal: "owner", gateway: "macus", namespace: nil} = request
+      assert Journal.metadata(request)["namespace_unknown"]
       assert open_content(request) == "PASSWORD=hunter2"
       assert open_content(outcome) == "{\"Id\":1}"
 
@@ -466,6 +473,7 @@ defmodule ExOS.Journal.RoutedTest do
 
       assert {:ok, :known} = Routed.record(@docker, stream(sequence, "opened"))
       base = %{"admission_sequence" => sequence, "provider" => @docker.id, "at" => 1}
+      base = Map.put(base, "namespace_unknown", true)
 
       closed =
         Map.merge(base, %{
@@ -532,6 +540,7 @@ defmodule ExOS.Journal.RoutedTest do
                "event" => "content",
                "at" => 1,
                "number" => 1,
+               "namespace_unknown" => true,
                "part" => %{"length" => 6}
              }
 

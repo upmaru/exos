@@ -8,7 +8,7 @@ defmodule ExOS.Lifecycle.RebuildTest do
   alias ExOS.Capability.Audit
   alias ExOS.{Executions, Journal}
   alias ExOS.Executions.Events
-  alias ExOS.Journal.Replay
+  alias ExOS.Journal.{Entry, Namespace, Replay}
 
   @fixture "test/fixtures/journal-every-state.json" |> File.read!() |> Jason.decode!()
   @host "exos-vz-1"
@@ -44,6 +44,17 @@ defmodule ExOS.Lifecycle.RebuildTest do
     end
 
     assert {:ok, 94} = Replay.verify()
+  end
+
+  test "every governed write has its namespace, and no metadata names one" do
+    for %{"governed" => governed} = row <- @fixture["executions"],
+        do: assert(row["namespace"] == if(governed == "write", do: "agents"))
+
+    for entry <- Repo.all(Entry) do
+      metadata = Journal.metadata(entry)
+      assert Namespace.check(%{Map.from_struct(entry) | metadata: metadata}) == :ok
+      for name <- ~w(project projects namespace), do: refute(is_map_key(metadata, name))
+    end
   end
 
   test "the feed names the state after each entry" do

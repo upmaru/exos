@@ -2,7 +2,8 @@ defmodule ExOS.Lifecycle.RecordsTest do
   @moduledoc "Executions, approvals and policy installations move with their entry or not at all."
   use ExOS.DataCase
 
-  import ExOS.JournalFixtures, only: [append: 3, execution: 3, execution: 5, tip: 0, uncertain: 3]
+  import ExOS.JournalFixtures,
+    only: [append: 3, execution: 3, execution: 5, namespace: 1, tip: 0, uncertain: 3]
 
   alias ExOS.Capability.{Approval, Audit}
   alias ExOS.{Executions, Journal, Lifecycle, UUIDv7}
@@ -55,7 +56,8 @@ defmodule ExOS.Lifecycle.RecordsTest do
     if state == "approved" do
       m = Map.merge(m, %{"decision" => "approve", "request_sequence" => source.sequence})
       actor = %{@actor | principal: "owner"}
-      attrs = Map.merge(actor, %{kind: "approval_decided", metadata: m})
+      attrs = %{kind: "approval_decided", metadata: m, namespace: namespace(m)}
+      attrs = Map.merge(actor, attrs)
       {:ok, _} = Journal.append(attrs, now: 100)
     end
 
@@ -144,7 +146,8 @@ defmodule ExOS.Lifecycle.RecordsTest do
   end
 
   defp move(record, kind, metadata) do
-    attrs = Map.merge(@actor, %{kind: kind, metadata: metadata})
+    attrs = %{kind: kind, metadata: metadata, namespace: namespace(metadata)}
+    attrs = Map.merge(@actor, attrs)
     append = fn -> Journal.append_in_transaction(attrs, 100) end
     Projection.move(record, kind, metadata, append)
   end

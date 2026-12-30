@@ -11,7 +11,7 @@ defmodule ExOS.Capability.Audit do
   import Ecto.Query
 
   alias ExOS.{CanonicalJSON, Capability}
-  alias ExOS.Capability.{Governance, Policy}
+  alias ExOS.Capability.{Governance, Namespace, Policy}
   alias ExOS.Executions.Execution
   alias ExOS.Journal
   alias ExOS.Journal.{Content, Entry, Projection}
@@ -21,7 +21,9 @@ defmodule ExOS.Capability.Audit do
   @kinds ~w(capability_denied capability_intent capability_accepted capability_outcome capability_reconciled approval_requested approval_decided approval_expired)
 
   @doc false
-  def reject(caller, operation_id, id, code, execution_id \\ nil, request \\ nil, evidence \\ %{})
+  # `refused` can have the `input`, its sealed form as `request`, the `evidence` of a policy
+  # and the `execution_id`, if this refusal ends it.
+  def reject(caller, operation_id, id, code, refused \\ %{})
       when code in [
              :unavailable,
              :invalid_input,
@@ -35,8 +37,10 @@ defmodule ExOS.Capability.Audit do
         :error -> %{}
       end
 
+    execution_id = refused[:execution_id]
+
     metadata =
-      Map.merge(evidence, %{
+      Map.merge(refused[:evidence] || %{}, %{
         # An execution already names its operation. Otherwise it is text from the caller.
         "operation_id" =>
           if(execution_id || Capability.operation_id?(operation_id), do: operation_id),
@@ -44,22 +48,34 @@ defmodule ExOS.Capability.Audit do
         "code" => Atom.to_string(code)
       })
 
-    attrs = attrs(identity, "capability_denied", link(metadata, execution_id))
+    attrs =
+      identity
+      |> attrs("capability_denied", link(metadata, execution_id))
+      |> Journal.Namespace.put(namespace(identity[:target], operation_id, id, refused[:input]))
 
     # Without a reader key the denial is still recorded, only without its input.
     recorded =
       with {:error, :reader_key_unavailable} <-
-             Content.with_sealed(request, &commit(Map.put(attrs, :content, &1))),
+             Content.with_sealed(refused[:request], &commit(Map.put(attrs, :content, &1))),
            do: commit(attrs)
 
     with {:ok, _} <- recorded, do: {:error, code}
   end
 
+  # A refusal of something recorded has its namespace, whatever the policy opens by now.
+  defp namespace(target, operation_id, id, input) do
+    case Namespace.recorded(target, id) do
+      {:ok, namespace} -> namespace
+      :error -> Namespace.refused(target, operation_id, input)
+    end
+  end
+
   @doc false
-  def intent(context, %{effects: :read_only} = descriptor, content, request \\ nil) do
+  def intent(context, %{effects: :read_only} = descriptor, input, content, request \\ nil) do
     attrs =
       context
       |> attrs("capability_intent", intent_metadata(context, descriptor))
+      |> Journal.Namespace.put(Namespace.of(descriptor, input))
       |> Map.put(:content, content)
 
     if Governance.governed?(descriptor),
@@ -79,8 +95,6 @@ defmodule ExOS.Capability.Audit do
   # The same for a recorded read of a provider. The policy decides here for the last time.
   def read_intent(context, %Reads{} = read) do
     metadata = intent_metadata(context, read.contract)
-    project = read.request.namespace
-    metadata = if project, do: Map.put(metadata, "project", project), else: metadata
 
     Journal.Writer.run(fn ->
       now = System.os_time(:millisecond)
@@ -280,6 +294,8 @@ defmodule ExOS.Capability.Audit do
   @doc false
   def append_and_project(%{metadata: %{"execution_id" => id}} = attrs, now) do
     record = Projection.checked(Execution, id)
+    # Every entry of an execution belongs where its first one does.
+    attrs = Journal.Namespace.put(attrs, record.namespace)
     attrs = put_in(attrs, [:metadata, "step_id"], record.step_id)
     append = fn -> append(attrs, now) end
 
@@ -298,6 +314,14 @@ defmodule ExOS.Capability.Audit do
 
   defp require_reader(%{kind: "capability_intent"}), do: Content.require_reader()
   defp require_reader(_), do: {:ok, nil}
+
+  # What follows an intent belongs where the intent does. A caller names no namespace.
+  defp attrs(%Entry{} = intent, kind, metadata) do
+    intent
+    |> Map.from_struct()
+    |> attrs(kind, metadata)
+    |> Journal.Namespace.put(intent.namespace)
+  end
 
   defp attrs(identity, kind, metadata) do
     identity
@@ -348,11 +372,11 @@ defmodule ExOS.Capability.Audit do
       entry
       |> Journal.metadata()
       |> Map.take(
-        ~w(correlation_id operation_id contract_version decision intent_sequence outcome_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery withheld execution_id policy policy_reason policy_layer project result submitted reason provider native_operation_id)
+        ~w(correlation_id operation_id contract_version decision intent_sequence outcome_sequence code approval_id plan_sha256 expires_at request_sequence decision_sequence recovery withheld execution_id policy policy_reason policy_layer result submitted reason provider native_operation_id)
       )
 
     entry
-    |> Map.take([:sequence, :recorded_at, :kind, :target, :principal, :gateway])
+    |> Map.take([:sequence, :recorded_at, :kind, :target, :namespace, :principal, :gateway])
     |> Map.put(:metadata, metadata)
   end
 end

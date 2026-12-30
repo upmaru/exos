@@ -24,7 +24,7 @@ defmodule ExOS.Journal.CutTest do
 
   defp append(kind, metadata) do
     attrs = Map.merge(@actor, %{kind: kind, target: host_id(), metadata: metadata})
-    {:ok, entry} = Journal.append(attrs)
+    {:ok, entry} = attrs |> Map.put(:namespace, namespace(metadata)) |> Journal.append()
     entry
   end
 

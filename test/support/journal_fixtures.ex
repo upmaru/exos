@@ -42,10 +42,32 @@ defmodule ExOS.JournalFixtures do
     %{manifest: manifest, saved: saved, entry: entry}
   end
 
-  @doc "Appends an entry of gateway `macus` and its principal `agent`, with sealed `text`."
-  def append(kind, metadata, now, text \\ nil) do
+  @doc """
+  Appends an entry of gateway `macus` and its principal `agent`, with sealed `text`. It has
+  the namespace of what it is about. A governed write is in `agents`.
+  """
+  def append(kind, metadata, now, text \\ nil),
+    do: append_in(namespace(metadata), kind, metadata, now, text)
+
+  @doc "The namespace of the execution or approval that the metadata names."
+  def namespace(%{"governed" => "write"}), do: "agents"
+
+  def namespace(metadata) do
+    id = metadata["execution_id"] || metadata["approval_id"] || ""
+
+    Repo.one(
+      from e in Entry,
+        where: fragment("? ->> 'execution_id'", e.metadata) == ^id,
+        or_where: fragment("? ->> 'approval_id'", e.metadata) == ^id,
+        order_by: e.sequence,
+        limit: 1,
+        select: e.namespace
+    )
+  end
+
+  defp append_in(namespace, kind, metadata, now, text) do
     attrs = %{kind: kind, metadata: metadata, target: GatewayFixtures.host_id()}
-    attrs = Map.merge(attrs, %{principal: "agent", gateway: "macus"})
+    attrs = Map.merge(attrs, %{principal: "agent", gateway: "macus", namespace: namespace})
 
     attrs =
       if text do
@@ -76,7 +98,8 @@ defmodule ExOS.JournalFixtures do
     admission = append("routed_request", route, now)
     ids = %{"execution_id" => UUIDv7.generate(), "step_id" => "step"}
     operation = %{"operation_id" => "read", "contract_version" => "1"}
-    append("request", Map.merge(ids, operation), now, "request " <> dispatch)
+    text = "request " <> dispatch
+    append_in(namespace(more), "request", Map.merge(ids, operation), now, text)
 
     receipt = %{
       "admission_sequence" => admission.sequence,
