@@ -576,6 +576,62 @@ defmodule ExOS.IncusAccess.ReplaceTest do
     whole!(m, 3)
   end
 
+  describe "a list that arrives while Incus takes the last one" do
+    # Adds a project with one list, and another one with the next while the first is written.
+    defp two_lists(m, verdict \\ :ok) do
+      test = self()
+      for name <- ~w(two three), do: Incus.project(m.incus, name, %{"restricted" => "true"})
+
+      Incus.hook(m.incus, fn method, _ ->
+        if method == "PUT" do
+          send(test, {:waits, self()})
+          receive do: (:go -> verdict)
+        else
+          :ok
+        end
+      end)
+
+      one = signed(m, %{"revision" => 13, "projects" => ~w(agents two)})
+      two = signed(m, %{"revision" => 14, "projects" => ~w(agents three two)})
+      first = Task.async(fn -> Keeper.put(m.keeper, one) end)
+      assert_receive {:waits, request}, 5_000
+      second = Task.async(fn -> Keeper.put(m.keeper, two) end)
+      wait_for(fn -> status(m).revision == 14 end)
+      Incus.hook(m.incus, fn _, _ -> :ok end)
+      send(request, :go)
+
+      for task <- [first, second] do
+        assert {:ok, %{state: "ready", projects: ~w(agents three two)}} =
+                 Task.await(task, 30_000)
+      end
+    end
+
+    test "does not take the change of the program for one by hand", %{m: m} do
+      m = ready(m)
+      log = capture_log(fn -> two_lists(m) end)
+      refute log =~ "by hand"
+      refute is_map_key(status(m), :corrected)
+
+      # It still knows one when there is one.
+      Incus.edit(m.incus, own(m)["fingerprint"], %{"projects" => ["agents"]})
+      assert %{corrected: %{kind: :projects}} = compare(m)
+    end
+
+    test "does not do so either if the answer of Incus was lost", %{m: m} do
+      m = ready(m)
+      refute capture_log(fn -> two_lists(m, :lost) end) =~ "by hand"
+      refute is_map_key(status(m), :corrected)
+    end
+
+    test "does not hide a change by hand that was put back before it", %{m: m} do
+      m = ready(m)
+      Incus.edit(m.incus, own(m)["fingerprint"], %{"restricted" => false})
+      log = capture_log(fn -> two_lists(m) end)
+      assert log =~ "Corrected in Incus after a change by hand: restricted"
+      assert %{corrected: %{kind: :restricted}} = status(m)
+    end
+  end
+
   test "what an earlier list wanted is not written any more", %{m: m} do
     m = ready(m)
     test = self()
