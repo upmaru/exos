@@ -7,6 +7,7 @@ defmodule ExOS.Repo.Migrations.CreateExecutions do
       add :gateway, :text, null: false
       add :principal, :text, null: false
       add :target, :text, null: false
+      add :namespace, :text
       add :dispatch_id, :text, null: false
       add :request_sha256, :text, null: false
       add :step_id, :text, null: false
