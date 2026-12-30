@@ -421,6 +421,13 @@ pkgs.testers.runNixOSTest {
     with subtest("A certificate without a project reads and changes nothing in any project"):
         t.assertEqual(status()["projects"], [])
         before = everything()
+        image = before["images?recursion=1&project=default"][0]["fingerprint"]
+        for path in [
+            "certificates", "networks", "networks?recursion=1", "storage-pools", "storage-pools/slow", "operations",
+            f"images/{image}", "images/aliases/tiny", "images?project=default", "profiles?project=default",
+        ]:
+            code, text = request("GET", f"/1.0/{path}")
+            print(f"SEES {path}: {code} {marker in text} {text[-260:]}")
         for project in ["agents", "open", "default", "more"]:
             for path in [
                 f"instances?recursion=1&project={project}", f"instances/witness?project={project}",
@@ -476,11 +483,13 @@ pkgs.testers.runNixOSTest {
         t.assertNotIn(marker, request("GET", "/1.0/instances/witness?project=agents", key="/root/theirs")[1])
         machine.wait_until_succeeds("test $(systemctl show -P ActiveState exos-incus) = inactive", timeout=120)
 
-    with subtest("An entry that its own certificate deleted is not added again"):
+    with subtest("The certificate cannot delete its entry, and one that somebody deleted is not added again"):
         hand_over(revision=6, generation=4, projects=["agents"])
         fingerprint = wait_for_state("ready")["certificate"]["fingerprint"]
-        code, text = request("DELETE", f"/1.0/certificates/{fingerprint}")
-        t.assertEqual(code, 200, text)
+        entry = entries()[fingerprint]
+        t.assertEqual(request("DELETE", f"/1.0/certificates/{fingerprint}")[0], 403)
+        t.assertEqual(entries()[fingerprint], entry)
+        machine.succeed(f"incus config trust remove {fingerprint}")
         for _ in range(2):
             hand_over(revision=6, generation=4, projects=["agents"])
             wait_for_state("refused", "entry_removed")
