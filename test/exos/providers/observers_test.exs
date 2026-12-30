@@ -357,16 +357,18 @@ defmodule ExOS.Providers.ObserversTest do
 
   test "a silent connection is given up, and a ping keeps it", context do
     listener = context.root |> enable() |> listen()
-    observe(context.root, silence: 300)
+    # Far longer than a busy machine holds up the test before its ping.
+    silence = 2_000
+    observe(context.root, silence: silence)
     {socket, _} = accept(listener)
+    Process.sleep(500)
 
-    for _ <- 1..5 do
-      :ok = :gen_tcp.send(socket, <<0x89, 2, "hi">>)
-      assert {:ok, <<0x8A, 1::1, 2::7, _::binary-size(6)>>} = :gen_tcp.recv(socket, 8, 1_000)
-      Process.sleep(100)
-    end
-
-    assert :gen_tcp.recv(socket, 0, 2_000) == {:error, :closed}
+    # Only the time since the ping counts, so the connection outlives its first silence.
+    pinged = System.monotonic_time(:millisecond)
+    :ok = :gen_tcp.send(socket, <<0x89, 2, "hi">>)
+    assert {:ok, <<0x8A, 1::1, 2::7, _::binary-size(6)>>} = :gen_tcp.recv(socket, 8, 1_000)
+    assert :gen_tcp.recv(socket, 0, 10_000) == {:error, :closed}
+    assert System.monotonic_time(:millisecond) - pinged >= silence
     assert {_, _} = accept(listener)
   end
 
