@@ -172,7 +172,11 @@ defmodule ExOS.Web.GovernedReadTest do
     }
 
     content = %{"application/json" => %{"schema" => schema}}
-    %{"requestBody" => %{"required" => true, "content" => content}}
+
+    %{
+      "requestBody" => %{"required" => true, "content" => content},
+      "x-exos-namespace" => "project"
+    }
   end
 
   # Without a directory a check does nothing, also one that is already scheduled. One that is

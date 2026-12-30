@@ -8,8 +8,8 @@ defmodule ExOS.Providers.Writes do
   caller's scopes, the policy and an approval are still needed.
 
   Every operation without the mark of a read is a write here, whatever its contract says
-  about being destructive. It acts in one project, which its input names. An operation whose
-  contract has no `project` is not found here.
+  about being destructive. It acts in one namespace, in the field of its input that the
+  contract declares.
 
   `plan/3` asks the provider for a plan, and `submit/2` sends exactly that plan, once. The
   provider's answer is a receipt. `ExOS.Executions.Submitted` records what it says.
@@ -17,7 +17,7 @@ defmodule ExOS.Providers.Writes do
   alias ExOS.Capability
   alias ExOS.Policy.Request
   alias ExOS.Providers
-  alias ExOS.Providers.{Binding, Client, Contract, Reads}
+  alias ExOS.Providers.{Binding, Client, Contract}
 
   # How long a provider may take until its backend has accepted the work. A shorter time
   # would leave more writes whose end nobody can know.
@@ -74,18 +74,18 @@ defmodule ExOS.Providers.Writes do
     :exit, _ -> []
   end
 
-  defp write?(contract),
-    do: contract.effects == :planned and Reads.project?(contract)
+  defp write?(contract), do: contract.effects == :planned
 
   defp descriptor(contract) do
     contract
     |> Map.take(
-      ~w(operation_id contract_version description permissions input_schema result_schema)a
+      ~w(operation_id contract_version description permissions input_schema result_schema
+         namespace_field)a
     )
     |> Map.merge(%{
       governed: true,
       max_input_bytes: @max_input,
-      resource_fields: ["project"],
+      resource_fields: [contract.namespace_field],
       effects: :destructive,
       idempotent: false,
       failure_codes: [:failed],
@@ -156,19 +156,24 @@ defmodule ExOS.Providers.Writes do
 
   defp planned(write, %{"plan" => %{} = plan, "digest" => digest, "guard" => guard} = answer)
        when is_binary(digest) and is_binary(guard) do
-    with {:ok, request, restricted} <- effects(answer["effects"], digest) do
+    field = write.contract.namespace_field
+
+    with %{^field => namespace} = effects <- answer["effects"],
+         {:ok, request, restricted} <- effects(effects, namespace, digest) do
       held = %{write: write, plan: plan, digest: digest, guard: guard, restricted: restricted}
       {:ok, request, answer["preview"], held}
+    else
+      _ -> :unavailable
     end
   end
 
   defp planned(_, _), do: :unavailable
 
-  # The effects in the terms of the policy. A field that is missing or has another form
-  # makes the plan unusable, because the policy could not judge it.
+  # The effects in the terms of the policy. The provider names the namespace as in the input.
+  # A field that is missing or has another form makes the plan unusable, because the policy
+  # could not judge it.
   defp effects(
          %{
-           "project" => project,
            "image" => image,
            "instance_type" => type,
            "profiles" => profiles,
@@ -177,12 +182,13 @@ defmodule ExOS.Providers.Writes do
            "devices" => devices,
            "limits" => limits
          },
+         namespace,
          digest
        )
        when is_list(config) and is_list(devices) do
     request = %{
       plan_digest: digest,
-      namespace: project,
+      namespace: namespace,
       image: image(image),
       instance_type: type,
       profiles: profiles,
@@ -204,7 +210,7 @@ defmodule ExOS.Providers.Writes do
        else: :unavailable
   end
 
-  defp effects(_, _), do: :unavailable
+  defp effects(_, _, _), do: :unavailable
 
   defp image(%{"remote" => remote, "fingerprint" => id}), do: %{remote: remote, fingerprint: id}
   defp image(nil), do: nil

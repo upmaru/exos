@@ -99,6 +99,7 @@ defmodule ExOS.TestProvider do
             "x-tama-scopes" => ["echo.write"],
             "x-tama-destructive" => false,
             "x-exos-contract-version" => "1",
+            "x-exos-namespace" => "text",
             "requestBody" => %{"required" => true, "content" => content},
             "responses" => %{"200" => %{"description" => "Result", "content" => content}}
           }

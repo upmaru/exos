@@ -33,7 +33,11 @@ defmodule ExOS.Providers.ReadsTest do
           {"thing_list", read(%{"project" => project}, [])},
           {"thing_count", read(%{"project" => project, "name" => name}, ["project"])},
           {"host_get", read(%{"name" => name}, [])},
-          {"thing_create", object(%{"project" => project}, [])}
+          {"site_get", site(%{"site" => name}, ["site"], "site")},
+          {"site_list", site(%{"site" => name}, [], "site")},
+          {"open_get", open(%{"site" => name}, "site")},
+          {"open_list", open(%{}, nil)},
+          {"thing_create", ProviderFixture.input(%{"project" => project}, [], "project")}
         ]
       )
 
@@ -57,18 +61,16 @@ defmodule ExOS.Providers.ReadsTest do
   end
 
   defp read(properties, required),
-    do: Map.merge(ProviderFixture.read(), object(properties, required))
+    do: site(properties, required, if(properties["project"], do: "project"))
 
-  defp object(properties, required) do
-    schema = %{
-      "type" => "object",
-      "properties" => properties,
-      "required" => required,
-      "additionalProperties" => false
-    }
+  defp site(properties, required, namespace) do
+    Map.merge(ProviderFixture.read(), ProviderFixture.input(properties, required, namespace))
+  end
 
-    content = %{"application/json" => %{"schema" => schema}}
-    %{"requestBody" => %{"required" => true, "content" => content}}
+  # Its schema accepts properties that it does not list.
+  defp open(properties, namespace) do
+    path = ["requestBody", "content", "application/json", "schema", "additionalProperties"]
+    put_in(site(properties, [], namespace), path, true)
   end
 
   defp until(fun, attempts \\ 250) do
@@ -285,6 +287,59 @@ defmodule ExOS.Providers.ReadsTest do
       assert %{input: %{"name" => "one"}, chosen?: false, request: %{namespace: nil}} = read
       assert {:ok, _} = Reads.admit(read, now())
     end
+  end
+
+  describe "a contract that calls its namespace `site`" do
+    @sites ["site_get", "site_list"]
+
+    test "is limited to the sites in the grant, at the submission and at admission", c do
+      %{server: server} = c
+      policy([grant(%{"operations" => @sites, "namespaces" => ["north"]})])
+      assert listed(server) == @sites
+
+      assert {:ok, read} = prepare(server, "site_get", %{"site" => "north"})
+      assert %{input: %{"site" => "north"}, request: %{namespace: "north"}} = read
+      assert {:ok, _} = Reads.admit(read, now())
+      refused = prepare(server, "site_get", %{"site" => "south"})
+      assert refusal(refused) == {:unavailable, "not_granted"}
+
+      policy([grant(%{"operations" => @sites, "namespaces" => ["south"]})], 2)
+      assert refusal(Reads.admit(read, now())) == {:unavailable, "not_granted"}
+      assert {:ok, _} = prepare(server, "site_get", %{"site" => "south"})
+    end
+
+    test "gets the only one filled in, and several named", %{server: server} do
+      policy([grant(%{"operations" => @sites, "namespaces" => ["north"]})])
+      assert {:ok, read} = prepare(server, "site_list", %{})
+      assert %{input: %{"site" => "north"}, chosen?: true} = read
+      refute is_map_key(read.input, "project")
+
+      policy([grant(%{"operations" => @sites, "namespaces" => ["north", "south"]})], 2)
+      result = prepare(server, "site_list", %{})
+      assert {:error, %{projects: ["north", "south"], more: false}} = result
+      assert refusal(Reads.admit(read, now())) == {:project_required, "project_required"}
+    end
+  end
+
+  test "an input `project` that the contract does not declare never passes unseen", context do
+    %{server: server} = context
+    policy([grant(%{"operations" => ["open_get", "open_list"]})])
+    assert {:ok, _} = prepare(server, "open_get", %{"site" => "agents", "more" => 1})
+    assert {:ok, _} = prepare(server, "open_list", %{"more" => 1})
+
+    for {id, input} <- [{"open_get", %{"site" => "agents"}}, {"open_list", %{}}],
+        project <- ["agents", "staging", nil] do
+      result = prepare(server, id, Map.put(input, "project", project))
+      assert refusal(result) == {:invalid_input, nil}
+    end
+  end
+
+  test "a name that no policy can list is not a namespace", %{server: server} do
+    policy([grant(%{"operations" => ["site_get"]})])
+
+    for name <- ["-", "-a", ".a", "a/b", "a:b", "a b", "a\n", 1, nil],
+        do:
+          assert(refusal(prepare(server, "site_get", %{"site" => name})) == {:invalid_input, nil})
   end
 
   test "admission decides again under the policy in force", %{server: server} do

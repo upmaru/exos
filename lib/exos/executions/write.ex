@@ -32,11 +32,11 @@ defmodule ExOS.Executions.Write do
   def check(a, %Submission{input: input} = step, {descriptor, _} = contract) do
     with true <- step.contract_version == descriptor.contract_version,
          [] <- @scopes -- a.scopes,
-         [_ | _] = projects <- Governance.projects(a, descriptor) do
+         [_ | _] = namespaces <- Governance.namespaces(a, descriptor) do
       cond do
-        # First, because a provider's contract need not require the project.
-        only_project_missing?(input, contract, projects) -> project_required(projects)
-        accepts?(contract, input) -> allowed(input["project"] in projects)
+        # First, because a provider's contract need not require the namespace.
+        only_namespace_missing?(input, contract, namespaces) -> project_required(namespaces)
+        accepts?(contract, input) -> allowed(input[descriptor.namespace_field] in namespaces)
         true -> refuse(:invalid_input)
       end
     else
@@ -47,17 +47,18 @@ defmodule ExOS.Executions.Write do
   defp allowed(true), do: :ok
   defp allowed(false), do: refuse(:execution_forbidden)
 
-  defp project_required(projects) do
+  # The answer has the word of Incus, whatever the contract calls its field.
+  defp project_required(namespaces) do
     {:error, refusal} = refuse(:project_required)
-    {named, rest} = Enum.split(projects, @max_projects)
+    {named, rest} = Enum.split(namespaces, @max_projects)
     {:error, Map.merge(refusal, %{projects: named, more: rest != []})}
   end
 
   defp refuse(code), do: {:error, %{code: code, evidence: %{}}}
 
-  defp only_project_missing?(input, contract, [project | _]) do
-    is_map(input) and not Map.has_key?(input, "project") and
-      accepts?(contract, Map.put(input, "project", project))
+  defp only_namespace_missing?(input, {%{namespace_field: field}, _} = contract, [name | _]) do
+    is_map(input) and not Map.has_key?(input, field) and
+      accepts?(contract, Map.put(input, field, name))
   end
 
   defp accepts?({descriptor, source}, input), do: Capability.accepts?(descriptor, source, input)

@@ -60,7 +60,7 @@ defmodule ExOS.Capability.Approvals do
 
   defp save_preview(context, plan, descriptor, module, now, governed) do
     hash = digest(plan, descriptor, module) |> bind_expiry(plan.expires_at)
-    resources = Map.take(plan.input, descriptor.resource_fields)
+    resources = Governance.resources(descriptor, plan.input)
 
     metadata =
       Map.merge(metadata(plan, hash), %{

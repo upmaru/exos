@@ -19,6 +19,7 @@ defmodule ExOS.DispatcherTest do
           object(%{"count" => %{"type" => "integer"}, "ready" => %{"type" => "boolean"}}),
         permissions: ["fixture.read", "host.inspect"],
         resource_fields: [],
+        namespace_field: nil,
         effects: :read_only,
         idempotent: true,
         failure_codes: [:not_found],

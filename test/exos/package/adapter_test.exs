@@ -40,6 +40,7 @@ defmodule ExOS.Package.AdapterTest do
           permissions: ["git.fixture"],
           input_schema: schema,
           resource_fields: ["profile", "workspace"],
+          namespace_field: nil,
           effects: :destructive,
           approval: :required,
           idempotent: false,

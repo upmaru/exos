@@ -12,6 +12,13 @@ defmodule ExOS.Provider.Bundle do
   `x-exos-effects: "read_only"`. It must declare its largest result in bytes as
   `x-tama-bounds.max_output_bytes`, at most 256 KiB, and cannot be destructive. Every
   other operation needs a plan.
+
+  Each operation says with `x-exos-namespace` which field of its input is the namespace,
+  the part of the target that the policy decides on: the name of a string property at the
+  top level, or `null` for none. Only a read can have none. An operation with the property
+  `project` must declare that one. The field of a write cannot be called `image`,
+  `instance_type`, `profiles`, `networks`, `config`, `devices` or `limits`, because the
+  `effects` of its plan already use these names.
   """
   alias ExOS.Provider
   alias TamaDEX.{Cassette, Profile}
@@ -20,7 +27,11 @@ defmodule ExOS.Provider.Bundle do
   @manifest "manifest.json"
   @version "x-exos-contract-version"
   @effects "x-exos-effects"
+  @namespace "x-exos-namespace"
   @max_read 262_144
+
+  # The `effects` of a plan have the namespace under its own field, beside these.
+  @effect_fields ~w(image instance_type profiles networks config devices limits)
 
   @enforce_keys [:manifest, :operations]
   defstruct [:manifest, :operations]
@@ -113,6 +124,9 @@ defmodule ExOS.Provider.Bundle do
       not Enum.all?(profile.operations, &effects?/1) ->
         {:error, :invalid_effects}
 
+      not Enum.all?(profile.operations, &namespace?/1) ->
+        {:error, :invalid_namespace}
+
       true ->
         {:ok, profile.operations}
     end
@@ -126,6 +140,21 @@ defmodule ExOS.Provider.Bundle do
   end
 
   defp effects?(_), do: true
+
+  # A missing declaration is an error too, not an operation without a namespace. Without one
+  # the policy would allow a read everywhere.
+  defp namespace?(%{extensions: %{@namespace => field} = extensions} = operation) do
+    case operation.input_schema["properties"] do
+      %{"project" => _} when field != "project" -> false
+      _ when is_nil(field) -> read?(extensions)
+      %{^field => %{"type" => "string"}} -> read?(extensions) or field not in @effect_fields
+      _ -> false
+    end
+  end
+
+  defp namespace?(_), do: false
+
+  defp read?(extensions), do: is_map_key(extensions, @effects)
 
   # The largest result of a read, or nil for an operation that needs a plan.
   defp max_read(%{extensions: %{@effects => "read_only"}, bounds: bounds}),

@@ -37,6 +37,7 @@ defmodule ExOS.Inspection.Linux do
       result_schema: schema(Map.merge(flags, values), ["sampled_at_ms" | @flags]),
       permissions: ["host.inspect"],
       resource_fields: [],
+      namespace_field: nil,
       effects: :read_only,
       idempotent: true,
       failure_codes: [:unavailable],

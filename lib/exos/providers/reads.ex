@@ -6,16 +6,16 @@ defmodule ExOS.Providers.Reads do
   Discovery (`list/2`) and execution (`prepare/5`, then `admit/2`) ask the same question,
   so a caller finds exactly the reads that it can run.
 
-    * A read acts in one project if its contract has the property `project`. If the
-      input names none, ExOS fills in the only project that the policy allows this caller
-      for this operation. If there are several, the refusal names them.
+    * A read acts in one namespace if its contract declares a field for it, such as
+      `project`. If the input names none, ExOS fills in the only one that the policy allows
+      this caller for this operation. If there are several, the refusal names them.
     * A read has no approval. One that the policy allows only with an approval is refused.
     * An operation that needs a plan is never found here.
 
   This module neither records anything nor contacts a provider. `ExOS.Catalog` lists the
   reads, `ExOS.Executions` prepares one and `ExOS.Dispatcher` runs it. The caller of
   `admit/2` journals the decision with its evidence, which names neither input nor
-  projects.
+  namespaces.
   """
   alias ExOS.{Policy, Providers}
   alias ExOS.Policy.{Request, Store}
@@ -30,7 +30,7 @@ defmodule ExOS.Providers.Reads do
   defstruct @enforce_keys
 
   @typedoc """
-  A read with its complete input. `chosen?` says that ExOS filled in the project, which
+  A read with its complete input. `chosen?` says that ExOS filled in the namespace, which
   `request` names.
   """
   @type t :: %__MODULE__{
@@ -51,8 +51,8 @@ defmodule ExOS.Providers.Reads do
   @typedoc """
   Why a read is refused. `:unknown` says that the target has no active read with this ID
   and version. `evidence` is for the journal. Only `project_required` has
-  `projects`, at most #{@max_projects}, and `more` if there are others. They are for the
-  caller and never for the journal.
+  `projects`, the names of at most #{@max_projects} namespaces, and `more` if there are
+  others. They are for the caller and never for the journal.
   """
   @type refusal ::
           %{code: :unknown | :unavailable | :invalid_input, evidence: map()}
@@ -91,7 +91,7 @@ defmodule ExOS.Providers.Reads do
 
   @doc """
   Checks a read before anything is recorded: the active operation, the caller's authority,
-  the project, and the input against the contract.
+  the namespace, and the input against the contract.
 
   A caller without authority gets the same answer for every operation and input.
   """
@@ -104,16 +104,16 @@ defmodule ExOS.Providers.Reads do
          request = request(caller, contract),
          {:ok, policy} <- policy(),
          {:ok, granted} <- granted(policy, request, contract, now),
-         {:ok, project, chosen?} <- project(policy, input, granted),
-         input = if(chosen?, do: Map.put(input, "project", project), else: input),
-         # With the project, because a contract can require one, and need not accept the
+         {:ok, namespace, chosen?} <- namespace(policy, contract, input, granted),
+         input = if(chosen?, do: Map.put(input, contract.namespace_field, namespace), else: input),
+         # With the namespace, because a contract can require one, and need not accept the
          # policy's name for it.
          :ok <- check_input(contract, input) do
       read = %__MODULE__{
         binding: binding,
         contract: contract,
         input: input,
-        request: %{request | namespace: project},
+        request: %{request | namespace: namespace},
         chosen?: chosen?
       }
 
@@ -142,10 +142,6 @@ defmodule ExOS.Providers.Reads do
     :exit, _ -> false
   end
 
-  @doc "Whether a contract acts in a project, which its input then names."
-  @spec project?(Contract.t()) :: boolean()
-  def project?(contract), do: is_map(contract.input_schema["properties"]["project"])
-
   @doc """
   What the journal keeps of a result: its size, and a digest that confirms a copy only for
   someone who knows the submission's nonce. Both cover the result as JSON with its keys in
@@ -169,10 +165,10 @@ defmodule ExOS.Providers.Reads do
   defp sorted(list) when is_list(list), do: Enum.map(list, &sorted/1)
   defp sorted(value), do: value
 
-  # The policy can have changed since ExOS chose the project.
-  defp same(policy, project, granted) do
+  # The policy can have changed since ExOS chose the namespace.
+  defp same(policy, namespace, granted) do
     case only(policy, granted) do
-      {:ok, ^project} -> :ok
+      {:ok, ^namespace} -> :ok
       {:ok, _} -> refuse(:unavailable, policy, "project_changed")
       error -> error
     end
@@ -205,7 +201,7 @@ defmodule ExOS.Providers.Reads do
          do: refuse(:unavailable, %{"policy_reason" => Atom.to_string(reason)})
   end
 
-  # A read consumes nothing and changes nothing, so everything but the project is empty.
+  # A read consumes nothing and changes nothing, so everything but the namespace is empty.
   defp request(caller, contract) do
     %Request{
       gateway: caller.gateway,
@@ -226,18 +222,18 @@ defmodule ExOS.Providers.Reads do
     }
   end
 
-  # Where the caller may run this read: a list of projects, or `:anywhere` for a contract
+  # Where the caller may run this read: a list of namespaces, or `:anywhere` for a contract
   # without one.
   defp granted(policy, request, contract, now) do
     request = %{request | namespace: nil}
 
-    if project?(contract) do
+    if contract.namespace_field do
       with [] <- Policy.namespaces(policy, request, now),
            {:ok, _} <- allowed(policy, request, now) do
-        # Something covers the read, but in no project that all documents name.
+        # Something covers the read, but in no namespace that all documents name.
         refuse(:unavailable, policy, "not_granted")
       else
-        [_ | _] = projects -> {:ok, projects}
+        [_ | _] = namespaces -> {:ok, namespaces}
         error -> error
       end
     else
@@ -253,24 +249,23 @@ defmodule ExOS.Providers.Reads do
     end
   end
 
-  # The project
+  # The namespace. The check of the input says whether a given one can be a name.
 
-  defp project(_, input, _) when not is_map(input), do: refuse(:invalid_input, %{})
+  defp namespace(_, _, input, _) when not is_map(input), do: refuse(:invalid_input, %{})
+  defp namespace(_, _, _, :anywhere), do: {:ok, nil, false}
 
-  defp project(_, %{"project" => project}, _) when is_binary(project) and project != "",
-    do: {:ok, project, false}
+  defp namespace(_, %{namespace_field: field}, input, _) when is_map_key(input, field),
+    do: {:ok, input[field], false}
 
-  defp project(_, %{"project" => _}, _), do: refuse(:invalid_input, %{})
-  defp project(_, _, :anywhere), do: {:ok, nil, false}
-
-  defp project(policy, _, granted),
+  defp namespace(policy, _, _, granted),
     do: with({:ok, one} <- only(policy, granted), do: {:ok, one, true})
 
-  defp only(_, [project]), do: {:ok, project}
+  defp only(_, [namespace]), do: {:ok, namespace}
 
-  defp only(policy, projects) do
+  # The answer has the word of Incus, whatever the contract calls its field.
+  defp only(policy, namespaces) do
     {:error, refusal} = refuse(:project_required, policy, "project_required")
-    {named, rest} = Enum.split(projects, @max_projects)
+    {named, rest} = Enum.split(namespaces, @max_projects)
     {:error, Map.merge(refusal, %{projects: named, more: rest != []})}
   end
 

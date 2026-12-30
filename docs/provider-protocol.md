@@ -337,20 +337,36 @@ A contract must fit these rules:
 | Scopes | 1 to 64, in lower case, such as `incus.read` |
 | Schemas | JSON Schema 2020-12, with nested objects, `enum` and `pattern`. At most 64 KiB, 32 levels and 256 bytes for a pattern. A schema can refer only to itself, so core never loads one from elsewhere. |
 | Input | At most 64 KiB |
-| Project | An operation that acts in a project names it in the input property `project`, at the top level of the schema. Core compares it with the `namespaces` of the [deployment policy](deployment-policy.md#grants). |
+| Namespace | [Declared](#the-namespace) by every operation, also if it has none |
 | Reads | Marked and limited as described under [Reads](#reads) |
 
 Core compiles the schemas once, when it checks the provider's files. A schema that does not compile makes the whole provider unavailable. Core checks the size of an input or a result first, and then whether it fits. A check has 1 second and 64 MiB, because references can form a loop and a pattern can be slow. One that needs more has failed. A failed check says only `invalid_input` or `failed`, not the value or the reason.
 
 An active operation is not a permission. Reads are in the [catalog](catalog.md) and run through the [execution intake](execution-intake.md#reads-of-a-provider) for the callers who may run them. Writes are in neither yet.
 
-[`ExOS.Providers.Reads`](../lib/exos/providers/reads.ex) decides who may run a read. The caller's signed scopes and the [deployment policy](deployment-policy.md) decide, without a host grant. If the input names no project, core fills in the only one that the policy allows, or refuses with `project_required` and names up to 32. A read that the policy allows only with an approval is refused and not listed.
+[`ExOS.Providers.Reads`](../lib/exos/providers/reads.ex) decides who may run a read. The caller's signed scopes and the [deployment policy](deployment-policy.md) decide, without a host grant. If the input names no namespace, core fills in the only one that the policy allows, or refuses with `project_required` and names up to 32. A read that the policy allows only with an approval is refused and not listed.
+
+### The namespace
+
+A namespace is the part of the target that an operation acts in. For Incus it is a project. Every contract says which field of its input names it:
+
+```json
+"x-exos-namespace": "project"
+```
+
+- **Core compares that field with the `namespaces` of the [deployment policy](deployment-policy.md#grants)**, for reads and for writes. It takes the value from nowhere else. A name has 1 to 255 letters, digits and `. _ -`, and does not begin with `.` or `-`. Another one is refused as `invalid_input`.
+- **The field is a string at the top level of the input**, with exactly `"type": "string"`.
+- **`null` says that a read has none.** A grant then allows it whatever its `namespaces` say. Every other operation needs a namespace.
+- **An input `project` has to be the declared field.** Core also refuses a call with an input `project` that the contract does not declare. It cannot see such a mistake for a field with another name, so whoever reviews a provider has to look at it.
+- **The `effects` of a plan name the namespace under the same field.** A plan for another one than the input names is not used. So the field of a write cannot be called `image`, `instance_type`, `profiles`, `networks`, `config`, `devices` or `limits`, which the `effects` already use.
+
+A contract that breaks a rule, or declares nothing, cannot be packaged, and core does not activate its provider.
 
 Each request of core has a time limit, and its answer a size limit: 1 MiB for the manifest, the contract's own limit for a read, and 64 KiB for an error. Core never sends a request again by itself.
 
 ## Manifest and cassette
 
-A provider keeps its operation contracts in code as one Tama operations profile document, with `x-exos-contract-version` on each operation. `ExOS.Provider.Bundle.build/3` writes the cassette and `manifest.json` when the provider is packaged. The cassette is named after the provider unless `:cassette` names it. At start, `load!/3` stops the provider if the packaged files do not match the contracts in the code.
+A provider keeps its operation contracts in code as one Tama operations profile document, with `x-exos-contract-version` and [`x-exos-namespace`](#the-namespace) on each operation. `ExOS.Provider.Bundle.build/3` writes the cassette and `manifest.json` when the provider is packaged. The cassette is named after the provider unless `:cassette` names it. At start, `load!/3` stops the provider if the packaged files do not match the contracts in the code.
 
 ## Checks
 

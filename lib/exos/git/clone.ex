@@ -27,6 +27,7 @@ defmodule ExOS.Git.Clone do
         schema(%{"profile" => 128, "workspace" => 128, "source" => 64, "destination" => 128}),
       result_schema: schema(%{"revision" => 40, "destination" => 128}),
       resource_fields: ~w(profile workspace source),
+      namespace_field: nil,
       permissions: ["git.clone"],
       effects: :destructive,
       approval: :required,

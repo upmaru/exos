@@ -64,6 +64,7 @@ defmodule ExOS.Process.Control do
       input_schema: schema(fields),
       result_schema: schema(result),
       resource_fields: ["workspace", "sha256"],
+      namespace_field: nil,
       permissions: [id],
       effects: if(read?, do: :read_only, else: :destructive),
       idempotent: read?,
