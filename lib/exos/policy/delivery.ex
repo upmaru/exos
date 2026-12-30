@@ -16,6 +16,8 @@ defmodule ExOS.Policy.Delivery do
   @root 0
   @unreadable {:error, :document_unreadable}
   @patience :timer.seconds(5)
+  # One of these names belongs to each process that reads.
+  @readers [__MODULE__.Reader1, __MODULE__.Reader2]
 
   @type outcome :: :active | :missing | {:refused, atom()}
   @type report :: %{
@@ -48,10 +50,24 @@ defmodule ExOS.Policy.Delivery do
   @doc false
   # The path can lead to something else since the check, and Erlang cannot open a file
   # without following a link or waiting for a pipe. So another process opens it, for which
-  # nobody waits longer than `patience`, and reads only the file that was checked. A process
-  # that waits for a pipe keeps its thread. Only root can bring that about.
+  # nobody waits longer than `patience`, and reads only the file that was checked.
+  #
+  # A process that waits for a pipe or a disk keeps one of the few threads for files, which
+  # the database needs too. So there are never more than two. They end when the pipe or the
+  # disk answers.
   def read_checked(path, checked, owner, patience \\ @patience) do
-    {pid, ref} = spawn_monitor(fn -> exit({:read, open(path, checked, owner)}) end)
+    case Enum.find(@readers, &is_nil(Process.whereis(&1))) do
+      nil -> @unreadable
+      name -> read_as(name, fn -> open(path, checked, owner) end, patience)
+    end
+  end
+
+  defp read_as(name, read, patience) do
+    {_, ref} =
+      spawn_monitor(fn ->
+        Process.register(self(), name)
+        exit({:read, read.()})
+      end)
 
     receive do
       {:DOWN, ^ref, _, _, {:read, result}} -> result
@@ -59,7 +75,6 @@ defmodule ExOS.Policy.Delivery do
     after
       patience ->
         Process.demonitor(ref, [:flush])
-        Process.exit(pid, :kill)
         @unreadable
     end
   end

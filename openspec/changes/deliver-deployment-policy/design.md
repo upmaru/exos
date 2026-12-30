@@ -45,10 +45,11 @@ The module passes the path of the file as `EXOS_POLICY_FILE`. Other releases can
 
 ExOS looks at the file each time it opens the policy: at the start, before the listener opens, and again if the seed names another host or the database was not available before. **While it runs, it checks every five seconds whether the file was replaced,** by its inode, size and times, and reads it only then. The table below holds in every case.
 
-Two cases need more than that:
+Three cases need more than that:
 
 - **A file that is less than two seconds old** is read again at the next look. Its times are in whole seconds, and the inode of a removed file can be used again, so a second file of the same second could look like the first.
 - **A document that came before its `not_before`** is refused, and ExOS reads the file again once that time has come. A document that has expired is not looked at again.
+- **A file that could not be read** is read again every 30 seconds until that works, because the disk may have failed only for a moment. This is no refresh either: a document that is already stored is skipped as always.
 
 | The file | What ExOS does | `document.state` |
 | --- | --- | --- |
@@ -59,7 +60,7 @@ Two cases need more than that:
 | Is damaged, too large, or for another mode, issuer or host | Keeps the stored document | `refused` |
 | Is not there | Keeps the stored document | `missing` |
 
-**ExOS reads only the file that it checked.** It compares the device and inode of the open file with those of the check, so a link that takes its place in between is refused. Another process opens the file, and ExOS waits at most five seconds for it, so a pipe in its place cannot stop ExOS. Only root can exchange the file, because the directory belongs to root.
+**ExOS reads only the file that it checked.** It compares the device and inode of the open file with those of the check, so a link that takes its place in between is refused. Another process opens the file, and ExOS waits at most five seconds for it, so a pipe in its place or a disk that hangs cannot stop ExOS. At most two such processes can hang at a time. While both do, the file counts as unreadable. Only root can exchange the file, because the directory belongs to root.
 
 If nothing is stored, governed operations stay off. ExOS itself starts and runs on in every case.
 

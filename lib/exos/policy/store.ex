@@ -717,15 +717,21 @@ defmodule ExOS.Policy.Store do
 
   # The database may have been unavailable at start.
   defp tick(%{settings: nil} = state) do
-    if lookup(:status) == @unavailable, do: open(state), else: state
+    if lookup(:status) == @unavailable, do: open(state), else: deliver_again(state)
   end
 
   defp tick(state) do
     for hold <- @holds, lookup(hold) == :unsaved, do: hold(state, hold)
     unless lookup(:clock_suspect), do: save_clock(state)
-    # The file is as it was, but the database may accept its document now.
-    if state.delivered == {:refused, :policy_unavailable}, do: deliver(state), else: state
+    deliver_again(state)
   end
+
+  # The file is as it was, but the disk may give it now, or the database accept its document.
+  defp deliver_again(%{delivered: {:refused, reason}} = state)
+       when reason in [:policy_unavailable, :document_unreadable],
+       do: deliver(state)
+
+  defp deliver_again(state), do: state
 
   # Without a recent mark a step back would go unnoticed, so a policy with a validity
   # window stops when the mark cannot be saved.
