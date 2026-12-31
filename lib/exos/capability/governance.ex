@@ -18,6 +18,8 @@ defmodule ExOS.Capability.Governance do
   alias ExOS.Capability.{Approval, Approvals, Budget}
   alias ExOS.Capability.Policy, as: HostPolicy
   alias ExOS.Journal.Entry
+  alias ExOS.Normals
+  alias ExOS.Normals.Comparison
   alias ExOS.Policy.{Request, Store}
   alias ExOS.Providers.Writes
 
@@ -32,6 +34,7 @@ defmodule ExOS.Capability.Governance do
   @type resolved :: %{
           required(:request) => Request.t(),
           required(:preview) => map() | nil,
+          optional(:comparison) => map(),
           optional(:submission) => Writes.plan() | nil
         }
   @typedoc "What the active policy lets a caller decide: namespaces by operation."
@@ -182,6 +185,9 @@ defmodule ExOS.Capability.Governance do
   @doc """
   Resolves the plan of a governed call, outside the writer because the provider may be
   slow. `lease` is the caller's dispatch reservation. A core capability has no plan.
+
+  Only trusted code may supply a usage report, paired with the exact resolved write.
+  Neither the input nor the provider's preview can supply the comparison.
   """
   @spec prepare(
           map(),
@@ -191,14 +197,24 @@ defmodule ExOS.Capability.Governance do
           map(),
           {reference(), map()}
         ) :: {:ok, resolved() | nil} | refusal()
-  def prepare(caller, context, descriptor, module, input, {lease, limits}) do
+  @spec prepare(
+          map(),
+          map(),
+          Capability.descriptor(),
+          module() | Writes.t(),
+          map(),
+          {reference(), map()},
+          {Writes.t(), map()} | nil
+        ) :: {:ok, resolved() | nil} | refusal()
+  def prepare(caller, context, descriptor, module, input, {lease, limits}, usage \\ nil) do
     with true <- governed?(descriptor),
          :ok <- available(descriptor),
          {:ok, plan, preview, submission} <-
            resolve(module, context, input, lease, limits.timeout_ms),
          :ok <- complete(descriptor, input, plan, preview) do
       request = request(caller, descriptor, plan)
-      {:ok, %{request: request, preview: preview, submission: submission}}
+      resolved = %{request: request, preview: preview, submission: submission}
+      {:ok, compare(resolved, usage)}
     else
       false -> {:ok, nil}
       :no_preview -> refuse(:unavailable, %{"policy_reason" => "preview_missing"})
@@ -217,10 +233,39 @@ defmodule ExOS.Capability.Governance do
     end
   end
 
+  defp compare(%{submission: %{write: write}, request: request} = resolved, {write, report}) do
+    target = request.target
+    operation = request.operation
+
+    with %Writes{
+           binding: %{target: ^target},
+           contract: %{operation_id: ^operation, effects: :planned}
+         } <- write,
+         {:ok, %Policy{mode: :baseline, target: ^target, layers: [baseline, _]}} <-
+           Store.current(),
+         %{} = room <- Enum.find(baseline.capacity, &(&1.target == target)),
+         active = Normals.active(Comparison.key(request)),
+         normal = active && Normals.document(active),
+         {:ok, result} <- Comparison.compare(request, resolved.preview, normal, report, room) do
+      Map.put(resolved, :comparison, result)
+    else
+      _ -> resolved
+    end
+  end
+
+  defp compare(resolved, _), do: resolved
+
   @doc "The resolved plan and its preview, which an approval binds."
-  @spec plan(resolved()) :: %{plan: map(), preview: map() | nil}
-  def plan(%{request: request, preview: preview}),
-    do: %{plan: Map.take(request, Request.plan_fields()), preview: preview}
+  @spec plan(resolved()) :: %{
+          required(:plan) => map(),
+          required(:preview) => map() | nil,
+          optional(:comparison) => map()
+        }
+  def plan(%{request: request} = resolved) do
+    resolved
+    |> Map.take([:preview, :comparison])
+    |> Map.put(:plan, Map.take(request, Request.plan_fields()))
+  end
 
   # The digest of an approval covers both as canonical JSON.
   defp plan?(plan), do: Request.plan?(plan) and canonical?(plan)
@@ -282,8 +327,11 @@ defmodule ExOS.Capability.Governance do
   def reviewed(descriptor, whole) do
     requester = Map.put(whole, :scopes, descriptor.permissions)
 
-    if plan?(whole[:plan]) and preview?(whole[:preview]),
-      do: %{request: request(requester, descriptor, whole.plan), preview: whole.preview}
+    if plan?(whole[:plan]) and preview?(whole[:preview]) do
+      whole
+      |> Map.take([:preview, :comparison])
+      |> Map.put(:request, request(requester, descriptor, whole.plan))
+    end
   end
 
   @doc """

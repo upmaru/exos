@@ -5,8 +5,8 @@ defmodule ExOS.Capability.Approvals do
   `ExOS.Executions.Decision`. The digest of the plan and lifecycle metadata are persisted.
 
   What the approver sees is persisted only as content sealed to the reader key. For an
-  operation of ExOS core that is the entire plan. A governed write has the preview of its
-  provider instead, because its input and its plan can hold passwords.
+  operation of ExOS core that is the entire plan. A governed write shows the provider's
+  preview and any comparison with a normal. Its input and plan can hold passwords.
 
   The digest is keyed with a secret that never leaves memory. A plain digest would
   let anyone with a copy of the database confirm a guess at the input. After a
@@ -392,7 +392,7 @@ defmodule ExOS.Capability.Approvals do
     }
 
     if Governance.governed?(descriptor),
-      do: Map.merge(plan, Map.take(resolved, [:plan, :preview])),
+      do: Map.merge(plan, Map.take(resolved, [:plan, :preview, :comparison])),
       else: plan
   end
 
@@ -405,7 +405,8 @@ defmodule ExOS.Capability.Approvals do
     :effects,
     :approval_id,
     :expires_at,
-    :preview
+    :preview,
+    :comparison
   ]
 
   @doc "The bytes that are sealed for the approver. A governed plan has more than they may show."

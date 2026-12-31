@@ -42,6 +42,13 @@ A normal SHALL be a list of explicit limits: the images, instance types, profile
 
 ExOS SHALL compare a create only with the active normal. It SHALL NOT use earlier approvals of any kind, a score or an average. Every part of a plan that the policy judges SHALL be compared.
 
+For a create with complete plan, usage and baseline data, ExOS SHALL seal `comparison` alongside the provider's `preview` and bind both with `plan_sha256`. It SHALL NOT infer zero use or a match from a missing report.
+
+#### Scenario: The comparison the owner saw
+
+- **WHEN** the normal changes after ExOS seals the request
+- **THEN** the original comparison still identifies the revision the owner saw, and replacing or removing that comparison invalidates the plan digest
+
 #### Scenario: Many small steps
 
 - **WHEN** the owner approves ten creates once, each a little larger than the one before

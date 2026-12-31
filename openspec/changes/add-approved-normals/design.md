@@ -108,7 +108,7 @@ A create is inside if all of this is true:
 - an instance in the namespace whose size has no fixed limit, because then nobody knows the total,
 - too little free memory or disk at this moment (choice 5).
 
-The result goes into the sealed preview beside the part of the provider, and `plan_sha256` covers it:
+ExOS puts the following object in `comparison`, alongside the provider's `preview` in the sealed approval request. Both fields belong to the same `plan_sha256`. The comparison stays as the owner saw it, even if the normal changes before the answer.
 
 ```json
 {
@@ -125,7 +125,10 @@ The result goes into the sealed preview beside the part of the provider, and `pl
 ```
 
 - `normal` is `null` if there is none, and `asks_because` then has `no_normal`. The others are `above_normal`, `restricted`, `hidden_value`, `unlimited_instance`, `low_memory`, `low_disk` and `automatic_off`.
-- `suggested` is the smallest normal that covers the active one and this request. The example leaves its content out. The host may show larger totals, and the owner decides.
+- `use` gives the namespace totals before the create. In `differs`, a request for a total includes the create. Each list comparison gives the two lists, with each image's remote and fingerprint kept together.
+- `suggested` is the smallest normal that covers the active one and this request. The example leaves its content out. It is `null` for a restriction, a hidden value, an instance without a limit or a suggestion too large for a normal. The host may show larger totals, and the owner decides.
+
+ExOS needs a resolved plan with all three amounts, the baseline's free-space limits and the report of choice 5 from the same provider registration. Without these it leaves out `comparison`. This gives no permission to admit a create. A report with `free: null` still gives the totals and asks for both `low_memory` and `low_disk`. The provider names hidden values in `preview.omitted`. Neither their values nor host paths enter `comparison`.
 
 ### 5. The use of the namespaces
 
