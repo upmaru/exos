@@ -5,9 +5,9 @@ defmodule ExOS.Policy.NormalWithdrawalTest do
   import ExOS.PolicyFixtures
 
   alias ExOS.Gateway.Keys
-  alias ExOS.Journal.{Entry, Replay}
-  alias ExOS.Policy.{Revision, Store}
   alias ExOS.{Journal, JournalFixtures, Normals}
+  alias ExOS.Journal.{Entry, Replay, Writer}
+  alias ExOS.Policy.{Revision, Store}
 
   @create "incus_instance_create"
   @read "incus_instance_list"
@@ -151,7 +151,7 @@ defmodule ExOS.Policy.NormalWithdrawalTest do
       end
 
       assert {:error, :assertion_expired} =
-               ExOS.Journal.Writer.run(fn ->
+               Writer.run(fn ->
                  :ok =
                    Normals.withdraw_unless(fn _ -> false end, System.os_time(:millisecond), check)
 

@@ -92,16 +92,17 @@ defmodule ExOS.Normals do
 
     Enum.each(Projection.checked_active(check!), fn active ->
       check!.()
-
-      unless kept?.(active) do
-        history = %{revision: active.revision, normals: [active]}
-
-        case withdraw(history, active, %{by: :system, now: now}) do
-          {:ok, _} -> :ok
-          {:error, reason} -> Repo.rollback(reason)
-        end
-      end
+      unless kept?.(active), do: withdraw_for_policy(active, now)
     end)
+  end
+
+  defp withdraw_for_policy(active, now) do
+    history = %{revision: active.revision, normals: [active]}
+
+    case withdraw(history, active, %{by: :system, now: now}) do
+      {:ok, _} -> :ok
+      {:error, reason} -> Repo.rollback(reason)
+    end
   end
 
   defp withdraw(history, active, change) do
