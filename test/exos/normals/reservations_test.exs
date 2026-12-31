@@ -178,6 +178,14 @@ defmodule ExOS.Normals.ReservationsTest do
     assert {:error, :journal_unavailable} = totals(mark())
   end
 
+  test "a missing provider marker or a lost intent is not proof of an unrelated operation" do
+    intent = create("a", "web")
+    assert {:error, :journal_unavailable} = totals(mark(), ["web"], :providers)
+    row = from x in Execution, where: x.intent_sequence == ^intent.sequence
+    {1, nil} = Repo.update_all(row, set: [intent_sequence: nil])
+    assert {:error, :journal_unavailable} = totals(mark(), ["web"], :providers)
+  end
+
   test "one bad reservation invalidates the whole count" do
     create("a", "web")
 

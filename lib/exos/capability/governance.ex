@@ -19,7 +19,7 @@ defmodule ExOS.Capability.Governance do
   alias ExOS.Capability.Policy, as: HostPolicy
   alias ExOS.Journal.Entry
   alias ExOS.Normals
-  alias ExOS.Normals.Comparison
+  alias ExOS.Normals.{Capacity, Comparison}
   alias ExOS.Policy.{Request, Store}
   alias ExOS.Providers.{Usage, Writes}
 
@@ -35,6 +35,7 @@ defmodule ExOS.Capability.Governance do
           required(:request) => Request.t(),
           required(:preview) => map() | nil,
           optional(:comparison) => map(),
+          optional(:sample) => {:preview | :admit, non_neg_integer(), Usage.t()},
           optional(:submission) => Writes.plan() | nil
         }
   @typedoc "What the active policy lets a caller decide: namespaces by operation."
@@ -203,7 +204,8 @@ defmodule ExOS.Capability.Governance do
   Resolves the plan of a governed call, outside the writer because the provider may be
   slow. `lease` is the caller's dispatch reservation. A core capability has no plan.
 
-  Only trusted code may supply a usage sample. Check it after planning, because
+  On the live path ask for usage with the resolved plan. Only trusted code may
+  supply a usage sample for a comparison. Check it after planning, because
   the report can expire or the provider can restart while resolving the plan.
   Neither the input nor the provider's preview can supply the comparison.
   """
@@ -222,9 +224,9 @@ defmodule ExOS.Capability.Governance do
           module() | Writes.t(),
           map(),
           {reference(), map()},
-          Usage.t() | nil
+          Usage.t() | nil | :live
         ) :: {:ok, resolved() | nil} | refusal()
-  def prepare(caller, context, descriptor, module, input, {lease, limits}, usage \\ nil) do
+  def prepare(caller, context, descriptor, module, input, {lease, limits}, usage \\ :live) do
     with true <- governed?(descriptor),
          :ok <- available(descriptor),
          {:ok, plan, preview, submission} <-
@@ -232,7 +234,7 @@ defmodule ExOS.Capability.Governance do
          :ok <- complete(descriptor, input, plan, preview) do
       request = request(caller, descriptor, plan)
       resolved = %{request: request, preview: preview, submission: submission}
-      {:ok, compare(resolved, usage)}
+      {:ok, preview(resolved, usage, limits.timeout_ms)}
     else
       false -> {:ok, nil}
       :no_preview -> refuse(:unavailable, %{"policy_reason" => "preview_missing"})
@@ -251,6 +253,15 @@ defmodule ExOS.Capability.Governance do
     end
   end
 
+  defp preview(resolved, :live, timeout) do
+    case Capacity.sample(resolved, :preview, timeout) do
+      %{sample: {:preview, _, usage}} = sampled -> compare(sampled, usage)
+      other -> other
+    end
+  end
+
+  defp preview(resolved, usage, _), do: compare(resolved, usage)
+
   defp compare(
          %{submission: %{write: write, guard: guard}, request: request} = resolved,
          %Usage{} = usage
@@ -262,12 +273,11 @@ defmodule ExOS.Capability.Governance do
            binding: %{target: ^target, guard: ^guard},
            contract: %{operation_id: ^operation, effects: :planned}
          } <- write,
-         {:ok, %Policy{mode: :baseline, target: ^target, layers: [baseline, _]}} <-
-           Store.current(),
-         %{} = room <- Enum.find(baseline.capacity, &(&1.target == target)),
+         {:ok, policy} <- Store.current(),
+         {room, names} <- Capacity.scope(policy, resolved),
          active = Normals.active(Comparison.key(request)),
          normal = active && Normals.document(active),
-         {:ok, report} <- Usage.for_write(usage, write, counted(baseline, target)),
+         {:ok, report} <- Usage.for_write(usage, write, names),
          {:ok, result} <- Comparison.compare(request, resolved.preview, normal, report, room) do
       Map.put(resolved, :comparison, result)
     else
@@ -276,14 +286,6 @@ defmodule ExOS.Capability.Governance do
   end
 
   defp compare(resolved, _), do: resolved
-
-  defp counted(baseline, target) do
-    for grant <- baseline.grants,
-        target in grant.targets,
-        name <- grant.namespaces,
-        uniq: true,
-        do: name
-  end
 
   @doc "The resolved plan and its preview, which an approval binds."
   @spec plan(resolved()) :: %{
@@ -312,12 +314,12 @@ defmodule ExOS.Capability.Governance do
     governing(descriptor, resolved, fn policy, request ->
       case Policy.evaluate(policy, request, nil, now) do
         {:deny, denial} -> deny(policy, denial)
-        _ -> askable(policy, request, resolved.preview)
+        _ -> askable(policy, request, resolved)
       end
     end)
   end
 
-  defp askable(policy, request, preview) do
+  defp askable(policy, request, %{preview: preview} = resolved) do
     cond do
       hides_restricted?(request, preview) ->
         refuse(:unavailable, policy, "restricted_setting_hidden")
@@ -326,7 +328,12 @@ defmodule ExOS.Capability.Governance do
         refuse(:unavailable, policy, "no_approver")
 
       true ->
-        {:ok, Map.merge(Policy.evidence(policy), installation(policy))}
+        capacity(
+          policy,
+          resolved,
+          :preview,
+          Map.merge(Policy.evidence(policy), installation(policy))
+        )
     end
   end
 
@@ -410,9 +417,16 @@ defmodule ExOS.Capability.Governance do
         {:deny, denial} -> deny(policy, denial)
         _ when stale? -> refuse(:approval_required, policy, "approval_not_valid")
         {:approval_required, _} -> refuse(:approval_required, policy, "approval_required")
-        {:allow, _} -> {:ok, Policy.evidence(policy)}
+        {:allow, _} -> capacity(policy, resolved, :admit, Policy.evidence(policy))
       end
     end)
+  end
+
+  defp capacity(policy, resolved, stage, evidence) do
+    case Capacity.check(policy, resolved, stage) do
+      {:ok, extra} -> {:ok, Map.merge(evidence, extra)}
+      {:error, refusal} -> refuse(:unavailable, Map.merge(Policy.evidence(policy), refusal))
+    end
   end
 
   # A governed operation without its plan is refused, never treated as a core one.

@@ -13,6 +13,7 @@ defmodule ExOS.Dispatcher do
   alias ExOS.Executions.{Follower, Submitted}
   alias ExOS.Journal
   alias ExOS.Journal.{Content, Retention}
+  alias ExOS.Normals.Capacity
   alias ExOS.Package.Adapter
   alias ExOS.Policy.Store
   alias ExOS.Providers.{Client, Reads, Writes}
@@ -293,7 +294,11 @@ defmodule ExOS.Dispatcher do
   # What the submitter of a governed write learns. The journal has the precise cause.
   defp reason(:journal_unavailable, _), do: nil
   defp reason(code, _) when code in [:limit_exceeded, :storage_low], do: "limit_exceeded"
-  defp reason(_, %{"policy_reason" => "plan_unavailable"}), do: "provider_unavailable"
+  defp reason(_, %{"policy_reason" => "capacity_exceeded"}), do: "capacity_exceeded"
+
+  defp reason(_, %{"policy_reason" => reason})
+       when reason in ["plan_unavailable", "usage_unavailable"],
+       do: "provider_unavailable"
 
   defp reason(_, %{"policy_reason" => reason}) when reason in ["plan_refused", "preview_missing"],
     do: "plan_refused"
@@ -355,7 +360,11 @@ defmodule ExOS.Dispatcher do
          context = Map.merge(context, recorded),
          {:ok, plan} <-
            Approvals.request(context, descriptor, module, input, limits, resolved) do
-      {:ok, if(receipt, do: %{plan: plan, resolved: resolved}, else: plan)}
+      {:ok,
+       if(receipt,
+         do: %{plan: plan, resolved: resolved && Map.delete(resolved, :sample)},
+         else: plan
+       )}
     end
   end
 
@@ -425,6 +434,7 @@ defmodule ExOS.Dispatcher do
       })
 
     Budget.reserve(admission, fn lease, limits ->
+      resolved = Capacity.sample(resolved, :admit, limits.timeout_ms)
       consume = &Approvals.consume(admission, descriptor, write, input, id, &1, resolved)
 
       case Content.with_sealed(nil, consume) do
