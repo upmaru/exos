@@ -101,6 +101,8 @@ defmodule ExOS.Normals.PreviewTest do
     other = put_in(write.binding.guard, "another-registration")
     refute Map.has_key?(preview(ctx, {other, @report}), :comparison)
     refute Map.has_key?(preview(ctx, {write, %{"namespaces" => %{}}}), :comparison)
+    understated = put_in(@report, ["namespaces", "agents", "disk_bytes"], 0)
+    refute Map.has_key?(preview(ctx, {write, understated}), :comparison)
   end
 
   @tag timeout: 180_000

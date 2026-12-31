@@ -181,6 +181,56 @@ defmodule ExOS.Normals.ComparisonTest do
              result(unlimited)
   end
 
+  test "only bounded instances contribute, with positive CPU, memory and disk", ctx do
+    minimum = %{
+      @use
+      | "cpu" => 3,
+        "memory_bytes" => 3,
+        "memory_running_bytes" => 1,
+        "disk_bytes" => 3
+    }
+
+    inside(usage(ctx, minimum))
+
+    for name <- @amounts, invalid <- [0, 2] do
+      assert :unavailable = compare(usage(ctx, Map.put(minimum, name, invalid)))
+    end
+
+    none = %{
+      minimum
+      | "cpu" => 0,
+        "memory_bytes" => 0,
+        "memory_running_bytes" => 0,
+        "disk_bytes" => 0
+    }
+
+    inside(usage(ctx, %{none | "instances" => 0, "running" => 0}))
+    all_unlimited = %{none | "unlimited" => 3}
+    assert result(usage(ctx, all_unlimited))["asks_because"] == ["unlimited_instance"]
+
+    for name <- ["memory_running_bytes" | @amounts] do
+      assert :unavailable = compare(usage(ctx, Map.put(all_unlimited, name, 1)))
+    end
+  end
+
+  test "running and stopped memory have to account for every bounded instance", ctx do
+    use = %{@use | "instances" => 5, "running" => 3, "unlimited" => 1, "memory_bytes" => 4}
+
+    for bytes <- [2, 3] do
+      valid = usage(ctx, %{use | "memory_running_bytes" => bytes})
+      assert "unlimited_instance" in result(valid)["asks_because"]
+    end
+
+    for bytes <- [0, 1, 4, 5] do
+      assert :unavailable = compare(usage(ctx, %{use | "memory_running_bytes" => bytes}))
+    end
+
+    # One bounded instance cannot contribute to both sums.
+    assert :unavailable = compare(usage(ctx, %{@use | "unlimited" => 2}))
+  end
+
+  defp usage(ctx, counters), do: put_in(ctx, [:report, "namespaces", "agents"], counters)
+
   test "a suggestion cannot silently drop an existing member to fit", ctx do
     profiles = Enum.map(1..64, &"profile-#{&1}")
     full = put_in(ctx, [:normal, "instance", "profiles"], profiles)

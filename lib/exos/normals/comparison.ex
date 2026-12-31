@@ -63,14 +63,29 @@ defmodule ExOS.Normals.Comparison do
       consistent?(use)
   end
 
-  defp consistent?(%{"instances" => 0} = use), do: Enum.all?(Map.values(use), &(&1 == 0))
-
+  # Only bounded instances contribute, each with at least one unit of each limit.
   defp consistent?(use) do
-    used = use["memory_running_bytes"]
+    bounded = use["instances"] - use["unlimited"]
+    running = use["memory_running_bytes"]
+    stopped = use["memory_bytes"] - running
 
-    used <= use["memory_bytes"] and (use["running"] > 0 or used == 0) and
-      (use["running"] < use["instances"] or used == use["memory_bytes"])
+    with true <- Enum.all?(@limits, &total?(use[&1], bounded)),
+         {least_up, most_up} <- contributors(use["running"], running),
+         {least_down, most_down} <- contributors(use["instances"] - use["running"], stopped) do
+      least_up + least_down <= bounded and bounded <= most_up + most_down
+    else
+      _ -> false
+    end
   end
+
+  defp total?(amount, 0), do: amount == 0
+  defp total?(amount, bounded), do: amount >= bounded
+
+  # The report doesn't say which unlimited instances are running. The two sums
+  # must still admit a split of the bounded ones into running and stopped.
+  defp contributors(_, 0), do: {0, 0}
+  defp contributors(count, bytes) when count > 0 and bytes > 0, do: {1, min(count, bytes)}
+  defp contributors(_, _), do: :invalid
 
   defp counters?(values, names) when is_map(values) do
     map_size(values) == length(names) and
