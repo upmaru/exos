@@ -854,11 +854,12 @@ defmodule ExOS.Policy.Store do
   defp designates(id, baseline) do
     now = clock()
 
-    with :ok <- usable(Repo.get!(Installation, id), [baseline], now) do
-      if Document.valid_at?(baseline, now),
-        do: :ok,
-        else: {:error, :policy_baseline_not_valid}
-    end
+    with :ok <- usable(Repo.get!(Installation, id), [baseline], now),
+         do: current_baseline(baseline, now)
+  end
+
+  defp current_baseline(baseline, now) do
+    if Document.valid_at?(baseline, now), do: :ok, else: {:error, :policy_baseline_not_valid}
   end
 
   defp declared(document, principal, baseline) do
@@ -879,7 +880,7 @@ defmodule ExOS.Policy.Store do
     activate = fn content ->
       declared = {state.installation, baseline, document}
       record = &journal(&1, declared, request, content)
-      check = fn -> authorized(declared, request) end
+      check = &authorized(declared, request, &1)
       install(state, document, bytes, nil, record, check)
     end
 
@@ -895,11 +896,16 @@ defmodule ExOS.Policy.Store do
     |> Journal.append_in_transaction(System.os_time(:millisecond))
   end
 
-  defp authorized({id, baseline, document}, request) do
+  defp authorized({id, baseline, document}, request, phase) do
     with :ok <- in_time(request, System.os_time(:millisecond)),
-         :ok <- designates(id, baseline),
+         :ok <- owner_check(id, baseline, phase),
          do: valid(document, clock())
   end
+
+  # Inside one write transaction the installation cannot change. Check the
+  # clocks between entries without reading it from the database for each one.
+  defp owner_check(_, baseline, :between), do: current_baseline(baseline, clock())
+  defp owner_check(id, baseline, :full), do: designates(id, baseline)
 
   defp in_time(%{deadline: deadline}, now) when now >= deadline,
     do: {:error, :assertion_expired}
@@ -923,20 +929,20 @@ defmodule ExOS.Policy.Store do
   end
 
   defp install(state, document, bytes, signature) do
-    check = fn -> if document.kind == :central, do: :ok, else: valid(document, clock()) end
+    check = fn _ -> if document.kind == :central, do: :ok, else: valid(document, clock()) end
     install(state, document, bytes, signature, &delivered(document, &1), check)
   end
 
   defp install(state, document, bytes, signature, record, check) do
     now = clock()
 
-    commit = fn change ->
+    commit = fn change, checkpoint ->
       # The wait for the writer and the namespace entries can both take time.
       with {:ok, previous} <- previous(state, document.kind, change),
            {:ok, _} <- store(state, document, bytes, signature, change, now),
-           :ok <- check.(),
+           :ok <- check.(:full),
            {:ok, activation} = recorded <- record.(change),
-           :ok <- Namespaces.record(previous, document, activation),
+           :ok <- Namespaces.record(previous, document, activation, between(checkpoint, check)),
            :ok <- recheck(activation, check),
            # The seed may have changed since the check before. This one is the last step.
            {:ok, _} <- located(state.settings),
@@ -946,7 +952,7 @@ defmodule ExOS.Policy.Store do
     with :ok <- valid(document, now),
          {:ok, change} <- newer(state, document),
          :ok <- raise_evidence(state, document),
-         :ok <- save(state, fn -> commit.(change) end) do
+         :ok <- save(state, &commit.(change, &1)) do
       # Only provisioning vouches for local policy, so repeating it is its refresh.
       if document.kind in [:baseline, :standalone], do: resume()
       cache_active(state)
@@ -954,8 +960,12 @@ defmodule ExOS.Policy.Store do
     end
   end
 
+  defp between(checkpoint, check) do
+    fn -> with :ok <- checkpoint.(), do: check.(:between) end
+  end
+
   defp recheck(nil, _), do: :ok
-  defp recheck(_, check), do: check.()
+  defp recheck(_, check), do: check.(:full)
 
   # A previous installation of this host is not part of this change.
   defp previous(_, :central, _), do: {:ok, nil}
@@ -964,7 +974,8 @@ defmodule ExOS.Policy.Store do
   defp previous(state, kind, :activated) do
     case Enum.find(active_revisions(state.installation), &(&1.kind == kind)) do
       nil -> {:ok, nil}
-      row -> load(state.settings, row)
+      # Compare against the stored bytes, even if an earlier read verified them.
+      row -> verified(state.settings, row, Repo.get!(Revision, row.id))
     end
   end
 

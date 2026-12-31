@@ -2,10 +2,11 @@ defmodule ExOS.Policy.ActivationTest do
   use ExOS.DataCase
 
   import ExOS.PolicyFixtures
+  import ExUnit.CaptureLog
 
   alias ExOS.Journal
-  alias ExOS.Journal.Entry
-  alias ExOS.Policy.{Revision, Store}
+  alias ExOS.Journal.{Entry, Writer}
+  alias ExOS.Policy.{Namespaces, Revision, Store}
 
   @host "host"
   @targets ["one", "two"]
@@ -133,6 +134,158 @@ defmodule ExOS.Policy.ActivationTest do
     assert last["removed"] == Enum.take(Enum.sort(old), 32)
     assert last["added_more"] == 2
     assert last["removed_more"] == 3
+  end
+
+  test "a baseline expiring on its first change stops before the next pair" do
+    stop_supervised!(Store)
+    time = :atomics.new(1, [])
+    clock = fn -> :atomics.get(time, 1) end
+    start_supervised!({Store, mode: :baseline, issuer: "macus", target: @host, clock: clock})
+    assert {:ok, :activated} = baseline(1, ["api"])
+    before = entries()
+    targets = for i <- 1..16, do: "host-#{i}"
+    names = for i <- 1..16, do: "sample-#{i}"
+    many = open_grant(%{"targets" => targets, "namespaces" => names})
+
+    document =
+      fields("baseline", %{
+        "target" => @host,
+        "revision" => 2,
+        "expires_at" => 1,
+        "grants" => [many]
+      })
+
+    count = on_change(fn -> :atomics.put(time, 1, 1) end)
+    assert {:error, :policy_not_valid} = Store.activate(Jason.encode!(document))
+    assert count.() == 1
+    assert entries() == before
+    assert Repo.aggregate(Revision, :count) == 1
+    assert {:ok, :activated} = baseline(2, [])
+    assert {:ok, _} = Journal.verify_chain()
+  end
+
+  test "the writer stops a comparison when the original commit deadline passes" do
+    names = for i <- 1..16, do: "sample-#{i}"
+    grant = open_grant(%{"targets" => @targets, "namespaces" => names})
+    baseline = document("baseline", %{"target" => @host, "grants" => [grant]})
+
+    attrs = %{
+      kind: "policy",
+      target: @host,
+      principal: "system:exos",
+      metadata: %{"event" => "baseline"}
+    }
+
+    count = on_change(fn -> Process.sleep(420) end)
+
+    job = fn check ->
+      with {:ok, activation} <- Journal.append_in_transaction(attrs, System.os_time(:millisecond)),
+           :ok <- Namespaces.record(nil, baseline, activation, check),
+           do: {:ok, activation}
+    end
+
+    # The commit deadline is 350 ms, before the caller's own timeout.
+    assert {:error, :journal_unavailable} = Writer.run(job, start_within: 100, timeout: 600)
+    assert count.() == 1
+    assert entries() == []
+    assert {:ok, :activated} = baseline(1, ["api"])
+    assert {:ok, _} = Journal.verify_chain()
+  end
+
+  test "an owner deadline during a withdrawal rolls back even the first pair" do
+    assert {:ok, :activated} = baseline(1, ["api"])
+    grants = [grant(%{"targets" => @targets, "namespaces" => ["api"]})]
+    assert {:ok, :activated} = owner(1, grants)
+    before = entries()
+    policy = Store.current()
+    count = on_change(fn -> Process.sleep(350) end)
+    request = %{gateway: "macus", deadline: System.os_time(:millisecond) + 250}
+    document = bytes("owner_grants", 2, [])
+    assert {:error, :assertion_expired} = Store.activate_owner_grants(document, "owner", request)
+    assert count.() == 1
+    assert Store.current() == policy
+    assert entries() == before
+    assert Repo.aggregate(Revision, :count) == 2
+    assert {:ok, :activated} = owner(2, [])
+    assert {:ok, _} = Journal.verify_chain()
+  end
+
+  defp on_change(fun) do
+    count = :atomics.new(1, [])
+    id = make_ref()
+
+    observe = fn _, _, %{query: query, params: params}, _ ->
+      changed = fn value -> value == "api" or match?("sample-" <> _, value) end
+
+      if query =~ ~s(INSERT INTO "journal_entries") and Enum.any?(params, changed) and
+           :atomics.add_get(count, 1, 1) == 1,
+         do: fun.()
+    end
+
+    :ok = :telemetry.attach(id, [:ex_os, :repo, :query], observe, nil)
+    on_exit(fn -> :telemetry.detach(id) end)
+    fn -> :atomics.get(count, 1) end
+  end
+
+  test "a new installation starts with no earlier namespaces, even on returning to a host" do
+    assert {:ok, :activated} = baseline(1, ["api", "old"])
+    before = length(changes())
+
+    for target <- ["other", @host] do
+      stop_supervised!(Store)
+      start_supervised!({Store, mode: :baseline, issuer: "macus", target: target})
+    end
+
+    assert {:ok, :activated} = baseline(2, ["api"])
+
+    assert Enum.drop(changes(), before) ==
+             for(target <- @targets, do: {target, "api", "namespace_opened"})
+
+    assert {:ok, _} = Journal.verify_chain()
+  end
+
+  test "a cached document cannot hide an unreadable preceding revision" do
+    assert {:ok, :activated} = baseline(1, ["api"])
+    prior = entries()
+    assert {1, _} = Repo.update_all(Revision, set: [document: "{"])
+    assert {:error, :policy_untrusted} = baseline(2, ["new"])
+    assert entries() == prior
+    assert Repo.aggregate(Revision, :count) == 1
+  end
+
+  test "debug logging omits the owner, the namespace and the agent in a change" do
+    owner = "marked-owner"
+    scope = %{"targets" => @targets, "namespaces" => ["marked-space"]}
+    common = %{"target" => @host}
+
+    baseline =
+      fields(
+        "baseline",
+        Map.merge(common, %{"owners" => [owner], "grants" => [open_grant(scope)]})
+      )
+
+    change = grant(Map.put(scope, "principals", ["agent:marked"]))
+
+    document =
+      fields("owner_grants", Map.merge(common, %{"issuer" => owner, "grants" => [change]}))
+
+    assert {:ok, :activated} = Store.activate(Jason.encode!(baseline))
+    level = Logger.level()
+    on_exit(fn -> Logger.configure(level: level) end)
+
+    log =
+      capture_log([level: :debug], fn ->
+        Logger.configure(level: :debug)
+
+        assert {:ok, :activated} =
+                 Store.activate_owner_grants(Jason.encode!(document), owner, %{gateway: "macus"})
+
+        Logger.configure(level: level)
+      end)
+
+    assert log =~ "SELECT"
+    refute log =~ "marked"
+    assert %{"added" => ["agent:marked"]} = Journal.metadata(List.last(entries()))
   end
 
   defp revoke(:baseline), do: baseline(2, [])

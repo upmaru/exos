@@ -13,9 +13,9 @@ defmodule ExOS.Policy.Namespaces do
   @limit 32
 
   # No activation entry for an unchanged revision or a central policy.
-  def record(_, _, nil), do: :ok
+  def record(_, _, nil, _), do: :ok
 
-  def record(previous, document, activation) do
+  def record(previous, document, activation, check) do
     before = if previous, do: previous.grants, else: []
     after_grants = document.grants
 
@@ -25,10 +25,10 @@ defmodule ExOS.Policy.Namespaces do
     |> Enum.flat_map(& &1.targets)
     |> Enum.uniq()
     |> Enum.sort()
-    |> each(fn target ->
+    |> each(check, fn target ->
       old = index(before, target, document.kind)
       new = index(after_grants, target, document.kind)
-      entries(activation, target, old, new)
+      entries(activation, target, old, new, check)
     end)
   end
 
@@ -49,11 +49,11 @@ defmodule ExOS.Policy.Namespaces do
   defp combine(:open, :open), do: :open
   defp combine(left, right), do: MapSet.union(left, right)
 
-  defp entries(activation, target, old, new) do
+  defp entries(activation, target, old, new, check) do
     (Map.keys(old) ++ Map.keys(new))
     |> Enum.uniq()
     |> Enum.sort()
-    |> each(fn name ->
+    |> each(check, fn name ->
       case change(old[name], new[name]) do
         nil -> :ok
         event -> append(activation, target, name, event)
@@ -102,10 +102,13 @@ defmodule ExOS.Policy.Namespaces do
          do: :ok
   end
 
-  defp each(items, fun) do
+  # A large comparison should release the writer even when most pairs
+  # are unchanged and do not require an insert.
+  defp each(items, check, fun) do
     Enum.reduce_while(items, :ok, fn item, :ok ->
-      case fun.(item) do
-        :ok -> {:cont, :ok}
+      with :ok <- check.(), :ok <- fun.(item) do
+        {:cont, :ok}
+      else
         error -> {:halt, error}
       end
     end)

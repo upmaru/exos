@@ -186,6 +186,10 @@ ExOS checks the issuer, target, generation, validity window and revision. A high
 
 The new revision and its journal entries commit in one transaction. If an entry fails, the earlier revision stays active. An unchanged document adds no entry.
 
+ExOS compares the document with the preceding revision of the same kind in the **same installation**. A new installation starts with an empty set, even when a host returns. Namespaces that are still present open again. Ending the old installation ends its grants without individual closing entries. If ExOS cannot verify the stored revision for the comparison, it refuses the activation. It never treats an unreadable revision as an empty one.
+
+A large change can exceed the journal writer’s commit deadline. ExOS checks the remaining time between targets and namespaces and rolls the entire change back if time runs out. The same applies if the new document expires, or if an owner’s signed request or the baseline designating that owner expires. Check the active revision before relying on a withdrawal. A failed withdrawal leaves the previous grants subject to their original restrictions and expiry.
+
 For a baseline or standalone document, each target and namespace that appears or disappears in the grants gets one `policy` entry with the event `namespace_opened` or `namespace_closed`. For owner grants, a change to the set of principals in a namespace gets one `namespace_access` entry with the signing owner as principal. Changing only a limit adds no such entry.
 
 Each of these entries names the target and `namespace`. Its metadata links to the document entry by `activation_sequence`. An access entry lists up to 32 names each in `added` and `removed`, sorted by name. The counts `added_more` and `removed_more` give the number omitted from each list. These entries describe changes to the grants. Each request still needs to pass the policy in force.

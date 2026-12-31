@@ -470,7 +470,7 @@ defmodule ExOS.Journal do
     persisted = %{entry | entry_hash: hash(entry)}
 
     # Policy changes name namespaces and principals that must stay out of the debug log.
-    opts = if entry.kind == "policy" and entry.namespace != nil, do: [log: false], else: []
+    opts = if entry.kind == "policy", do: [log: false], else: []
 
     with {:ok, inserted} <- Repo.insert(persisted, opts) do
       # An SQLite BEFORE INSERT trigger can silently ignore a write.
