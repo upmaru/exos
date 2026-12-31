@@ -317,7 +317,8 @@ defmodule ExOS.Normals.PreviewTest do
 
     @tag namespaces: ["agents", "builds"]
     test "after a yes, running memory in another namespace takes the remaining room", ctx do
-      stopped = put_in(@report["namespaces"]["agents"], ["memory_bytes"], 8_589_934_592 - 123)
+      left = 123_456_789
+      stopped = put_in(@report["namespaces"]["agents"], ["memory_bytes"], 8_589_934_592 - left)
       report = put_in(@report, ["namespaces", "builds"], stopped)
       script(ctx.provider, :usage, fn -> {200, report} end)
       id = asks(ctx)
@@ -335,7 +336,7 @@ defmodule ExOS.Normals.PreviewTest do
         "reserved" => 0,
         "requested" => 1_073_741_824,
         "limit" => 8_589_934_592,
-        "left" => 123
+        "left" => left
       }
 
       private_refusal(ctx, id, %{"memory_bytes" => memory}, nil)
@@ -537,6 +538,7 @@ defmodule ExOS.Normals.PreviewTest do
       result = json_response(submit(ctx.key, create()), 202)
       assert %{"stage" => "not_submitted", "reason" => "not_permitted"} = result
       denial = Repo.get_by!(Entry, kind: "capability_denied")
+      refute Map.has_key?(Jason.decode!(denial.metadata), "capacity")
       path = "/journal?after=#{denial.sequence - 1}"
       owner = %{"principal" => "owner", "scopes" => ["journal.read"]}
       agent = %{"principal" => "agent:claude", "scopes" => ["executions.read", "journal.read"]}
@@ -546,7 +548,7 @@ defmodule ExOS.Normals.PreviewTest do
                m = e["metadata"]
 
                m["policy_reason"] == "reservation_unknown" and
-                 m["reservation_intent"] == intent.sequence
+                 m["reservation_intent"] == intent.sequence and not Map.has_key?(m, "capacity")
              end)
 
       own = json_response(signed(ctx.key, "GET", path, nil, agent), 200)
@@ -745,9 +747,14 @@ defmodule ExOS.Normals.PreviewTest do
     shown = status(ctx.key, id)
     assert shown["reason"] == "capacity_exceeded"
     visible = Jason.encode!([response, shown, own, events, entries("execution_not_submitted")])
-    refute visible =~ ~r/"(?:capacity|left|requested|reserved|used|limit)":/
 
-    for %{"used" => used} <- Map.values(expected), do: refute(visible =~ Integer.to_string(used))
+    refute visible =~
+             ~r/"(?:capacity|memory_bytes|disk_bytes|left|requested|reserved|used|limit)":/
+
+    for %{"used" => used, "left" => left} <- Map.values(expected) do
+      refute visible =~ ~r/\b#{used}\b/
+      refute visible =~ ~r/\b#{left}\b/
+    end
   end
 
   defp next_revision(document), do: Map.update!(document, "revision", &(&1 + 1))
