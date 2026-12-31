@@ -610,13 +610,27 @@ defmodule ExOS.Web.ApprovalDecisionTest do
     end
   end
 
-  test "after a restart of ExOS a first decision is refused, and nothing ran", %{key: key} do
+  test "after a restart of ExOS a first decision is too late, and nothing ran", %{key: key} do
+    names = [approver(["deputy", "owner"], ["agents"]), approver(["builder"], ["builds"])]
+    baseline(%{"approvers" => names})
+    policy([], [], %{"approvers" => names})
     [id, denied] = for _ <- 1..2, do: submitted(key, @input)
     assert decide(key, denied, decision(denied, "deny"), as("deputy")) == {:ok, "deny"}
     restart()
-    assert decide(key, id, decision(id, "approve")) == {403, "approval_refused"}
-    assert decide(key, denied, decision(denied, "deny")) == {403, "approval_refused"}
+
+    for choice <- ["approve", "deny"] do
+      assert decide(key, id, decision(id, choice)) == {409, "approval_closed"}
+      assert decide(key, denied, decision(denied, choice)) == {409, "already_decided"}
+
+      # Whoever could not decide it before learns nothing now either.
+      for who <- ["builder", "stranger"], ended <- [id, denied] do
+        refused = {403, "approval_refused"}
+        assert decide(key, ended, decision(ended, choice), as(who)) == refused
+      end
+    end
+
     assert decide(key, denied, decision(denied, "deny"), as("deputy")) == {:ok, "deny"}
+    assert length(entries("approval_decided")) == 1
     assert %{"reason" => "restarted"} = own(key, id)
     assert calls() == 0
   end

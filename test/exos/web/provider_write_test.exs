@@ -645,6 +645,59 @@ defmodule ExOS.Web.ProviderWriteTest do
       until(fn -> match?([%{generation: "8"}], Providers.bindings(host_id())) end)
     end
 
+    # Give the first lookup the original registration and install its replacement
+    # before the registry answers any further calls. The old socket still works.
+    defp replace_after_lookup(state, writer) do
+      send(writer, :ready)
+
+      receive do
+        {:"$gen_call", from, {:resolve, _, _} = lookup} ->
+          {:reply, {:ok, binding, _} = reply, _} = Providers.handle_call(lookup, from, state)
+          GenServer.reply(from, reply)
+
+          put_in(
+            state.providers[binding.provider].status,
+            {:active, %{binding | generation: "8"}}
+          )
+      after
+        3_000 -> state
+      end
+    end
+
+    test "a replacement with the same descriptor cannot authorize the old plan", %{key: key} do
+      provider = scripted()
+      stop_checking(provider.root)
+      body = create()
+      id = waits(key, body)
+
+      change =
+        Task.async(fn ->
+          assert_receive {:admitted, writer}, 5_000
+          :sys.replace_state(Providers, &replace_after_lookup(&1, writer))
+        end)
+
+      stage =
+        admitted_while(key, id, fn ->
+          send(change.pid, {:admitted, self()})
+          assert_receive :ready, 5_000
+        end)
+
+      Task.await(change)
+      assert [%{generation: "8"}] = Providers.bindings(host_id())
+
+      assert [%{"execution_id" => ^id, "provider" => %{"generation" => "7"}}] =
+               entries("capability_intent")
+
+      assert count(id) == 0
+      assert stage == "not_submitted"
+      ends(key, id, "not_submitted", "provider_unavailable")
+
+      assert %{"execution_id" => ^id, "stage" => "not_submitted"} =
+               json_response(submit(key, body), 202)
+
+      assert count(id) == 0
+    end
+
     test "to a provider that was replaced after the approval", %{key: key} do
       provider = scripted()
       id = waits(key)
