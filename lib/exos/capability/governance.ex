@@ -15,7 +15,7 @@ defmodule ExOS.Capability.Governance do
   """
 
   alias ExOS.{CanonicalJSON, Capability, Journal, Policy, Repo}
-  alias ExOS.Capability.{Approval, Approvals, Budget}
+  alias ExOS.Capability.{Approval, Budget}
   alias ExOS.Capability.Policy, as: HostPolicy
   alias ExOS.Journal.Entry
   alias ExOS.Policy.{Request, Store}
@@ -151,8 +151,8 @@ defmodule ExOS.Capability.Governance do
 
   @doc """
   Whether this approver may decide the recorded write that an `approval_requested` entry
-  is about. The entry does not name the namespace, so its digest is compared with that of
-  each namespace the policy gives the approver.
+  is about. The target and the namespace of the entry say where the write belongs, so this
+  needs nothing that a restart loses.
   """
   @spec decides?(approver() | nil, Entry.t()) :: boolean()
   def decides?(nil, _), do: false
@@ -162,22 +162,8 @@ defmodule ExOS.Capability.Governance do
 
     entry.gateway == a.gateway and entry.target == a.target and entry.principal != a.principal and
       is_map_key(m, "execution_id") and under(m) == approver.installation and
-      Enum.any?(Map.get(namespaces, m["operation_id"], []), fn namespace ->
-        digest = Approvals.resources_digest(m["approval_id"], %{"namespace" => namespace})
-        digest == m["resources_sha256"]
-      end)
+      entry.namespace in Map.get(namespaces, m["operation_id"], [])
   end
-
-  @doc """
-  What the digest of an approval request covers. For a governed write that is the
-  namespace, whatever the contract calls its field, because `decides?/2` only knows the
-  name in the policy.
-  """
-  @spec resources(Capability.descriptor(), map()) :: map()
-  def resources(%{governed: true, namespace_field: field}, input),
-    do: %{"namespace" => input[field]}
-
-  def resources(descriptor, input), do: Map.take(input, descriptor.resource_fields)
 
   @doc """
   Resolves the plan of a governed call, outside the writer because the provider may be

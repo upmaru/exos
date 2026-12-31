@@ -884,7 +884,7 @@ defmodule ExOS.Web.GovernedWriteTest do
       # Nobody can decide on it any more, and the approved one keeps its decision.
       assert [%{"approval_id" => closed}] = entries("approval_expired")
       assert closed == hd(ids)
-      assert decide(key, hd(ids), late) == {403, "approval_refused"}
+      assert decide(key, hd(ids), late) == {409, "approval_closed"}
       assert Repo.get!(Approval, second).current_state == "approved"
 
       :ok = Registry.register(GovernedFixture.Write)
