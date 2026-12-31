@@ -91,6 +91,23 @@ defmodule ExOS.Normals.PreviewTest do
     assert preview(ctx, {ctx.write, @report}).comparison["asks_because"] == ["no_normal"]
   end
 
+  test "the sealed comparison marks only device options actually omitted", ctx do
+    for {names, reason} <- [{[], "automatic_off"}, {["source"], "hidden_value"}] do
+      script(ctx.provider, :plan, fn {status, body} ->
+        {status, put_in(body, ["preview", "omitted", "devices"], %{"root" => names})}
+      end)
+
+      plan = preview(ctx, {ctx.write, @report})
+      approval = Repo.get!(Approval, plan.approval_id)
+      entry = Repo.get!(Entry, approval.request_sequence)
+      shown = entry |> open_content() |> Jason.decode!()
+      assert shown["preview"]["omitted"]["devices"] == %{"root" => names}
+      assert shown["comparison"]["asks_because"] == [reason]
+      assert shown["comparison"] == plan.comparison
+      assert {:ok, _} = Approvals.held(plan, approval)
+    end
+  end
+
   test "no comparison from provider preview, the wrong registration or incomplete usage", ctx do
     script(ctx.provider, :plan, fn {status, body} ->
       {status, put_in(body, ["preview", "comparison"], %{"inside" => true})}

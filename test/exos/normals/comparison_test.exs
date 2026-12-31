@@ -145,7 +145,7 @@ defmodule ExOS.Normals.ComparisonTest do
                result(%{ctx | plan: plan})
     end
 
-    device = put_in(ctx, [:preview, "omitted", "devices"], %{"root" => ["source"]})
+    device = put_in(ctx, [:preview, "omitted", "devices"], %{"eth0" => [], "root" => ["source"]})
 
     for hidden <- [hidden(ctx), device] do
       assert %{"inside" => true, "asks_because" => ["hidden_value"], "suggested" => nil} =
@@ -280,6 +280,9 @@ defmodule ExOS.Normals.ComparisonTest do
           put_in(ctx, [:report, "free"], %{}),
           put_in(ctx, [:preview, "config"], %{}),
           put_in(ctx, [:preview, "devices"], %{}),
+          put_in(ctx, [:preview, "omitted", "devices"], %{"unknown" => []}),
+          put_in(ctx, [:preview, "omitted", "devices"], %{"root" => "source"}),
+          put_in(ctx, [:preview, "omitted", "devices"], %{"root" => [1]}),
           %{ctx | plan: %{ctx.plan | limits: Map.delete(ctx.plan.limits, "disk_bytes")}},
           %{ctx | plan: %{ctx.plan | limits: Map.put(ctx.plan.limits, "cpu", nil)}}
         ] do

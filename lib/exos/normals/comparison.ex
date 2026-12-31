@@ -127,7 +127,7 @@ defmodule ExOS.Normals.Comparison do
     if Enum.all?(Map.values(shown), &is_binary/1) and
          Enum.sort(Map.keys(shown) ++ keys) == Enum.sort(Enum.map(request.config, & &1.key)) and
          devices?(request.devices, devices, options) do
-      {:ok, keys != [] or map_size(options) != 0}
+      {:ok, keys != [] or Enum.any?(options, fn {_, names} -> names != [] end)}
     end
   end
 
@@ -139,8 +139,7 @@ defmodule ExOS.Normals.Comparison do
     length(types) == map_size(devices) and
       Enum.sort(types) == Enum.sort(Enum.map(requested, & &1.type)) and
       Enum.all?(options, fn {name, names} ->
-        Map.has_key?(devices, name) and is_list(names) and names != [] and
-          Enum.all?(names, &is_binary/1)
+        Map.has_key?(devices, name) and is_list(names) and Enum.all?(names, &is_binary/1)
       end)
   end
 
