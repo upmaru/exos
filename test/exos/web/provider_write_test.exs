@@ -526,6 +526,29 @@ defmodule ExOS.Web.ProviderWriteTest do
       ends(key, id, "not_submitted", "expired")
     end
 
+    test "if the baseline closes the project after approval but before dispatch", %{key: key} do
+      scripted()
+      id = waits(key)
+      record_approval(id)
+      baseline(%{"grants" => [ExOS.PolicyFixtures.grant(%{"namespaces" => ["builds"]})]})
+      closed = policy()
+
+      approve(key, id)
+      ends(key, id, "not_submitted", "not_permitted")
+      assert entries("capability_intent") == []
+      refute_received {:planned, _}
+      refute_received {:submitted, _, _}
+
+      assert [
+               %{
+                 "correlation_id" => ^id,
+                 "policy" => ^closed,
+                 "policy_layer" => "baseline",
+                 "policy_reason" => "not_granted"
+               }
+             ] = entries("capability_denied")
+    end
+
     test "after a change that only the transaction of the admission can see", %{key: key} do
       scripted()
       changed = waits(key)

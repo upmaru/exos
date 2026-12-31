@@ -14,7 +14,7 @@ defmodule ExOS.GovernedWriteCase do
   alias ExOS.{Admission, CanonicalJSON, Dispatcher, Executions, GovernedFixture, Journal, Repo}
   alias ExOS.Assertion.Headers
   alias ExOS.Capability.{Approval, Approvals, Governance, Registry}
-  alias ExOS.Executions.{Execution, Pending}
+  alias ExOS.Executions.{Decision, Execution, Pending}
   alias ExOS.Gateway.{Keys, Seed}
   alias ExOS.Journal.Entry
   alias ExOS.Policy.{Authority, Document, Store}
@@ -269,6 +269,24 @@ defmodule ExOS.GovernedWriteCase do
 
   def approve(key, id),
     do: assert(decide(key, id, decision(id, "approve")) == {:ok, "approve"})
+
+  @doc "Records the decision before dispatch. Repeating it through the route starts dispatch."
+  def record_approval(id) do
+    [{pid, _}] = Elixir.Registry.lookup(Pending.Names, id)
+    %{plan: plan, run: nil} = :sys.get_state(pid)
+
+    owner = %{
+      gateway: "macus",
+      principal: "owner",
+      target: host_id(),
+      scopes: ["approvals.decide"],
+      deadline: System.os_time(:millisecond) + 30_000
+    }
+
+    {:ok, answer} = Decision.parse(decision(id, "approve"))
+    assert {:ok, :approve} = Decision.decide(owner, id, answer, plan)
+    assert %{current_state: "approved", intent_sequence: nil} = Repo.get!(Approval, id)
+  end
 
   # Every answer about the execution, now and to a repeated submission, says the same.
   def status(key, id) do

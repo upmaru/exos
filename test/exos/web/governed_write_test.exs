@@ -549,6 +549,27 @@ defmodule ExOS.Web.GovernedWriteTest do
       end
     end
 
+    test "if the baseline closes the project after approval but before dispatch", %{key: key} do
+      id = submitted(key)
+      record_approval(id)
+      baseline(%{"grants" => [GovernedFixture.grant(%{"namespaces" => ["builds"]})]})
+      {:ok, policy} = Store.current()
+      %{"policy" => closed} = ExOS.Policy.evidence(policy)
+
+      approve(key, id)
+      not_run(key, id, "not_permitted")
+      refute_received {:planned, _}
+
+      assert [
+               %{
+                 "correlation_id" => ^id,
+                 "policy" => ^closed,
+                 "policy_layer" => "baseline",
+                 "policy_reason" => "not_granted"
+               }
+             ] = entries("capability_denied")
+    end
+
     test "if its project is closed before the admission, and the journal says by what", ctx do
       %{key: key} = ctx
       id = submitted(key)

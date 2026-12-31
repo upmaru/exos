@@ -17,7 +17,7 @@ defmodule ExOS.Capability.Policy do
   @doc """
   Returns the complete resource bindings authorized for this caller and operation.
 
-  `bound` is the input of a held submission or an admitted write. In baseline mode
+  `bound` is the input of a held plan or an admitted write. In baseline mode
   the writer checks its namespace against the policy at admission and records any
   refusal. A policy that activates later does not stop an admitted write.
   """

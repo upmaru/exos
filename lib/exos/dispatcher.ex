@@ -206,7 +206,15 @@ defmodule ExOS.Dispatcher do
     conclude(result, caller, operation_id, id, receipt, %{input: input, request: request})
   end
 
-  # Only a held submission goes directly to consume/7 without calling a planner.
+  # A held provider submission goes straight to consume/7. A governed module first
+  # proves its approval and checks the current policy in before_plan/5. Both checks
+  # must see a project that the baseline closed after approval to record the refusal.
+  defp held_plan?(%{
+         governed: true,
+         resolved: %{submission: nil, request: %ExOS.Policy.Request{}}
+       }),
+       do: true
+
   defp held_plan?(%{governed: true, resolved: %{submission: %{write: %Writes{}}}}), do: true
   defp held_plan?(_), do: false
 
@@ -616,7 +624,7 @@ defmodule ExOS.Dispatcher do
   defp check_receipt(nil), do: :ok
   defp check_receipt(receipt), do: if(receipt.check.(), do: :ok, else: :revoked)
 
-  # Bound only for a held submission going to consume/7 or for a committed intent.
+  # Bound only for a held plan going to before_plan/5 or consume/7, or a committed intent.
   # A caller-supplied approval ID alone never selects this path.
   defp authorize(caller, operation_id, version, input, bound?) do
     case resolve(caller, operation_id, if(bound? and is_map(input), do: input)) do
