@@ -30,6 +30,7 @@ A policy is one JSON object of at most 256 KiB in the format `exos-policy/1`. Th
 | `not_before`, `expires_at` | Optional validity window in Unix milliseconds. `expires_at` is exclusive and required in `central`. |
 | `owners` | Principals who may write owner grants. Required in `baseline`, refused elsewhere. |
 | `grants` | Up to 256 grants, described below |
+| `capacity` | What the host can safely give, only in `baseline`. See [below](#what-the-host-can-safely-give). |
 | `approvers` | Who may decide approvals. Each entry lists `principals`, `targets`, `operations` and `namespaces`. |
 | `operator_readers` | Who may read every caller's activity. Each entry lists `principals` and `targets`. The host ID as a target stands for [the whole journal](#who-the-owner-can-name). |
 
@@ -46,8 +47,45 @@ A policy is one JSON object of at most 256 KiB in the format `exos-policy/1`. Th
 | `images`, `image_remotes` | Full 64-character image fingerprints, and the names of the remotes they may come from. `local` is the host's own image store. |
 | `config_keys` | Exact configuration keys. `raw.*` is refused, so list `raw.lxc`. |
 | `device_types`, `host_paths` | Device types, and the exact host paths a device may use. A listed directory does not cover what is below it. |
-| `limits` | The highest amount per resource, such as `{"cpu": 4}`. The provider names the resources. |
-| `approval` | `restricted` asks for an approval when a request uses a restricted setting. `always` asks for one every time. |
+| `limits` | The highest amount per resource, such as `{"cpu": 4}`. The provider names the resources. `disk_bytes` is the size of the disks of one instance. |
+| `approval` | Who has to approve. See [below](#who-has-to-approve). |
+
+### Who has to approve
+
+| `approval` | When the deployment policy requires approval | A read |
+| --- | --- | --- |
+| `always` | Every request needs approval by a person | Refused, because a read has no approval |
+| `normal` | Every request needs approval, including writes that fit an approved normal | Refused, as with `always` |
+| `restricted` | Only for a restricted setting, a restricted device or a device with a host path | Refused if approval is required |
+
+**Every governed write still needs a recorded approval of its exact plan.** If every covering grant says `restricted` and the plan has none of the settings or devices listed above, the policy allows it without asking for approval. The dispatcher still checks for the recorded decision before sending the write.
+
+**Automatic approval by a normal is off.** ExOS accepts `normal`, and a person still decides on every governed write.
+
+- **For an owner-approved normal to decide a write,** every covering grant in both the baseline and the owner grants must say `normal`. If one of them has another value, a person decides.
+- **An owner grant with `normal`** has to fit inside the baseline, and every baseline grant that contains it has to say `normal`. Otherwise ExOS refuses the document and names the grant with the field `approval`.
+- **An owner grant with `restricted`** does not fit inside a baseline grant with `normal`, because it would open reads. One with `always` fits inside every value.
+- **Only a baseline and owner grants can have `normal`.** The documents of the modes `enrolled` and `standalone` name no owner who could set a normal, so ExOS refuses it there.
+- **Give reads a grant of their own** with `restricted`. In a grant with `normal` they are refused.
+
+### What the host can safely give
+
+A baseline with `normal` in a grant has to say for each target of that grant what all instances in the agents' projects together may use:
+
+```text
+"capacity": [{"target": "tgt_7c1f9e",
+              "memory_bytes": 3221225472, "disk_bytes": 53687091200,
+              "keep_free_memory_bytes": 1073741824, "keep_free_disk_bytes": 5368709120}]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `target` | The target. Each has at most one entry |
+| `memory_bytes` | The most memory of all running instances together |
+| `disk_bytes` | The most disk of all instances together, also stopped ones |
+| `keep_free_memory_bytes`, `keep_free_disk_bytes` | How much of the machine should stay free |
+
+All five fields are required, and each amount is a positive integer. A baseline without `normal` can have `capacity` too. Owner grants cannot have it. **ExOS checks the form of these numbers and does not apply them to a create yet.**
 
 ### Agents that the owner names later
 
@@ -72,10 +110,10 @@ ExOS evaluates the provider's resolved plan, including everything its profiles e
 
 1. The caller's verified scopes must include every scope the operation requires.
 2. In each document one single grant must cover the whole request. ExOS never combines fields of two grants.
-3. Limits must match in both directions. A request is refused if it exceeds a cap, uses a resource the grant does not cap, leaves a capped resource unstated or asks for an unbounded amount. Give operations that consume nothing their own grant without limits.
+3. Limits must match in both directions. A request is refused if it exceeds a cap, uses a resource the grant does not cap, leaves a capped resource unstated or asks for an unbounded amount. Give operations that consume nothing their own grant without limits. So once a provider states `disk_bytes`, a create needs this limit in every document of the mode, and a grant that has the limit refuses a create that states no size.
 4. A setting the provider classifies as restricted, or a device with a host path, also needs an approval. An approval never replaces a grant.
 
-If several grants cover the request and one of them has `approval: "always"`, an approval is needed.
+If several grants cover the request and one of them has `approval: "always"` or `"normal"`, an approval is needed.
 
 The caller is the principal that the gateway signed. The gateway itself matters only for [agents named later](#agents-that-the-owner-names-later).
 

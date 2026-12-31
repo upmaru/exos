@@ -58,6 +58,16 @@ defmodule ExOS.Policy.Document do
   @required ~w(format kind issuer target revision grants)
   @optional ~w(not_before expires_at approvers operator_readers)
 
+  # Only these two documents have an owner, who can set a normal.
+  @with_owner [:baseline, :owner_grants]
+
+  @capacity [
+    :memory_bytes,
+    :disk_bytes,
+    :keep_free_memory_bytes,
+    :keep_free_disk_bytes
+  ]
+
   defstruct [
     :kind,
     :issuer,
@@ -69,6 +79,7 @@ defmodule ExOS.Policy.Document do
     :digest,
     owners: [],
     grants: [],
+    capacity: [],
     approvers: [],
     operator_readers: []
   ]
@@ -79,6 +90,15 @@ defmodule ExOS.Policy.Document do
           targets: [String.t()],
           operations: [String.t()],
           namespaces: [String.t()]
+        }
+
+  @typedoc "What the host can safely give to all instances of the agents on a target."
+  @type capacity :: %{
+          target: String.t(),
+          memory_bytes: pos_integer(),
+          disk_bytes: pos_integer(),
+          keep_free_memory_bytes: pos_integer(),
+          keep_free_disk_bytes: pos_integer()
         }
   @type t :: %__MODULE__{
           kind: kind(),
@@ -91,6 +111,7 @@ defmodule ExOS.Policy.Document do
           digest: String.t(),
           owners: [String.t()],
           grants: [Grant.t()],
+          capacity: [capacity()],
           approvers: [approver()],
           operator_readers: [%{principals: [String.t()], targets: [String.t()]}]
         }
@@ -162,6 +183,9 @@ defmodule ExOS.Policy.Document do
          {:ok, owners} <- owners(kind, fields),
          {:ok, grants} <- entries(fields["grants"], &grant(&1, kind)),
          true <- unique?(Enum.map(grants, & &1.id)),
+         {:ok, capacity} <- entries(Map.get(fields, "capacity", []), &capacity/1),
+         true <- unique?(Enum.map(capacity, & &1.target)),
+         true <- kind != :baseline or bounded?(grants, capacity),
          {:ok, approvers} <- entries(Map.get(fields, "approvers", []), &approver/1),
          {:ok, readers} <- entries(Map.get(fields, "operator_readers", []), &reader/1),
          true <- only_new?(grants, owners, approvers ++ readers) do
@@ -176,6 +200,7 @@ defmodule ExOS.Policy.Document do
          expires_at: fields["expires_at"],
          owners: owners,
          grants: grants,
+         capacity: capacity,
          approvers: approvers,
          operator_readers: readers
        }}
@@ -186,7 +211,7 @@ defmodule ExOS.Policy.Document do
 
   # Central policy is used while disconnected, so it always has an expiry.
   defp shape(:central), do: {@required ++ ~w(generation expires_at), @optional}
-  defp shape(:baseline), do: {@required ++ ~w(owners), @optional}
+  defp shape(:baseline), do: {@required ++ ~w(owners), ["capacity" | @optional]}
   defp shape(kind) when not is_nil(kind), do: {@required, @optional}
   defp shape(nil), do: {[], []}
 
@@ -201,7 +226,7 @@ defmodule ExOS.Policy.Document do
 
     with true <- closed?(fields, required, optional),
          true <- matches?(id, @identifier),
-         {:ok, approval} <- approval(approval),
+         {:ok, approval} <- approval(approval, kind),
          {:ok, limits} <- limits(Map.get(fields, "limits", %{})),
          {:ok, new} <- entries(Map.get(fields, "new_principals", []), &new_principal/1),
          true <- unique?(new),
@@ -229,9 +254,33 @@ defmodule ExOS.Policy.Document do
     not Enum.any?(taken, &String.starts_with?(&1, prefixes))
   end
 
-  defp approval("always"), do: {:ok, :always}
-  defp approval("restricted"), do: {:ok, :restricted}
-  defp approval(_), do: :error
+  defp approval("always", _), do: {:ok, :always}
+  defp approval("restricted", _), do: {:ok, :restricted}
+  defp approval("normal", kind) when kind in @with_owner, do: {:ok, :normal}
+  defp approval(_, _), do: :error
+
+  defp capacity(entry) when is_map(entry) do
+    names = Enum.map(@capacity, &Atom.to_string/1)
+
+    with true <- closed?(entry, ["target" | names], []),
+         true <- matches?(entry["target"], @identifier),
+         true <- Enum.all?(names, &positive?(entry[&1])) do
+      amounts = Map.new(@capacity, &{&1, entry[Atom.to_string(&1)]})
+      {:ok, Map.put(amounts, :target, entry["target"])}
+    end
+  end
+
+  defp capacity(_), do: :error
+
+  # Without a person the capacity is what protects the host, so each target needs one.
+  defp bounded?(grants, capacity) do
+    covered = MapSet.new(capacity, & &1.target)
+
+    Enum.all?(
+      grants,
+      &(&1.approval != :normal or Enum.all?(&1.targets, fn t -> t in covered end))
+    )
+  end
 
   defp limits(limits) when is_map(limits) and map_size(limits) <= @max_items do
     if Enum.all?(limits, fn {name, cap} -> matches?(name, @limit) and positive?(cap) end),

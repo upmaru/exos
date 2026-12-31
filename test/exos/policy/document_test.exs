@@ -232,6 +232,113 @@ defmodule ExOS.Policy.DocumentTest do
     end
   end
 
+  describe "a normal and the capacity" do
+    @room %{
+      "target" => "exos-vz-1",
+      "memory_bytes" => 3_221_225_472,
+      "disk_bytes" => 53_687_091_200,
+      "keep_free_memory_bytes" => 1_073_741_824,
+      "keep_free_disk_bytes" => 5_368_709_120
+    }
+    @elsewhere %{@room | "target" => "exos-vz-2"}
+
+    defp normal(targets \\ ["exos-vz-1"]),
+      do: grant(%{"approval" => "normal", "targets" => targets})
+
+    defp baseline(grants, capacity),
+      do: parse(fields("baseline", %{"grants" => grants, "capacity" => capacity}))
+
+    test "are in a baseline" do
+      assert {:ok, %{grants: [%{approval: :normal}], capacity: [room]}} =
+               baseline([normal()], [@room])
+
+      assert room == %{
+               target: "exos-vz-1",
+               memory_bytes: 3_221_225_472,
+               disk_bytes: 53_687_091_200,
+               keep_free_memory_bytes: 1_073_741_824,
+               keep_free_disk_bytes: 5_368_709_120
+             }
+
+      # The capacity also counts for a write that a person approves.
+      assert {:ok, %{capacity: [_, _]}} = baseline([grant()], [@room, @elsewhere])
+    end
+
+    test "need each other for each target of the grant" do
+      both = ["exos-vz-1", "exos-vz-2"]
+      without = fields("baseline", %{"grants" => [normal()]})
+      assert {:error, :policy_malformed} = parse(without)
+
+      for {grants, capacity} <- [
+            {[normal()], []},
+            {[normal()], [@elsewhere]},
+            {[normal(both)], [@room]},
+            {[normal(both)], [@elsewhere]},
+            # A grant that comes later, beside one that asks.
+            {[grant(), %{normal(["exos-vz-2"]) | "id" => "second"}], [@room]}
+          ] do
+        assert {:error, :policy_malformed} = baseline(grants, capacity)
+      end
+
+      assert {:ok, _} = baseline([normal(both)], [@room, @elsewhere])
+      # One entry is enough for two grants on the same target.
+      assert {:ok, _} = baseline([normal(), %{normal() | "id" => "second"}], [@room])
+      # A target of a grant that always asks needs none.
+      asks = grant(%{"id" => "second", "targets" => ["exos-vz-2"], "approval" => "always"})
+      assert {:ok, _} = baseline([normal(), asks], [@room])
+    end
+
+    test "are refused in the other modes, and only the normal is for an owner" do
+      for kind <- ~w(central standalone) do
+        assert {:error, :policy_malformed} = parse(fields(kind, %{"grants" => [normal()]})), kind
+      end
+
+      assert {:ok, %{grants: [%{approval: :normal}], capacity: []}} =
+               parse(fields("owner_grants", %{"grants" => [normal()]}))
+
+      for kind <- ~w(owner_grants central standalone), capacity <- [[@room], []] do
+        assert {:error, :policy_malformed} = parse(fields(kind, %{"capacity" => capacity})), kind
+      end
+    end
+
+    test "have one whole entry for each target" do
+      amounts = Map.keys(@room) -- ["target"]
+
+      changed =
+        for name <- amounts, value <- [0, -1, 1.5, "1", nil, 9_007_199_254_740_992] do
+          [%{@room | name => value}]
+        end
+
+      missing = for name <- Map.keys(@room), do: [Map.delete(@room, name)]
+
+      other = [
+        nil,
+        @room,
+        ["exos-vz-1"],
+        [Map.put(@room, "cpu", 4)],
+        [%{@room | "target" => "*"}],
+        [@room, @room],
+        [@room, %{@room | "memory_bytes" => 1}],
+        for(n <- 1..257, do: %{@room | "target" => "t#{n}"})
+      ]
+
+      for capacity <- changed ++ missing ++ other do
+        assert {:error, :policy_malformed} = baseline([grant()], capacity), inspect(capacity)
+      end
+    end
+
+    test "change nothing about a document without them" do
+      json =
+        ~s({"format": "exos-policy/1", "kind": "baseline", "issuer": "macus", "target": "exos-vz-1", "revision": 4, "owners": ["owner"], "grants": [{"id": "a", "principals": ["agent:claude"], "targets": ["exos-vz-1"], "operations": ["incus_instance_create"], "approval": "always"}]})
+
+      assert {:ok, %{capacity: [], grants: [%{approval: :always}]} = document} =
+               Document.parse(json)
+
+      assert document.digest ==
+               "sha256:8830d8e253fddc7faa556cf448da57f6c573fc924705feadecfa211a8d32095b"
+    end
+  end
+
   test "refuses input that is not one bounded JSON object" do
     for json <- ["", "{", "[]", "null", <<255>>, nil] do
       assert {:error, :policy_malformed} = Document.parse(json)

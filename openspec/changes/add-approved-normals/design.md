@@ -194,6 +194,10 @@ ExOS records in one transaction the request with its sealed preview, the approva
 
 If several grants or both documents cover a request, the strictest one counts: `always`, then `normal`. An owner grant with `normal` inside a baseline with `always` goes beyond it and is refused.
 
+**`restricted` has no place in this order,** because it asks a person for a write and nobody for a read. So a normal may decide only if every grant that covers the request says `normal`. Neither of the two values fits inside the other in a baseline. `always` fits inside each of them.
+
+**Only a baseline and owner grants can say `normal`.** The other modes name no owner who could set one.
+
 - **The provisioner leaves `always` in its baseline until the test with a real agent has passed** (task 3.2). So nobody can turn it on too early, not even the owner by mistake.
 - **After that the owner turns it on for each project,** with an owner grant for the agent there that says `normal`.
 - **Until then ExOS compares anyway.** `automatic_off` in the preview means that only the switch was missing. That is how the test sees whether the right requests would have passed.
@@ -220,7 +224,7 @@ A baseline gets the optional field `capacity`:
 - **`disk_bytes` becomes a third limit** of a grant, beside `cpu` and `memory_bytes`. A create that does not state a size is refused, because the rule for limits already holds in both directions.
 - **An instance without a fixed limit,** which only the owner can make, is not in these sums, because its size is unknown. The preview says so, and the owner is asked.
 - **What runs outside the agents' projects is not counted.** The certificate of ExOS does not reach it. That is why `keep_free` looks at the free memory of the whole machine. It is a sign and no guarantee: a program can take more memory a moment later.
-- Without `capacity` a baseline may not have the value `normal`.
+- Without `capacity` for each target of the grant a baseline may not have the value `normal`.
 
 The numbers for a host come from the host. Whether the part that is kept free is enough has to be measured on real hardware.
 
