@@ -5,7 +5,7 @@ defmodule ExOS.Normals.PreviewTest do
   alias ExOS.Journal.Entry
   alias ExOS.{NormalFixtures, Normals, PolicyFixtures, Repo, UUIDv7}
   alias ExOS.Policy.Store
-  alias ExOS.Providers.Writes
+  alias ExOS.Providers.{Usage, Writes}
 
   @disk 2_147_483_648
   @report %{
@@ -89,6 +89,27 @@ defmodule ExOS.Normals.PreviewTest do
     assert :error = Approvals.held(Map.delete(plan, :comparison), approval)
     assert :error = Approvals.held(put_in(plan, [:comparison, "inside"], false), approval)
     assert preview(ctx, {ctx.write, @report}).comparison["asks_because"] == ["no_normal"]
+  end
+
+  test "reported low or unknown free space and unbounded use still ask", ctx do
+    low = put_in(@report, ["free", "disk_bytes"], @disk)
+    unlimited = put_in(@report, ["namespaces", "agents", "unlimited"], 1)
+    unlimited = put_in(unlimited, ["namespaces", "agents", "instances"], 2)
+
+    for {report, reasons} <- [
+          {low, ["low_disk"]},
+          {%{@report | "free" => nil}, ["low_memory", "low_disk"]},
+          {unlimited, ["unlimited_instance"]}
+        ] do
+      script(ctx.provider, :usage, fn -> {200, report} end)
+      {:ok, sample} = Usage.fetch(ctx.write, 1_000)
+      {:ok, checked} = Usage.for_write(sample, ctx.write, ["agents"])
+      plan = preview(ctx, checked)
+      assert plan.comparison["asks_because"] == reasons
+    end
+
+    assert entries("capability_intent") == []
+    refute_received {:submitted, _, _}
   end
 
   test "the sealed comparison marks only device options actually omitted", ctx do

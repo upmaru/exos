@@ -134,6 +134,8 @@ ExOS needs a resolved plan with all three amounts, the baseline's free-space lim
 
 The provider answers what its namespaces use, which for Incus are its projects. ExOS core knows nothing of Incus.
 
+Core asks once with `POST /provider/usage` on the provider's private socket. The body names only `provider`, `target`, `generation`, `operation_id` and `contract_version` as on a plan request. The answer is the object below, up to 256 KiB. Unknown or repeated fields, missing namespaces needed for the check and impossible totals make the answer unusable. An empty namespace has an entry with zero counts.
+
 ```json
 {
   "namespaces": {"web": {"instances": 4, "running": 3, "cpu": 8, "memory_bytes": 4294967296,
@@ -144,7 +146,7 @@ The provider answers what its namespaces use, which for Incus are its projects. 
 
 - **It counts every instance** in every project of its certificate, whoever made it, with the limits after its profiles.
 - **`free` is what the machine reports now.** Incus shows it to a restricted certificate too. If the provider cannot say it, it is `null`, and ExOS asks the owner.
-- ExOS asks for it with the plan and **once more before each admission,** also after the owner's yes, because minutes may have passed. An answer counts for ten seconds.
+- ExOS asks for it with the plan and **once more before each admission,** also after the owner's yes, because minutes may have passed. An answer expires ten seconds from the start of the request by the monotonic clock of core. A change of registration or replay guard also ends its use.
 - **Several requests at once.** At admission, in the journal's transaction, ExOS adds what it has reserved: the size of each admitted create that had not ended when the provider began to count. So two requests at the same moment cannot both take the last place. A create that Incus already shows can be counted twice for some seconds. That leads to a question and never to too much. The reservation is part of the admission's entry, so it is there again after a restart.
 - **A request that waits for the owner reserves nothing.** Otherwise an agent could block a project with requests.
 - **No answer from the provider:** nothing is approved automatically, and nothing is admitted.
