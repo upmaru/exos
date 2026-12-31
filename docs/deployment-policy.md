@@ -85,7 +85,9 @@ A baseline with `normal` in a grant has to say for each target of that grant wha
 | `disk_bytes` | The most disk of all instances together, also stopped ones |
 | `keep_free_memory_bytes`, `keep_free_disk_bytes` | How much of the machine should stay free |
 
-All five fields are required, and each amount is a positive integer. A baseline without `normal` can have `capacity` too. Owner grants cannot have it. **ExOS checks the form of these numbers and does not apply them to a create yet.**
+All five fields are required, and each amount is a positive integer. A baseline without `normal` can have `capacity` too. Owner grants cannot have it. For provider creates with planned effects, ExOS enforces the hard limits `memory_bytes` and `disk_bytes` before asking and again at admission. When a create would leave less than a `keep_free_*` threshold, the comparison lists `low_memory` or `low_disk` as a reason to ask a person. These thresholds reserve no resources.
+
+For each exceeded limit, the operator’s `capability_denied` entry gives `requested`. It includes `left` only with a valid usage report and known reservations. This is the remaining allowance after usage and reservations, independent of machine free space.
 
 ### Agents that the owner names later
 

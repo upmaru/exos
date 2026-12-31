@@ -8,13 +8,15 @@ Lets the owner of a host say what is normal for one agent in one namespace, so t
 
 ### Requirement: Three results for a governed create
 
-For a governed create that the active policy allows, ExOS SHALL come to one of three results:
+For a governed create that the active policy allows, ExOS SHALL come to one of three results at the initial check:
 
 1. **Refused**, if it goes beyond what the host can safely give. ExOS SHALL ask nobody. The write SHALL end as `not_submitted` with the reason `capacity_exceeded`, which is added to the reasons of “Governed outcome stages”.
 2. **Approved by the normal**, if the policy lets a normal approve, the create is inside the active normal of this agent, namespace, operation and target, and nothing of it always asks.
 3. **Asked**, in every other case. The request SHALL wait for a person as “Plan-bound approvals” says.
 
-A normal SHALL NOT allow anything that the policy does not allow.
+A normal SHALL NOT allow anything that the policy does not allow. ExOS SHALL check capacity again at admission, even after approval. If the create no longer fits, it SHALL end as `not_submitted` with `capacity_exceeded` without asking again.
+
+For either capacity refusal, ExOS SHALL record `capacity` in the operator-only `capability_denied` metadata. Its `correlation_id` identifies the execution. Each exceeded resource (`memory_bytes` or `disk_bytes`) SHALL name `requested` and `limit`. With a valid usage report and known reservations, it SHALL also name `used`, `reserved` and `left`, where `left` is `max(limit - used - reserved, 0)` before the request. Without that evidence ExOS SHALL omit those three fields. The agent's own journal, the response, the execution status and the feed SHALL give the reason without the refusal amounts.
 
 #### Scenario: Inside the normal
 
@@ -28,8 +30,18 @@ A normal SHALL NOT allow anything that the policy does not allow.
 
 #### Scenario: Above the host
 
-- **WHEN** a create would bring the memory limits of all running agent instances above the host's maximum
+- **WHEN** the initial check shows that a create would bring the memory limits of all running agent instances above the host's maximum
 - **THEN** it ends as `not_submitted` with `capacity_exceeded`, and nobody is asked
+
+#### Scenario: Reservations leave less than the request needs
+
+- **WHEN** a create requests 4 GiB of disk against a 10 GiB limit with 6 GiB used and 2 GiB reserved
+- **THEN** the operator sees 4 GiB requested and 2 GiB left in the denial, and the agent sees only the reason
+
+#### Scenario: The request alone exceeds the limit
+
+- **WHEN** the usage report is missing and a create requests more than the host limit
+- **THEN** the denial records the requested amount and limit and omits `left`
 
 #### Scenario: Outside the policy
 
@@ -144,3 +156,4 @@ ExOS SHALL compare the total with every instance in the namespace, whoever made 
 
 - **WHEN** the owner approves a create, and the memory of the host was given to others in the meantime
 - **THEN** the create ends as `not_submitted` with `capacity_exceeded`, and nothing is made
+- **AND** nobody is asked again, and the operator sees the amounts from the admission check

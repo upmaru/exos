@@ -147,7 +147,13 @@ defmodule ExOS.Normals.Capacity do
           used + reserved + limits[field] > cap,
           into: %{} do
         {field,
-         %{"used" => used, "reserved" => reserved, "requested" => limits[field], "limit" => cap}}
+         %{
+           "used" => used,
+           "reserved" => reserved,
+           "requested" => limits[field],
+           "limit" => cap,
+           "left" => max(cap - used - reserved, 0)
+         }}
       end
 
     cond do
