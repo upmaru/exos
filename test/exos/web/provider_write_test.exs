@@ -638,6 +638,19 @@ defmodule ExOS.Web.ProviderWriteTest do
       ends(key, id, "not_submitted", "not_permitted")
     end
 
+    test "after the policy store disappears between admission and submission", %{key: key} do
+      scripted()
+      allow_host(["agents"])
+      id = waits(key)
+      {:ok, supervisor} = ExUnit.fetch_test_supervisor()
+      stop = fn -> :ok = Supervisor.terminate_child(supervisor, Store) end
+      assert admitted_while(key, id, stop) == "not_submitted"
+      assert Store.mode() == nil
+      assert [%{"execution_id" => ^id}] = entries("capability_intent")
+      assert count(id) == 0
+      ends(key, id, "not_submitted", "not_permitted")
+    end
+
     test "after the approval expired between the admission and the call", %{key: key} do
       scripted()
       # By the clock, because a journal that is ahead of it stops the call for another reason.

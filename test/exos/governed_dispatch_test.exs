@@ -323,6 +323,87 @@ defmodule ExOS.GovernedDispatchTest do
       refute_received {:called, _, _}
     end
 
+    test "a closed namespace records the baseline on a dry run and a valid local approval" do
+      baseline()
+      id = approved()
+      other = GovernedFixture.grant(%{"namespaces" => ["builds"]})
+      closed = GovernedFixture.document("baseline", %{"revision" => 2, "grants" => [other]})
+      assert {:ok, :activated} = Store.activate(closed)
+      policy = identity()
+
+      for attempt <- [fn -> create(id) end, &propose/0, fn -> create(nil) end] do
+        assert {:error, %{code: :unavailable, correlation_id: correlation}} = attempt.()
+
+        assert %{
+                 "correlation_id" => ^correlation,
+                 "policy" => ^policy,
+                 "policy_layer" => "baseline",
+                 "policy_reason" => "not_granted"
+               } = denial()
+      end
+
+      assert Repo.get!(Approval, id).current_state == "approved"
+      assert entries("capability_intent") == []
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
+    test "closure before the first recorded plan names the baseline even without any grants" do
+      baseline()
+      step = %{operation_id: "fixture.create", contract_version: "1", input: @input}
+      receipt = %{id: ExOS.UUIDv7.generate(), deadline: System.os_time(:millisecond) + 30_000}
+      assert Capability.Policy.bindings(@agent, Write.descriptor()) == [%{"project" => "agents"}]
+      closed = GovernedFixture.document("baseline", %{"revision" => 2, "grants" => []})
+      assert {:ok, :activated} = Store.activate(closed)
+      policy = identity()
+
+      assert {:error, %{code: :unavailable, reason: "not_permitted"}} =
+               Dispatcher.propose_recorded(@agent, step, receipt)
+
+      assert %{
+               "policy" => ^policy,
+               "policy_layer" => "baseline",
+               "policy_reason" => "operation_not_granted"
+             } = denial()
+
+      assert denial()["correlation_id"] == receipt.id
+      assert entries("capability_intent") == []
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
+    test "closing a project keeps missing scopes and unverified approvals opaque" do
+      baseline()
+      id = approved()
+      closed = GovernedFixture.document("baseline", %{"revision" => 2, "grants" => []})
+      assert {:ok, :activated} = Store.activate(closed)
+      unscoped = %{@agent | scopes: ["incus.read"]}
+
+      assert {:error, %{code: :unavailable}} =
+               Dispatcher.dry_run(unscoped, "fixture.create", "1", @input)
+
+      for {caller, input, approval} <- [
+            {unscoped, @input, id},
+            {@agent, @input, ExOS.UUIDv7.generate()},
+            {@agent, %{@input | "name" => "other"}, id},
+            {%{@agent | principal: "agent:pi"}, @input, id}
+          ] do
+        assert {:error, %{code: :approval_required}} =
+                 Dispatcher.dispatch(caller, "fixture.create", "1", input, approval)
+      end
+
+      assert length(entries("capability_denied")) == 5
+
+      for denied <- entries("capability_denied") do
+        refute Map.has_key?(denied, "policy")
+        refute Map.has_key?(denied, "policy_reason")
+      end
+
+      assert Repo.get!(Approval, id).current_state == "approved"
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
     test "denies after the owner withdraws the grant, while the baseline stays fixed" do
       baseline()
       %{"digest" => before} = identity()

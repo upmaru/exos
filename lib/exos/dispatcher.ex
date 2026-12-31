@@ -14,6 +14,7 @@ defmodule ExOS.Dispatcher do
   alias ExOS.Journal
   alias ExOS.Journal.{Content, Retention}
   alias ExOS.Package.Adapter
+  alias ExOS.Policy.Store
   alias ExOS.Providers.{Client, Reads, Writes}
 
   # Time to check an answer that a provider gave just before its deadline.
@@ -200,11 +201,43 @@ defmodule ExOS.Dispatcher do
 
         perform(action, caller, context, descriptor, module, input, {receipt, request})
       else
-        {:error, reason} -> refusal(action, reason)
+        {:error, :unavailable} ->
+          unavailable(action, caller, operation_id, version, input, receipt)
+
+        {:error, reason} ->
+          refusal(action, reason)
       end
 
     conclude(result, caller, operation_id, id, receipt, %{input: input, request: request})
   end
+
+  # In baseline mode a closed namespace can fail the binding check itself.
+  # Check the other conditions with that namespace bound for evidence only.
+  # Never authorize a retry, even if the policy has reopened in the meantime.
+  defp unavailable(action, caller, id, version, input, receipt) do
+    with :baseline <- Store.mode(),
+         {:ok, %{governed: true, effects: :destructive} = descriptor, module} <-
+           authorize(caller, id, version, input, true),
+         :ok <- expected(receipt, descriptor, module),
+         {:error, {:policy, :unavailable, %{"policy_layer" => "baseline"}}} = denied <-
+           denied_by(action, caller, descriptor, module, input, receipt) do
+      denied
+    else
+      _ -> refusal(action, :unavailable)
+    end
+  end
+
+  defp denied_by(action, caller, descriptor, _, input, _)
+       when action in [:preview, {:execute, nil}],
+       do: Governance.before_write(caller, descriptor, input, nil)
+
+  # Only a matching, approved local plan may reveal the policy refusal.
+  defp denied_by({:execute, id}, caller, descriptor, module, input, nil) do
+    context = Map.take(caller, [:gateway, :principal, :target])
+    Approvals.before_plan(context, descriptor, module, input, id)
+  end
+
+  defp denied_by(_, _, _, _, _, _), do: :unavailable
 
   # A held provider submission goes straight to consume/7. A governed module first
   # proves its approval and checks the current policy in before_plan/5. Both checks
@@ -624,8 +657,8 @@ defmodule ExOS.Dispatcher do
   defp check_receipt(nil), do: :ok
   defp check_receipt(receipt), do: if(receipt.check.(), do: :ok, else: :revoked)
 
-  # Bound only for a held plan going to before_plan/5 or consume/7, or a committed intent.
-  # A caller-supplied approval ID alone never selects this path.
+  # Only a held plan or a committed intent can proceed with bound resources.
+  # A failed attempt can also check them solely to explain a denial in the journal.
   defp authorize(caller, operation_id, version, input, bound?) do
     case resolve(caller, operation_id, if(bound? and is_map(input), do: input)) do
       {:ok, %{contract_version: ^version} = descriptor, module, bindings} ->
