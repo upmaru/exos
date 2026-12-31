@@ -2,7 +2,7 @@ defmodule ExOS.ScriptedProvider do
   @moduledoc """
   A provider with a create, as a script. It keeps receipts like the SDK does and creates
   nothing. Each contact arrives at the test as `{:planned, body}`,
-  `{:submitted, body, headers}`, `{:asked, receipt_id}` or `{:read, body}`.
+  `{:submitted, body, headers}`, `{:asked, receipt_id}`, `{:usage, body}` or `{:read, body}`.
   """
   import ExOS.DataCase, only: [between_queries: 1]
   import ExOS.GatewayFixtures, only: [host_id: 0]
@@ -191,6 +191,12 @@ defmodule ExOS.ScriptedProvider do
          "preview" => preview(input, state.effects)
        }}
     )
+  end
+
+  defp answer(%{method: "POST", request_path: "/provider/usage"} = conn, state, _, _) do
+    {:ok, bytes, _} = Plug.Conn.read_body(conn)
+    send(state.test, {:usage, Jason.decode!(bytes)})
+    state.usage.()
   end
 
   defp answer(%{request_path: "/provider/reads"} = conn, state, _, _) do

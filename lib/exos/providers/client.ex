@@ -22,6 +22,7 @@ defmodule ExOS.Providers.Client do
   # A receipt holds a result of up to 512 KiB, and a plan comes with its effects and preview.
   @max_receipt 1_048_576
   @max_plan 1_048_576
+  @max_usage 262_144
 
   # The provider can still answer after the deadline, when it recorded how the work ended.
   @grace_ms 3_000
@@ -89,6 +90,12 @@ defmodule ExOS.Providers.Client do
   def plan(%Binding{} = binding, %Contract{effects: :planned} = contract, input, timeout) do
     body = binding |> named(contract) |> Map.put("input", input) |> Jason.encode!()
     request(binding.socket, "POST", "/provider/plans", body, {@max_plan, timeout})
+  end
+
+  @doc false
+  def usage(%Binding{} = binding, %Contract{effects: :planned} = contract, timeout) do
+    body = binding |> named(contract) |> Jason.encode!()
+    request(binding.socket, "POST", "/provider/usage", body, {@max_usage, timeout})
   end
 
   @doc """
@@ -178,7 +185,7 @@ defmodule ExOS.Providers.Client do
       ]
 
       try do
-        exchange(socket, [head(method, route, deadline, fields), body], max_bytes, until)
+        exchange(socket, [head(method, route, deadline, fields), body], max_bytes, until, route)
       after
         :gen_tcp.close(socket)
       end
@@ -216,7 +223,7 @@ defmodule ExOS.Providers.Client do
 
   # A provider can refuse a caller before it reads the request, so a failed send may
   # still have an answer.
-  defp exchange(socket, request, max_bytes, until) do
+  defp exchange(socket, request, max_bytes, until, route) do
     _ = :gen_tcp.send(socket, request)
 
     with {:ok, {:http_response, _, status, _}} <- receive_packet(socket, until),
@@ -224,10 +231,28 @@ defmodule ExOS.Providers.Client do
          limit = if(status == 200, do: max_bytes, else: @max_error),
          {:ok, length} <- length(headers, limit),
          {:ok, bytes} <- body(socket, length, until) do
-      answer(status, Jason.decode(bytes))
+      answer(status, decode(route, bytes))
     else
       error -> failure(error)
     end
+  end
+
+  # Never let a second occurrence of a namespace or counter replace the first.
+  defp decode("/provider/usage", bytes) do
+    case JSON.decode(bytes, nil, object_finish: &unique/2) do
+      {report, _, ""} -> {:ok, report}
+      _ -> :error
+    end
+  catch
+    :duplicate -> :error
+  end
+
+  defp decode(_, bytes), do: Jason.decode(bytes)
+
+  defp unique(entries, acc) do
+    fields = Map.new(entries)
+    if map_size(fields) != length(entries), do: throw(:duplicate)
+    {fields, acc}
   end
 
   defp failure({:error, reason}) when reason in [:closed, :timeout], do: {:error, :no_answer}
