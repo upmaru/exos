@@ -345,7 +345,19 @@ defmodule ExOS.Web.EntryNamespaceTest do
 
       until(fn -> waiting() == [] end)
       assert {"capability_denied", @unknown} in trail(id)
-      refute Enum.any?(all(), &(&1.namespace == "builds"))
+      # Only the deliberate policy changes name builds, never the drifted receipt.
+      builds =
+        for entry <- all(),
+            entry.namespace == "builds",
+            do: {entry.kind, Journal.metadata(entry)["event"]}
+
+      assert builds == [
+               {"policy", "namespace_opened"},
+               {"policy", "namespace_closed"},
+               {"policy", "namespace_opened"},
+               {"policy", "namespace_access"}
+             ]
+
       assert_no_project_metadata()
     end
 
@@ -439,7 +451,16 @@ defmodule ExOS.Web.EntryNamespaceTest do
     end
 
     assert Enum.any?(all(), &(&1.kind == "policy"))
-    assert Enum.map(all(), &says/1) |> Enum.uniq() == [{nil, nil}]
+
+    for entry <- all() do
+      if entry.kind == "policy" and
+           Journal.metadata(entry)["event"] in ~w(namespace_opened namespace_closed namespace_access) do
+        assert is_binary(entry.namespace)
+      else
+        assert says(entry) == {nil, nil}
+      end
+    end
+
     # The host opens the project for writes, and that alone gives no entry one.
     assert Application.fetch_env!(:exos, Governance) != %{}
     assert_no_project_metadata()

@@ -5,7 +5,7 @@ defmodule ExOS.Policy.Store do
   `activate/2`, `activate_owner_grants/3` and `confirm/2` are the trusted
   administrative path. Only `ExOS.Policy.OwnerGrants` connects one of them to a route,
   and operation input never reaches them. One process runs them in order. Each
-  activation is one insert, so readers see the previous policy or the new one.
+  activation is one transaction, so readers see the previous policy or the new one.
 
   `current/0` answers from the database, not from a copy in memory. Inside the
   journal writer's transaction it therefore sees every activation that committed
@@ -56,6 +56,7 @@ defmodule ExOS.Policy.Store do
     Delivery,
     Document,
     Installation,
+    Namespaces,
     Revision,
     Settings
   }
@@ -491,10 +492,13 @@ defmodule ExOS.Policy.Store do
   defp take(:unchanged, _, _, _), do: :ok
 
   defp take(:activated, state, document, bytes) do
-    with {:ok, _} <- install(state, document, bytes, nil, &delivered(document, &1)), do: :ok
+    with {:ok, _} <- install(state, document, bytes, nil), do: :ok
   end
 
   # Runs in the transaction of the activation.
+  defp delivered(_, :unchanged), do: {:ok, nil}
+  defp delivered(%{kind: :central}, _), do: {:ok, nil}
+
   defp delivered(document, :activated) do
     entry = %{
       kind: "policy",
@@ -873,27 +877,28 @@ defmodule ExOS.Policy.Store do
   # withdraw a grant: the entry has the digest, and the revision keeps the document.
   defp declare(state, {document, bytes}, baseline, request) do
     activate = fn content ->
-      install(state, document, bytes, nil, fn change ->
-        journal(change, {state.installation, baseline, document}, request, content)
-      end)
+      declared = {state.installation, baseline, document}
+      record = &journal(&1, declared, request, content)
+      check = fn -> authorized(declared, request) end
+      install(state, document, bytes, nil, record, check)
     end
 
     with {:error, :reader_key_unavailable} <- Content.with_sealed(bytes, activate),
          do: activate.(nil)
   end
 
-  # Runs in the transaction of the change, after any wait for the writer. Everything
-  # that depends on the time is checked again there.
-  defp journal(change, {id, baseline, document} = declared, request, content) do
-    now = System.os_time(:millisecond)
+  defp journal(:unchanged, _, _, _), do: {:ok, nil}
 
-    with :ok <- in_time(request, now),
+  defp journal(:activated, declared, request, content) do
+    declared
+    |> entry(request, content)
+    |> Journal.append_in_transaction(System.os_time(:millisecond))
+  end
+
+  defp authorized({id, baseline, document}, request) do
+    with :ok <- in_time(request, System.os_time(:millisecond)),
          :ok <- designates(id, baseline),
-         :ok <- valid(document, clock()) do
-      if change == :unchanged,
-        do: {:ok, nil},
-        else: declared |> entry(request, content) |> Journal.append_in_transaction(now)
-    end
+         do: valid(document, clock())
   end
 
   defp in_time(%{deadline: deadline}, now) when now >= deadline,
@@ -917,12 +922,22 @@ defmodule ExOS.Policy.Store do
     if content, do: Map.put(entry, :content, content), else: entry
   end
 
-  defp install(state, document, bytes, signature, record \\ fn _ -> {:ok, nil} end) do
+  defp install(state, document, bytes, signature) do
+    check = fn -> if document.kind == :central, do: :ok, else: valid(document, clock()) end
+    install(state, document, bytes, signature, &delivered(document, &1), check)
+  end
+
+  defp install(state, document, bytes, signature, record, check) do
     now = clock()
 
     commit = fn change ->
-      with {:ok, _} <- store(state, document, bytes, signature, change, now),
-           {:ok, _} = recorded <- record.(change),
+      # The wait for the writer and the namespace entries can both take time.
+      with {:ok, previous} <- previous(state, document.kind, change),
+           {:ok, _} <- store(state, document, bytes, signature, change, now),
+           :ok <- check.(),
+           {:ok, activation} = recorded <- record.(change),
+           :ok <- Namespaces.record(previous, document, activation),
+           :ok <- recheck(activation, check),
            # The seed may have changed since the check before. This one is the last step.
            {:ok, _} <- located(state.settings),
            do: recorded
@@ -936,6 +951,20 @@ defmodule ExOS.Policy.Store do
       if document.kind in [:baseline, :standalone], do: resume()
       cache_active(state)
       {:ok, change}
+    end
+  end
+
+  defp recheck(nil, _), do: :ok
+  defp recheck(_, check), do: check.()
+
+  # A previous installation of this host is not part of this change.
+  defp previous(_, :central, _), do: {:ok, nil}
+  defp previous(_, _, :unchanged), do: {:ok, nil}
+
+  defp previous(state, kind, :activated) do
+    case Enum.find(active_revisions(state.installation), &(&1.kind == kind)) do
+      nil -> {:ok, nil}
+      row -> load(state.settings, row)
     end
   end
 

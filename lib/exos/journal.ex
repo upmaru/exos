@@ -469,7 +469,10 @@ defmodule ExOS.Journal do
 
     persisted = %{entry | entry_hash: hash(entry)}
 
-    with {:ok, inserted} <- Repo.insert(persisted) do
+    # Policy changes name namespaces and principals that must stay out of the debug log.
+    opts = if entry.kind == "policy" and entry.namespace != nil, do: [log: false], else: []
+
+    with {:ok, inserted} <- Repo.insert(persisted, opts) do
       # An SQLite BEFORE INSERT trigger can silently ignore a write.
       # Never return a receipt or signature for a missing journal row.
       ^inserted = Repo.get!(Entry, sequence)
