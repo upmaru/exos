@@ -14,7 +14,8 @@ defmodule ExOS.Policy do
   to cover the whole request. See `docs/deployment-policy.md` for the format.
 
   This is separate from `ExOS.Capability.Policy`, which holds the host grants of
-  core capabilities. `ExOS.Capability.Governance` applies this one to governed ones.
+  core capabilities. In the mode `:baseline` it takes the namespaces of governed writes from
+  the baseline. `ExOS.Capability.Governance` applies this one to governed ones.
   """
 
   alias ExOS.CanonicalJSON
@@ -259,6 +260,20 @@ defmodule ExOS.Policy do
     |> Enum.sort()
   end
 
+  @doc "The first document that no longer lets this caller ask for a plan, if any."
+  @spec check_namespace(t(), map(), String.t(), String.t()) :: :ok | {:deny, denial()}
+  def check_namespace(%__MODULE__{layers: layers}, caller, operation, namespace) do
+    Enum.reduce_while(layers, :ok, fn layer, :ok ->
+      grants = Enum.filter(layer.grants, &Grant.names?(&1, caller, operation))
+
+      cond do
+        grants == [] -> {:halt, {:deny, %{reason: :operation_not_granted, layer: layer.kind}}}
+        namespace in named(grants) -> {:cont, :ok}
+        true -> {:halt, {:deny, %{reason: :not_granted, layer: layer.kind}}}
+      end
+    end)
+  end
+
   @doc """
   Whether the policy opens a namespace of `target` to anybody: every document grants one same
   principal one same operation there. A grant that asks for an approval counts too.
@@ -293,6 +308,18 @@ defmodule ExOS.Policy do
 
   defp opens?({grant, _, principals}, principal),
     do: principal in principals or Grant.new_principal?(grant, principal)
+
+  @doc """
+  The namespaces that one document opens for an operation on `target`, whoever its grants
+  name, in ascending byte order.
+  """
+  @spec open_namespaces(Document.t(), String.t(), String.t()) :: [String.t()]
+  def open_namespaces(%Document{grants: grants}, target, operation) do
+    grants
+    |> Enum.filter(&(target in &1.targets and operation in &1.operations))
+    |> named()
+    |> Enum.sort()
+  end
 
   @doc "Whether every document lets `principal` read all callers' activity on `target`."
   @spec operator_reader?(t(), String.t(), String.t()) :: boolean()

@@ -5,7 +5,6 @@ defmodule ExOS.Web.DeclaredNamespaceTest do
   """
   use ExOS.ProviderWriteCase
 
-  alias ExOS.Capability.Governance
   alias ExOS.{PolicyFixtures, ProviderFixture}
 
   @create "site_create"
@@ -22,9 +21,6 @@ defmodule ExOS.Web.DeclaredNamespaceTest do
     # The provider names the place of its plan by its own word too.
     script(provider, :effects, effects("north"))
 
-    # The host opens both, so only the policy tells them apart.
-    entries = %{{"macus", host_id(), @create, "1"} => ["north", "south"]}
-    Application.put_env(:exos, Governance, entries)
     allow(["north"])
     {:ok, provider: provider}
   end

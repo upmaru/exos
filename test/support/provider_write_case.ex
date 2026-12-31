@@ -4,12 +4,12 @@ defmodule ExOS.ProviderWriteCase do
   (`ExOS.ScriptedProvider`), or the packaged one in a BEAM of its own (`ExOS.IncusStand`).
   """
   import ExOS.GatewayFixtures, only: [host_id: 0]
-  import ExOS.GovernedWriteCase, only: [body: 2, entries: 1]
+  import ExOS.GovernedWriteCase, only: [baseline: 1, body: 2, entries: 1, grants: 1]
   import ExOS.ScriptedProvider, only: [until: 1]
   import ExUnit.Callbacks
 
   alias ExOS.Capability.{Approval, Audit, Budget, Governance}
-  alias ExOS.{GovernedFixture, Journal, PolicyFixtures, Repo, ScriptedProvider}
+  alias ExOS.{Journal, PolicyFixtures, Repo, ScriptedProvider}
   alias ExOS.Policy.Store
   alias ExOS.Providers.Writes
 
@@ -23,14 +23,14 @@ defmodule ExOS.ProviderWriteCase do
     end
   end
 
-  @doc "The host's entry and a policy for the create, which `owner` approves."
+  @doc "A policy for the create, which `owner` approves, and the host's entry if the mode has one."
   def provider_writes(_) do
     for key <- [Writes, Audit] do
       saved = Application.fetch_env(:exos, key)
       on_exit(fn -> restore(key, saved) end)
     end
 
-    allow_host(["agents"])
+    if Store.mode() != :baseline, do: allow_host(["agents"])
     grant()
     :ok
   end
@@ -63,13 +63,9 @@ defmodule ExOS.ProviderWriteCase do
       "namespaces" => ["agents"]
     }
 
-    revision = System.unique_integer([:positive, :monotonic]) + 1
-    fields = %{"revision" => revision, "grants" => [grant], "approvers" => [approver]}
-    fields = Map.merge(fields, documents)
-    {:ok, :activated} = Store.activate(GovernedFixture.document("baseline", fields))
-
-    {:ok, :activated} =
-      Store.activate_owner_grants(GovernedFixture.document("owner_grants", fields), "owner")
+    fields = Map.merge(%{"grants" => [grant], "approvers" => [approver]}, documents)
+    if Store.mode() == :baseline, do: baseline(fields)
+    grants(fields)
   end
 
   @doc "The time that a submission has, in milliseconds."

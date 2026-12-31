@@ -101,6 +101,10 @@ defmodule ExOS.Policy.Store do
   @spec configured?() :: boolean()
   def configured?, do: status() != {:error, :policy_unconfigured}
 
+  @doc "The configured mode, also while its policy is not in force, or `nil` without a valid one."
+  @spec mode() :: Policy.mode() | nil
+  def mode, do: lookup(:mode)
+
   @doc "Returns the stored documents together with what `current/0` makes of them."
   @spec snapshot() :: {:ok, snapshot()} | {:error, atom()}
   def snapshot do
@@ -376,6 +380,7 @@ defmodule ExOS.Policy.Store do
     put(:usable, false)
 
     with {:ok, settings} <- Settings.parse(state.options),
+         true <- put(:mode, settings.mode),
          {:ok, settings} <- locate(settings),
          {:ok, %Installation{} = installation} <-
            write(fn -> {:ok, select_installation(settings, clock())} end),

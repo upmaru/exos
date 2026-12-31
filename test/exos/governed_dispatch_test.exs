@@ -71,8 +71,6 @@ defmodule ExOS.GovernedDispatchTest do
       {"fixture.inspect", "incus.read"}
     ]
 
-    GovernedFixture.allow_writes(["agents"])
-
     Application.put_env(
       :exos,
       Dispatcher,
@@ -101,6 +99,8 @@ defmodule ExOS.GovernedDispatchTest do
   defp start(options) do
     clock = Process.get(:clock)
     now = fn -> System.os_time(:millisecond) + :atomics.get(clock, 1) end
+    # A baseline opens its projects itself.
+    if options[:mode] != :baseline, do: GovernedFixture.allow_writes(["agents"])
     start_supervised!({Store, Keyword.put(options, :clock, now)})
   end
 
@@ -109,6 +109,17 @@ defmodule ExOS.GovernedDispatchTest do
     {:ok, :activated} = Store.activate(GovernedFixture.document("baseline", overrides))
     {:ok, :activated} = owner_grants(1)
     :ok
+  end
+
+  defp expire_baseline(projects) do
+    grants = for project <- projects, do: GovernedFixture.grant(%{"namespaces" => [project]})
+    expires = System.os_time(:millisecond) + @hour
+    fields = %{"revision" => 2, "grants" => grants, "expires_at" => expires}
+    assert {:ok, :activated} = Store.activate(GovernedFixture.document("baseline", fields))
+    shift(@hour)
+    assert {:error, :policy_not_valid} = Store.current()
+    bindings = for project <- projects, do: %{"project" => project}
+    assert Capability.Policy.bindings(@agent, Write.descriptor()) == bindings
   end
 
   defp standalone(issuer \\ "operator") do
@@ -276,12 +287,198 @@ defmodule ExOS.GovernedDispatchTest do
   end
 
   describe "the final check" do
+    test "an expired approval stays expired without another call to the planner" do
+      baseline()
+      id = approved()
+      expiry = Repo.get!(Approval, id).expires_at
+      assert {:ok, _} = Journal.append(%{kind: "clock_sample"}, now: expiry)
+
+      for _ <- 1..2, do: assert({:error, %{code: :approval_required}} = create(id))
+      assert Repo.get!(Approval, id).current_state == "expired"
+      assert [%{"approval_id" => ^id}] = entries("approval_expired")
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
+    test "an unverified approval never calls the planner or the operation" do
+      baseline()
+      {:ok, %{result: pending}} = propose()
+      assert_received {:planned, _}
+      id = approved()
+
+      for invalid <- [ExOS.UUIDv7.generate(), pending.approval_id, "anything"] do
+        assert {:error, %{code: :approval_required}} = create(invalid)
+        refute_received {:planned, _}
+      end
+
+      for {caller, input} <- [
+            {%{@agent | principal: "agent:pi"}, @input},
+            {%{@agent | gateway: "opsmaru"}, @input},
+            {@agent, %{@input | "project" => "builds"}},
+            {@agent, %{@input | "name" => "different-name"}},
+            {%{@agent | scopes: []}, @input}
+          ] do
+        assert {:error, %{code: :approval_required}} =
+                 Dispatcher.dispatch(caller, "fixture.create", "1", input, id)
+
+        refute_received {:planned, _}
+      end
+
+      refute_received {:called, _, _}
+      assert entries("capability_intent") == []
+      assert {:ok, _} = create(id)
+      assert_received {:planned, _}
+      assert_received {:called, _, _}
+      assert {:error, %{code: :approval_required}} = create(id)
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
+    test "a closed namespace records the baseline on a dry run and a valid local approval" do
+      baseline()
+      id = approved()
+      other = GovernedFixture.grant(%{"namespaces" => ["builds"]})
+      closed = GovernedFixture.document("baseline", %{"revision" => 2, "grants" => [other]})
+      assert {:ok, :activated} = Store.activate(closed)
+      policy = identity()
+
+      for attempt <- [fn -> create(id) end, &propose/0, fn -> create(nil) end] do
+        assert {:error, %{code: :unavailable, correlation_id: correlation}} = attempt.()
+
+        assert %{
+                 "correlation_id" => ^correlation,
+                 "policy" => ^policy,
+                 "policy_layer" => "baseline",
+                 "policy_reason" => "not_granted"
+               } = denial()
+      end
+
+      assert Repo.get!(Approval, id).current_state == "approved"
+      assert entries("capability_intent") == []
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
+    test "an expired baseline gives the same reason inside and outside its stored namespaces" do
+      baseline()
+      expire_baseline(["builds"])
+
+      for project <- ["builds", "agents"] do
+        input = %{@input | "project" => project}
+
+        assert {:error, %{code: :unavailable, correlation_id: correlation} = response} =
+                 Dispatcher.dry_run(@agent, "fixture.create", "1", input)
+
+        assert map_size(response) == 2
+
+        assert %{"correlation_id" => ^correlation, "policy_reason" => "policy_not_valid"} =
+                 denied = denial()
+
+        refute Map.has_key?(denied, "policy_layer")
+        refute Map.has_key?(denied, "policy")
+      end
+
+      assert length(entries("capability_denied")) == 2
+      assert entries("capability_intent") == []
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
+    for projects <- [[], ["builds"]] do
+      test "an expired baseline listing #{inspect(projects)} checks scope and approval first" do
+        baseline()
+        id = approved()
+        expire_baseline(unquote(projects))
+        unscoped = %{@agent | scopes: ["incus.read"]}
+
+        assert {:error, %{code: :unavailable}} =
+                 Dispatcher.dry_run(unscoped, "fixture.create", "1", @input)
+
+        assert {:error, %{code: :approval_required}} = create(ExOS.UUIDv7.generate())
+        assert length(entries("capability_denied")) == 2
+
+        for denied <- entries("capability_denied") do
+          refute Map.has_key?(denied, "policy_reason")
+          refute Map.has_key?(denied, "policy_layer")
+          refute Map.has_key?(denied, "policy")
+        end
+
+        assert {:error, %{code: :unavailable, correlation_id: correlation}} = create(id)
+
+        assert %{"correlation_id" => ^correlation, "policy_reason" => "policy_not_valid"} =
+                 denial()
+
+        assert Repo.get!(Approval, id).current_state == "approved"
+        assert length(entries("capability_denied")) == 3
+        assert entries("capability_intent") == []
+        refute_received {:planned, _}
+        refute_received {:called, _, _}
+      end
+    end
+
+    test "closure before the first recorded plan names the baseline even without any grants" do
+      baseline()
+      step = %{operation_id: "fixture.create", contract_version: "1", input: @input}
+      receipt = %{id: ExOS.UUIDv7.generate(), deadline: System.os_time(:millisecond) + 30_000}
+      assert Capability.Policy.bindings(@agent, Write.descriptor()) == [%{"project" => "agents"}]
+      closed = GovernedFixture.document("baseline", %{"revision" => 2, "grants" => []})
+      assert {:ok, :activated} = Store.activate(closed)
+      policy = identity()
+
+      assert {:error, %{code: :unavailable, reason: "not_permitted"}} =
+               Dispatcher.propose_recorded(@agent, step, receipt)
+
+      assert %{
+               "policy" => ^policy,
+               "policy_layer" => "baseline",
+               "policy_reason" => "operation_not_granted"
+             } = denial()
+
+      assert denial()["correlation_id"] == receipt.id
+      assert entries("capability_intent") == []
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
+    test "closing a project keeps missing scopes and unverified approvals opaque" do
+      baseline()
+      id = approved()
+      closed = GovernedFixture.document("baseline", %{"revision" => 2, "grants" => []})
+      assert {:ok, :activated} = Store.activate(closed)
+      unscoped = %{@agent | scopes: ["incus.read"]}
+
+      assert {:error, %{code: :unavailable}} =
+               Dispatcher.dry_run(unscoped, "fixture.create", "1", @input)
+
+      for {caller, input, approval} <- [
+            {unscoped, @input, id},
+            {@agent, @input, ExOS.UUIDv7.generate()},
+            {@agent, %{@input | "name" => "other"}, id},
+            {%{@agent | principal: "agent:pi"}, @input, id}
+          ] do
+        assert {:error, %{code: :approval_required}} =
+                 Dispatcher.dispatch(caller, "fixture.create", "1", input, approval)
+      end
+
+      assert length(entries("capability_denied")) == 5
+
+      for denied <- entries("capability_denied") do
+        refute Map.has_key?(denied, "policy")
+        refute Map.has_key?(denied, "policy_reason")
+      end
+
+      assert Repo.get!(Approval, id).current_state == "approved"
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
     test "denies after the owner withdraws the grant, while the baseline stays fixed" do
       baseline()
       %{"digest" => before} = identity()
       id = approved()
       {:ok, :activated} = withdraw()
       assert {:error, %{code: :unavailable, correlation_id: correlation}} = create(id)
+      refute_received {:planned, _}
       refute_received {:called, _, _}
 
       assert %{
@@ -303,6 +500,31 @@ defmodule ExOS.GovernedDispatchTest do
       {:ok, :activated} = owner_grants(3)
       assert {:ok, _} = create(id)
       assert [%{"policy" => %{"owner_grants_revision" => 3}}] = entries("capability_intent")
+    end
+
+    test "the operation can stay open while the caller loses this namespace" do
+      wide = GovernedFixture.grant(%{"namespaces" => ["agents", "builds"]})
+      baseline(%{"grants" => [wide]})
+      id = approved()
+      other = GovernedFixture.grant(%{"namespaces" => ["builds"]})
+      {:ok, :activated} = owner_grants(2, %{"grants" => [other]})
+
+      assert {:error, %{code: :unavailable}} = create(id)
+      assert %{"policy_layer" => "owner_grants", "policy_reason" => "not_granted"} = denial()
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+      assert entries("capability_intent") == []
+    end
+
+    test "a withdrawn approver cannot send a previously approved plan for resolution again" do
+      baseline()
+      id = approved()
+      {:ok, :activated} = owner_grants(2, %{"approvers" => []})
+      assert {:error, %{code: :approval_required}} = create(id)
+      assert %{"policy_reason" => "approval_not_valid"} = denial()
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+      assert entries("capability_intent") == []
     end
 
     test "counts an activation that commits while the call waits for the journal" do
@@ -379,10 +601,12 @@ defmodule ExOS.GovernedDispatchTest do
       standalone()
       id = approved()
       {:ok, %{result: pending}} = propose()
+      assert_received {:planned, _}
       stop_supervised!(Store)
       standalone("successor")
 
       assert {:error, %{code: :approval_required}} = create(id)
+      refute_received {:planned, _}
 
       assert %{"policy_reason" => "approval_not_valid", "policy" => %{"issuer" => "successor"}} =
                denial()
@@ -436,6 +660,45 @@ defmodule ExOS.GovernedDispatchTest do
     end
   end
 
+  defp assert_opaque_with_or_without_host_entry do
+    id = ExOS.UUIDv7.generate()
+
+    for configured <- [false, true] do
+      if configured,
+        do: GovernedFixture.allow_writes(["agents"]),
+        else: Application.delete_env(:exos, Governance)
+
+      assert {:error, %{code: :approval_required, correlation_id: correlation}} = create(id)
+
+      assert %{"correlation_id" => ^correlation, "code" => "approval_required"} =
+               denied = denial()
+
+      refute Map.has_key?(denied, "policy_reason")
+      refute Map.has_key?(denied, "policy_layer")
+      refute Map.has_key?(denied, "policy")
+    end
+
+    assert entries("capability_intent") == []
+    refute_received {:planned, _}
+    refute_received {:called, _, _}
+  end
+
+  test "an expired standalone policy stays opaque without proof of approval" do
+    start(mode: :standalone, issuer: "operator", target: target())
+    expires = System.os_time(:millisecond) + @hour
+    document = GovernedFixture.document("standalone", %{"expires_at" => expires})
+    assert {:ok, :activated} = Store.activate(document)
+    id = approved()
+    shift(@hour)
+    assert {:error, :policy_not_valid} = Store.current()
+    assert_opaque_with_or_without_host_entry()
+    assert {:error, %{code: :unavailable}} = create(id)
+    assert %{"policy_reason" => "policy_not_valid"} = denial()
+    assert Repo.get!(Approval, id).current_state == "approved"
+    refute_received {:planned, _}
+    refute_received {:called, _, _}
+  end
+
   test "an enrolled host refuses an approved call until a required refresh succeeds" do
     {public, private} = keypair()
 
@@ -472,6 +735,7 @@ defmodule ExOS.GovernedDispatchTest do
 
     # The authority names a revision this host does not have.
     assert {:error, :policy_superseded} = confirm.(2, digest)
+    assert_opaque_with_or_without_host_entry()
     assert {:error, %{code: :unavailable}} = create(id)
     assert %{"policy_reason" => reason} = refused = denial()
     assert reason == Atom.to_string(elem(Store.current(), 1))
@@ -485,6 +749,50 @@ defmodule ExOS.GovernedDispatchTest do
   end
 
   describe "without a usable policy" do
+    test "a missing policy mode never enables host entries for a governed write" do
+      GovernedFixture.allow_writes(["agents"])
+      assert Store.mode() == nil
+      assert Capability.Policy.bindings(@agent, Write.descriptor()) == []
+
+      refute Capability.Policy.requester_granted?(@agent, Write.descriptor(), %{
+               "project" => "agents"
+             })
+
+      assert {:error, %{code: :unavailable}} = propose()
+      assert %{"policy_reason" => "policy_unconfigured"} = denial()
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
+    test "a missing scope hides the policy failure, including from a call with an approval" do
+      caller = %{@agent | scopes: ["incus.read"]}
+      id = ExOS.UUIDv7.generate()
+
+      assert {:error, %{code: :unavailable}} =
+               Dispatcher.dry_run(caller, "fixture.create", "1", @input)
+
+      assert {:error, %{code: :unavailable}} =
+               Dispatcher.dispatch(caller, "fixture.create", "1", @input)
+
+      assert {:error, %{code: :approval_required}} =
+               Dispatcher.dispatch(caller, "fixture.create", "1", @input, id)
+
+      denials = entries("capability_denied")
+      assert Enum.map(denials, & &1["code"]) == ~w(unavailable unavailable approval_required)
+
+      for denied <- denials do
+        refute is_map_key(denied, "policy_reason")
+        refute is_map_key(denied, "policy")
+      end
+
+      # With the scope, the very same operation still records why its policy failed.
+      assert {:error, %{code: :unavailable}} = create(id)
+      assert %{"policy_reason" => "policy_unconfigured"} = denial()
+      assert entries("capability_intent") == []
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
     test "governed operations disappear and are refused, and a core read still runs" do
       assert visible() == ["fixture.status"]
       assert {:error, %{code: :unavailable}} = inspect_one()
@@ -552,6 +860,7 @@ defmodule ExOS.GovernedDispatchTest do
              Dispatcher.dry_run(new, "fixture.create", "1", @input)
 
     assert %{"policy_layer" => "owner_grants"} = denial()
+    refute_received {:planned, _}
 
     named = GovernedFixture.grant(%{"id" => "pi", "principals" => ["agent:pi"]})
     {:ok, :activated} = owner_grants(2, %{"grants" => [GovernedFixture.grant(), named]})

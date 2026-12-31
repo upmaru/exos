@@ -550,7 +550,6 @@ defmodule ExOS.Web.PolicyControllerTest do
             do: %{permissions: ["approvals.decide"], resources: %{"project" => p}}
 
       deputy = {"macus", "deputy", target(), "fixture.create", "1"}
-      GovernedFixture.allow_writes(projects)
       Application.put_env(:exos, Approvals, %{deputy => decide})
 
       people = fn names, projects ->

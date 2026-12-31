@@ -14,6 +14,7 @@ defmodule ExOS.Dispatcher do
   alias ExOS.Journal
   alias ExOS.Journal.{Content, Retention}
   alias ExOS.Package.Adapter
+  alias ExOS.Policy.Store
   alias ExOS.Providers.{Client, Reads, Writes}
 
   # Time to check an answer that a provider gave just before its deadline.
@@ -57,7 +58,7 @@ defmodule ExOS.Dispatcher do
   @spec describe(caller(), String.t()) ::
           {:ok, ExOS.Capability.descriptor()} | {:error, :unavailable}
   def describe(caller, operation_id) do
-    with {:ok, descriptor, _module, _bindings} <- resolve(caller, operation_id),
+    with {:ok, descriptor, _module, _bindings} <- resolve(caller, operation_id, nil),
          [_] <- Governance.discoverable([descriptor], caller) do
       {:ok, descriptor}
     else
@@ -183,7 +184,7 @@ defmodule ExOS.Dispatcher do
 
     match?(
       {:ok, %{effects: ^effects}, _},
-      authorize(caller, step.operation_id, step.contract_version, step.input)
+      authorize(caller, step.operation_id, step.contract_version, step.input, false)
     )
   end
 
@@ -192,18 +193,76 @@ defmodule ExOS.Dispatcher do
     request = unless receipt, do: request(operation_id, version, input)
 
     result =
-      with {:ok, descriptor, module} <- authorize(caller, operation_id, version, input),
+      with {:ok, descriptor, module} <-
+             authorize(caller, operation_id, version, input, held_plan?(receipt)),
            :ok <- expected(receipt, descriptor, module) do
         context =
           caller |> Map.take([:gateway, :principal, :target]) |> Map.put(:correlation_id, id)
 
         perform(action, caller, context, descriptor, module, input, {receipt, request})
       else
-        {:error, code} -> {:rejected, refusal(action, code)}
+        {:error, :unavailable} ->
+          unavailable(action, caller, operation_id, version, input, receipt)
+
+        # Without a policy store all governed dispatch is disabled.
+        {:error, {:policy, :unavailable, %{"policy_reason" => "policy_unconfigured"}} = reason} ->
+          refusal(action, reason)
+
+        # With no bindings at all the registry can report a stopped policy
+        # before seeing the approval. Only baseline mode can check the proof
+        # without a host entry. All other modes must mask the refusal.
+        {:error, {:policy, :unavailable, _}}
+        when is_nil(receipt) and action not in [:preview, {:execute, nil}] ->
+          unavailable(action, caller, operation_id, version, input, receipt)
+
+        {:error, reason} ->
+          refusal(action, reason)
       end
 
     conclude(result, caller, operation_id, id, receipt, %{input: input, request: request})
   end
+
+  # In baseline mode a closed namespace can fail the binding check itself.
+  # Check the other conditions with that namespace bound for evidence only.
+  # Never authorize a retry, even if the policy has reopened in the meantime.
+  defp unavailable(action, caller, id, version, input, receipt) do
+    with :baseline <- Store.mode(),
+         {:ok, %{governed: true, effects: :destructive} = descriptor, module} <-
+           authorize(caller, id, version, input, true),
+         :ok <- expected(receipt, descriptor, module),
+         {:error, {:policy, :unavailable, %{"policy_reason" => _} = evidence}} = denied <-
+           denied_by(action, caller, descriptor, module, input, receipt),
+         # An unusable policy has a reason but no layer to check.
+         true <- evidence["policy_layer"] in [nil, "baseline"] do
+      denied
+    else
+      _ -> refusal(action, :unavailable)
+    end
+  end
+
+  defp denied_by(action, caller, descriptor, _, input, _)
+       when action in [:preview, {:execute, nil}],
+       do: Governance.before_write(caller, descriptor, input, nil)
+
+  # Only a matching, approved local plan may reveal the policy refusal.
+  defp denied_by({:execute, id}, caller, descriptor, module, input, nil) do
+    context = Map.take(caller, [:gateway, :principal, :target])
+    Approvals.before_plan(context, descriptor, module, input, id)
+  end
+
+  defp denied_by(_, _, _, _, _, _), do: :unavailable
+
+  # A held provider submission goes straight to consume/7. A governed module first
+  # proves its approval and checks the current policy in before_plan/5. Both checks
+  # must see a project that the baseline closed after approval to record the refusal.
+  defp held_plan?(%{
+         governed: true,
+         resolved: %{submission: nil, request: %ExOS.Policy.Request{}}
+       }),
+       do: true
+
+  defp held_plan?(%{governed: true, resolved: %{submission: %{write: %Writes{}}}}), do: true
+  defp held_plan?(_), do: false
 
   defp conclude(result, caller, operation_id, id, receipt, source) do
     case result do
@@ -246,9 +305,14 @@ defmodule ExOS.Dispatcher do
   defp linked(%{governed: true}), do: nil
   defp linked(receipt), do: receipt[:id]
 
+  defp refusal(_, {:policy, _, _} = reason), do: {:error, reason}
+
   # An approval that comes with an unauthorized call does not reveal why it failed.
-  defp refusal(action, code) when action in [:preview, {:execute, nil}], do: code
-  defp refusal(_, _), do: :approval_required
+  defp refusal(action, reason) when action in [:preview, {:execute, nil}] do
+    if is_atom(reason), do: {:rejected, reason}, else: {:error, reason}
+  end
+
+  defp refusal(_, _), do: {:rejected, :approval_required}
 
   defp reject(caller, operation_id, id, refused, receipt, source) do
     {code, evidence} =
@@ -324,23 +388,27 @@ defmodule ExOS.Dispatcher do
   end
 
   # Resolving a governed plan reaches the provider, so it takes a slot like a dispatch.
-  defp propose(caller, context, descriptor, module, input) do
-    if Governance.governed?(descriptor) do
-      Budget.reserve(context, fn lease, limits ->
+  defp propose(caller, context, %{governed: true} = descriptor, module, input) do
+    Budget.reserve(context, fn lease, limits ->
+      with :ok <- Governance.before_write(caller, descriptor, input, nil) do
         Governance.prepare(caller, context, descriptor, module, input, {lease, limits})
-      end)
-    else
-      {:ok, nil}
-    end
+      end
+    end)
   end
+
+  defp propose(_, _, _, _, _), do: {:ok, nil}
 
   # A write without an approval is refused before it reaches the provider.
   defp prepare(nil, _, _, %{effects: :destructive} = descriptor, _, _, _) do
     with :ok <- Governance.available(descriptor), do: {:ok, nil}
   end
 
-  defp prepare(_, caller, context, descriptor, module, input, slot),
-    do: Governance.prepare(caller, context, descriptor, module, input, slot)
+  defp prepare(id, caller, admission, descriptor, module, input, slot) do
+    with :ok <- Approvals.before_plan(admission, descriptor, module, input, id) do
+      context = Map.drop(admission, [:execution_id, :live?])
+      Governance.prepare(caller, context, descriptor, module, input, slot)
+    end
+  end
 
   # The plan that was approved goes to the provider once, after its intent committed. What
   # the provider may have got is never sent again, whatever becomes of the answer. From
@@ -383,7 +451,7 @@ defmodule ExOS.Dispatcher do
   defp send_plan(caller, context, {descriptor, held, input}, {receipt, intent}, permit) do
     with true <- Writes.current?(held.write) || {:void, "provider_unavailable"},
          {:ok, ^descriptor, %Writes{} = current} <-
-           authorize(caller, descriptor.operation_id, descriptor.contract_version, input),
+           authorize(caller, descriptor.operation_id, descriptor.contract_version, input, true),
          true <-
            Writes.identity(current) == Writes.identity(held.write) ||
              {:void, "provider_unavailable"},
@@ -429,11 +497,9 @@ defmodule ExOS.Dispatcher do
 
   defp reserve(caller, {approval_id, admission, descriptor, module, input, request}, job) do
     Budget.reserve(admission, fn lease, limits ->
-      context = Map.drop(admission, [:execution_id, :live?])
-
       admitted =
         with {:ok, plan} <-
-               prepare(approval_id, caller, context, descriptor, module, input, {lease, limits}) do
+               prepare(approval_id, caller, admission, descriptor, module, input, {lease, limits}) do
           Content.with_sealed(
             request,
             &admit(approval_id, admission, descriptor, module, input, &1, plan)
@@ -560,15 +626,14 @@ defmodule ExOS.Dispatcher do
   end
 
   defp invoke_current(caller, context, descriptor, module, input, permit, receipt, stream) do
-    with {:ok, ^descriptor, ^module} <-
-           authorize(caller, descriptor.operation_id, descriptor.contract_version, input),
+    %{operation_id: id, contract_version: version} = descriptor
+    authorized = fn -> authorize(caller, id, version, input, permit != nil) end
+
+    with {:ok, ^descriptor, ^module} <- authorized.(),
          true <- is_nil(permit) or Approvals.valid_permit?(permit, context, descriptor, input),
          :ok <- check_receipt(receipt) do
       current? = fn ->
-        match?(
-          {:ok, ^descriptor, ^module},
-          authorize(caller, descriptor.operation_id, descriptor.contract_version, input)
-        ) and
+        match?({:ok, ^descriptor, ^module}, authorized.()) and
           Approvals.valid_permit?(permit, context, descriptor, input) and
           check_receipt(receipt) == :ok and connected?(stream)
       end
@@ -605,8 +670,10 @@ defmodule ExOS.Dispatcher do
   defp check_receipt(nil), do: :ok
   defp check_receipt(receipt), do: if(receipt.check.(), do: :ok, else: :revoked)
 
-  defp authorize(caller, operation_id, version, input) do
-    case resolve(caller, operation_id) do
+  # Only a held plan or a committed intent can proceed with bound resources.
+  # A failed attempt can also check them solely to explain a denial in the journal.
+  defp authorize(caller, operation_id, version, input, bound?) do
+    case resolve(caller, operation_id, if(bound? and is_map(input), do: input)) do
       {:ok, %{contract_version: ^version} = descriptor, module, bindings} ->
         cond do
           asserted_approval?(descriptor, input) -> {:error, :approval_required}
@@ -615,23 +682,26 @@ defmodule ExOS.Dispatcher do
           true -> {:error, :unavailable}
         end
 
-      _ ->
-        {:error, :unavailable}
+      other ->
+        unresolved(other)
     end
   end
+
+  defp unresolved({:error, _} = error), do: error
+  defp unresolved(_), do: {:error, :unavailable}
 
   defp asserted_approval?(%{effects: :destructive}, input) when is_map(input),
     do: Enum.any?(~w(approved approval approval_id), &Map.has_key?(input, &1))
 
   defp asserted_approval?(_, _), do: false
 
-  defp resolve(caller, id) when is_binary(id) and byte_size(id) <= 128 do
-    Registry.resolve_for(caller, id)
+  defp resolve(caller, id, bound) when is_binary(id) and byte_size(id) <= 128 do
+    Registry.resolve_for(caller, id, bound)
   catch
     :exit, _ -> {:error, :unavailable}
   end
 
-  defp resolve(_, _), do: {:error, :unavailable}
+  defp resolve(_, _, _), do: {:error, :unavailable}
 
   defp validate_result({:ok, result}, descriptor) do
     if Schema.accepts?(descriptor.result_schema, result),

@@ -70,8 +70,8 @@ defmodule ExOS.Capability.Governance do
 
   @doc """
   The namespaces in which this caller may ask for a governed write, in ascending order:
-  those that the host's entries and the active policy both have. Empty if the caller
-  lacks a scope of the contract.
+  those that the active policy grants, and in a mode with entries of the host only those
+  that they have too. Empty if the caller lacks a scope of the contract.
   """
   @spec namespaces(map(), Capability.descriptor()) :: [String.t()]
   def namespaces(caller, %{namespace_field: field} = descriptor) do
@@ -92,6 +92,37 @@ defmodule ExOS.Capability.Governance do
       with {:ok, _} <- current(), do: :ok
     else
       :ok
+    end
+  end
+
+  @doc """
+  A write can wait for a slot after intake. Before sending the input to a planner,
+  check the caller and any previous approval against one current policy. The writer
+  still checks the complete plan at admission.
+  """
+  @spec before_write(map(), Capability.descriptor(), map(), Approval.t() | nil) :: :ok | refusal()
+  def before_write(caller, descriptor, input, approval) do
+    namespace = input[descriptor.namespace_field]
+    operation = descriptor.operation_id
+
+    with {:ok, policy} <- current() do
+      case Policy.check_namespace(policy, caller, operation, namespace) do
+        :ok -> check_approver(policy, approval, caller.target, operation, namespace)
+        {:deny, denial} -> deny(policy, denial)
+      end
+    end
+  end
+
+  defp check_approver(_, nil, _, _, _), do: :ok
+
+  defp check_approver(policy, approval, target, operation, namespace) do
+    namespaces = Policy.approver_namespaces(policy, approval.approver_principal, target)
+
+    if given_under(approval.decision_sequence) == installation(policy) and
+         namespace in Map.get(namespaces, operation, []) do
+      :ok
+    else
+      refuse(:approval_required, policy, "approval_not_valid")
     end
   end
 

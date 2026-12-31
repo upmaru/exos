@@ -40,15 +40,21 @@ defmodule ExOS.Capability.Registry do
   end
 
   @doc false
-  def resolve_for(caller, operation_id) do
+  def resolve_for(caller, operation_id, bound \\ nil) do
     # Who has no target has no grant either, so the answer is the same.
     target = if is_map(caller), do: Map.get(caller, :target)
 
     with {:ok, {descriptor, module}} <- definition(operation_id, target),
-         [_ | _] = bindings <- Policy.bindings(caller, descriptor) do
+         {_, [_ | _] = bindings} <-
+           {descriptor, Policy.resolve_bindings(caller, descriptor, bound)} do
       {:ok, descriptor, module, bindings}
     else
-      _ -> {:error, :unavailable}
+      # Without a usable policy nothing may be open, and the refusal has to say why.
+      {descriptor, []} ->
+        with :ok <- Governance.available(descriptor), do: {:error, :unavailable}
+
+      _ ->
+        {:error, :unavailable}
     end
   end
 
