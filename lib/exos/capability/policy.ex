@@ -21,18 +21,27 @@ defmodule ExOS.Capability.Policy do
   the writer checks its namespace against the policy at admission and records any
   refusal. A policy that activates later does not stop an admitted write.
   """
-  def bindings(caller, descriptor, bound \\ nil)
-
-  def bindings(%{scopes: scopes} = caller, descriptor, bound) do
-    with true <- permits?(scopes, descriptor.permissions),
-         [_ | _] = grants <- granted(caller, descriptor, bound) do
-      Enum.filter(grants, &Adapter.active?(descriptor, caller.target, &1))
-    else
-      _ -> []
+  def bindings(caller, descriptor, bound \\ nil) do
+    case resolve_bindings(caller, descriptor, bound) do
+      :out_of_scope -> []
+      bindings -> bindings
     end
   end
 
-  def bindings(_, _, _), do: []
+  # Discovery omits both cases. Dispatch must distinguish missing scopes from
+  # a deployment policy that cannot supply the caller's bindings.
+  @doc false
+  def resolve_bindings(%{scopes: scopes} = caller, descriptor, bound) do
+    if permits?(scopes, descriptor.permissions) do
+      caller
+      |> granted(descriptor, bound)
+      |> Enum.filter(&Adapter.active?(descriptor, caller.target, &1))
+    else
+      :out_of_scope
+    end
+  end
+
+  def resolve_bindings(_, _, _), do: :out_of_scope
 
   # The signed scopes are immutable during the call, but host grants can
   # change while admission waits for the journal writer.

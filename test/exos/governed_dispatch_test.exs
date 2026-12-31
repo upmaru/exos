@@ -560,6 +560,35 @@ defmodule ExOS.GovernedDispatchTest do
   end
 
   describe "without a usable policy" do
+    test "a missing scope hides the policy failure, including from a call with an approval" do
+      caller = %{@agent | scopes: ["incus.read"]}
+      id = ExOS.UUIDv7.generate()
+
+      assert {:error, %{code: :unavailable}} =
+               Dispatcher.dry_run(caller, "fixture.create", "1", @input)
+
+      assert {:error, %{code: :unavailable}} =
+               Dispatcher.dispatch(caller, "fixture.create", "1", @input)
+
+      assert {:error, %{code: :approval_required}} =
+               Dispatcher.dispatch(caller, "fixture.create", "1", @input, id)
+
+      denials = entries("capability_denied")
+      assert Enum.map(denials, & &1["code"]) == ~w(unavailable unavailable approval_required)
+
+      for denied <- denials do
+        refute is_map_key(denied, "policy_reason")
+        refute is_map_key(denied, "policy")
+      end
+
+      # With the scope, the very same operation still records why its policy failed.
+      assert {:error, %{code: :unavailable}} = create(id)
+      assert %{"policy_reason" => "policy_unconfigured"} = denial()
+      assert entries("capability_intent") == []
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
     test "governed operations disappear and are refused, and a core read still runs" do
       assert visible() == ["fixture.status"]
       assert {:error, %{code: :unavailable}} = inspect_one()

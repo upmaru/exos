@@ -45,7 +45,8 @@ defmodule ExOS.Capability.Registry do
     target = if is_map(caller), do: Map.get(caller, :target)
 
     with {:ok, {descriptor, module}} <- definition(operation_id, target),
-         {_, [_ | _] = bindings} <- {descriptor, Policy.bindings(caller, descriptor, bound)} do
+         {_, [_ | _] = bindings} <-
+           {descriptor, Policy.resolve_bindings(caller, descriptor, bound)} do
       {:ok, descriptor, module, bindings}
     else
       # Without a usable policy nothing may be open, and the refusal has to say why.
