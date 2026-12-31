@@ -2,9 +2,9 @@ defmodule ExOS.Normals.PreviewTest do
   use ExOS.ProviderWriteCase
 
   alias ExOS.Capability.{Approval, Approvals, Budget, Governance}
+  alias ExOS.{Executions, NormalFixtures, Normals, PolicyFixtures, Repo, UUIDv7}
   alias ExOS.Executions.{Pending, Submitted}
   alias ExOS.Journal.{Entry, Replay, Writer}
-  alias ExOS.{NormalFixtures, Normals, PolicyFixtures, Repo, UUIDv7}
   alias ExOS.Normals.Capacity
   alias ExOS.Policy.Store
   alias ExOS.Providers
@@ -274,54 +274,50 @@ defmodule ExOS.Normals.PreviewTest do
       assert entries("capability_intent") == []
       refute_received {:submitted, _, _}
 
-      denial = Repo.get_by!(Entry, kind: "capability_denied")
+      disk = %{
+        "used" => @disk * 4 + 1,
+        "reserved" => 0,
+        "requested" => @disk,
+        "limit" => @disk * 5,
+        "left" => @disk - 1
+      }
 
-      assert %{"capacity" => %{"disk_bytes" => %{"used" => used}}} =
-               Jason.decode!(denial.metadata)
+      private_refusal(ctx, id, %{"disk_bytes" => disk}, response)
+    end
 
-      assert used == @disk * 4 + 1
+    test "overcommitted memory and disk each have zero left", ctx do
+      limit = 8_589_934_592
 
-      owner = %{"principal" => "owner", "scopes" => ["journal.read"]}
-      agent = %{"principal" => "agent:claude", "scopes" => ["executions.read", "journal.read"]}
+      used = %{
+        @report["namespaces"]["agents"]
+        | "memory_bytes" => limit + 7,
+          "memory_running_bytes" => limit + 7,
+          "running" => 1,
+          "disk_bytes" => @disk * 5 + 9
+      }
 
-      # Start immediately before the denial, even after many policy changes.
-      path = "/journal?after=#{denial.sequence - 1}"
+      script(ctx.provider, :usage, fn ->
+        {200, put_in(@report, ["namespaces", "agents"], used)}
+      end)
 
-      journal = fn claims ->
-        json_response(signed(ctx.key, "GET", path, nil, claims), 200)["entries"]
-      end
-
-      assert Enum.any?(journal.(owner), fn entry ->
-               entry["sequence"] == denial.sequence and entry["metadata"]["correlation_id"] == id and
-                 get_in(entry, ["metadata", "capacity", "disk_bytes", "used"]) == used
-             end)
-
-      own = journal.(agent)
+      assert %{"reason" => "capacity_exceeded"} = json_response(submit(ctx.key, create()), 202)
 
       assert [
                %{
-                 "kind" => "execution_not_submitted",
-                 "metadata" => %{"execution_id" => ^id, "reason" => "capacity_exceeded"} = outcome
+                 "capacity" => %{
+                   "memory_bytes" => %{"left" => 0, "requested" => 1_073_741_824},
+                   "disk_bytes" => %{"left" => 0, "requested" => @disk}
+                 }
                }
-             ] = own
+             ] = entries("capability_denied")
 
-      refute Map.has_key?(outcome, "capacity")
-      refute Enum.any?(own, &(&1["sequence"] == denial.sequence))
-      events = feed(ctx.key, "agent:claude", ["executions.read"]) |> Enum.map(&elem(&1, 1))
-
-      refute Jason.encode!([
-               response,
-               status(ctx.key, id),
-               own,
-               events,
-               entries("execution_not_submitted")
-             ]) =~
-               Integer.to_string(used)
+      assert entries("approval_requested") == []
+      refute_received {:submitted, _, _}
     end
 
     @tag namespaces: ["agents", "builds"]
     test "after a yes, running memory in another namespace takes the remaining room", ctx do
-      stopped = put_in(@report["namespaces"]["agents"], ["memory_bytes"], 8_589_934_592)
+      stopped = put_in(@report["namespaces"]["agents"], ["memory_bytes"], 8_589_934_592 - 123)
       report = put_in(@report, ["namespaces", "builds"], stopped)
       script(ctx.provider, :usage, fn -> {200, report} end)
       id = asks(ctx)
@@ -333,7 +329,16 @@ defmodule ExOS.Normals.PreviewTest do
 
       approve(ctx.key, id)
       assert ended(id) == "not_submitted"
-      assert status(ctx.key, id)["reason"] == "capacity_exceeded"
+
+      memory = %{
+        "used" => running["memory_running_bytes"],
+        "reserved" => 0,
+        "requested" => 1_073_741_824,
+        "limit" => 8_589_934_592,
+        "left" => 123
+      }
+
+      private_refusal(ctx, id, %{"memory_bytes" => memory}, nil)
       assert entries("capability_intent") == []
       refute_received {:submitted, _, _}
     end
@@ -346,9 +351,10 @@ defmodule ExOS.Normals.PreviewTest do
 
       {:ok, :activated} = Store.activate(Jason.encode!(tighter))
       script(ctx.provider, :usage, fn -> error(503, "busy") end)
-      assert %{"reason" => "capacity_exceeded"} = json_response(submit(ctx.key, create()), 202)
-      assert [%{"capacity" => %{"disk_bytes" => evidence}}] = entries("capability_denied")
-      assert evidence == %{"requested" => @disk, "limit" => @disk - 1}
+      response = json_response(submit(ctx.key, create()), 202)
+      assert %{"reason" => "capacity_exceeded", "execution_id" => id} = response
+      disk = %{"requested" => @disk, "limit" => @disk - 1}
+      private_refusal(ctx, id, %{"disk_bytes" => disk}, response)
       assert entries("approval_requested") == []
       refute_received {:submitted, _, _}
     end
@@ -496,8 +502,10 @@ defmodule ExOS.Normals.PreviewTest do
         script(ctx.provider, :usage, fn -> {200, full} end)
         assert %{"reason" => "capacity_exceeded"} = json_response(submit(ctx.key, create()), 202)
 
-        assert [%{"capacity" => %{"disk_bytes" => %{"reserved" => @disk}}}] =
+        assert [%{"capacity" => %{"disk_bytes" => %{"reserved" => @disk, "left" => left}}}] =
                  entries("capability_denied")
+
+        assert left == @disk - 1
 
         script(ctx.provider, :usage, fn -> {200, @report} end)
         next = asks(ctx)
@@ -695,6 +703,51 @@ defmodule ExOS.Normals.PreviewTest do
     assert_received {:submitted, _, _}
     refute_received {:submitted, _, _}
     assert {:ok, _} = Replay.verify()
+  end
+
+  defp private_refusal(ctx, id, expected, response) do
+    denial = Repo.get_by!(Entry, kind: "capability_denied")
+
+    assert Jason.decode!(denial.metadata)["capacity"] == expected
+
+    owner = %{"principal" => "owner", "scopes" => ["journal.read"]}
+    agent = %{"principal" => "agent:claude", "scopes" => ["executions.read", "journal.read"]}
+
+    # Start immediately before the denial, even after many policy changes.
+    path = "/journal?after=#{denial.sequence - 1}"
+
+    journal = fn claims ->
+      json_response(signed(ctx.key, "GET", path, nil, claims), 200)["entries"]
+    end
+
+    assert Enum.any?(journal.(owner), fn entry ->
+             entry["sequence"] == denial.sequence and entry["metadata"]["correlation_id"] == id and
+               entry["metadata"]["capacity"] == expected
+           end)
+
+    own = journal.(agent)
+
+    assert [
+             %{
+               "kind" => "execution_not_submitted",
+               "metadata" => %{"execution_id" => ^id, "reason" => "capacity_exceeded"} = outcome
+             }
+           ] = own
+
+    refute Map.has_key?(outcome, "capacity")
+    refute Enum.any?(own, &(&1["sequence"] == denial.sequence))
+    host = {"macus", "agent:claude", host_id()}
+    Application.put_env(:exos, Executions, %{host => %{read_own: true}})
+    assert journal.(agent) == own
+    events = feed(ctx.key, "agent:claude", ["executions.read"]) |> Enum.map(&elem(&1, 1))
+    assert Enum.any?(events, &(&1["execution_id"] == id and &1["reason"] == "capacity_exceeded"))
+
+    shown = status(ctx.key, id)
+    assert shown["reason"] == "capacity_exceeded"
+    visible = Jason.encode!([response, shown, own, events, entries("execution_not_submitted")])
+    refute visible =~ ~r/"(?:capacity|left|requested|reserved|used|limit)":/
+
+    for %{"used" => used} <- Map.values(expected), do: refute(visible =~ Integer.to_string(used))
   end
 
   defp next_revision(document), do: Map.update!(document, "revision", &(&1 + 1))
