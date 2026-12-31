@@ -229,12 +229,13 @@ defmodule ExOS.Capability.Governance do
   def prepare(caller, context, descriptor, module, input, {lease, limits}, usage \\ :live) do
     with true <- governed?(descriptor),
          :ok <- available(descriptor),
+         deadline = Capacity.deadline(limits.timeout_ms),
          {:ok, plan, preview, submission} <-
            resolve(module, context, input, lease, limits.timeout_ms),
          :ok <- complete(descriptor, input, plan, preview) do
       request = request(caller, descriptor, plan)
       resolved = %{request: request, preview: preview, submission: submission}
-      {:ok, preview(resolved, usage, limits.timeout_ms)}
+      {:ok, preview(resolved, usage, deadline)}
     else
       false -> {:ok, nil}
       :no_preview -> refuse(:unavailable, %{"policy_reason" => "preview_missing"})
@@ -253,8 +254,8 @@ defmodule ExOS.Capability.Governance do
     end
   end
 
-  defp preview(resolved, :live, timeout) do
-    case Capacity.sample(resolved, :preview, timeout) do
+  defp preview(resolved, :live, deadline) do
+    case Capacity.sample(resolved, :preview, deadline) do
       %{sample: {:preview, _, usage}} = sampled -> compare(sampled, usage)
       other -> other
     end

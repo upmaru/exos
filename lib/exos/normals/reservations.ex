@@ -27,7 +27,8 @@ defmodule ExOS.Normals.Reservations do
   # all namespaces on this target, across principals. Use :providers to include
   # all planned writes, even after their operation or registration disappears.
   @spec totals(non_neg_integer(), String.t(), [String.t()], [String.t()] | :providers) ::
-          {:ok, %{String.t() => map()}} | {:error, :journal_unavailable | :stale_usage}
+          {:ok, %{String.t() => map()}}
+          | {:error, :journal_unavailable | :stale_usage | {:reservation_unknown, pos_integer()}}
   def totals(sequence, target, names, operations) do
     with true <- self() == Process.whereis(Writer) and Repo.in_transaction?(),
          true <- Document.value?(:targets, target),
@@ -82,10 +83,20 @@ defmodule ExOS.Normals.Reservations do
     metadata = Journal.metadata(intent)
 
     cond do
-      operations != :providers -> add(metadata, totals, execution.namespace)
-      is_map(metadata["provider"]) -> add(metadata, totals, execution.namespace)
-      module_write?(metadata, intent.sequence) -> {:cont, {:ok, totals}}
-      true -> {:halt, @unavailable}
+      operations != :providers ->
+        add(metadata, totals, execution.namespace)
+
+      is_map(metadata["provider"]) and not Map.has_key?(metadata, "reservation") ->
+        {:halt, {:error, {:reservation_unknown, intent.sequence}}}
+
+      is_map(metadata["provider"]) ->
+        add(metadata, totals, execution.namespace)
+
+      module_write?(metadata, intent.sequence) ->
+        {:cont, {:ok, totals}}
+
+      true ->
+        {:halt, @unavailable}
     end
   end
 

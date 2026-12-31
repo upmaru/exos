@@ -2,7 +2,7 @@ defmodule ExOS.Normals.PreviewTest do
   use ExOS.ProviderWriteCase
 
   alias ExOS.Capability.{Approval, Approvals, Budget, Governance}
-  alias ExOS.Executions.Pending
+  alias ExOS.Executions.{Pending, Submitted}
   alias ExOS.Journal.{Entry, Replay, Writer}
   alias ExOS.{NormalFixtures, Normals, PolicyFixtures, Repo, UUIDv7}
   alias ExOS.Normals.Capacity
@@ -54,6 +54,16 @@ defmodule ExOS.Normals.PreviewTest do
     baseline = PolicyFixtures.fields("baseline", Map.put(fields, "capacity", [room]))
     initial = if context[:uncapped], do: Map.delete(baseline, "capacity"), else: baseline
     owner = PolicyFixtures.fields("owner_grants", fields)
+
+    without_disk = fn policy ->
+      update_in(policy, ["grants", Access.at(0), "limits"], &Map.delete(&1, "disk_bytes"))
+    end
+
+    {initial, owner} =
+      if context[:incomplete],
+        do: {without_disk.(initial), without_disk.(owner)},
+        else: {initial, owner}
+
     {:ok, :activated} = Store.activate(Jason.encode!(initial))
     {:ok, :activated} = Store.activate_owner_grants(Jason.encode!(owner), "owner")
 
@@ -354,16 +364,72 @@ defmodule ExOS.Normals.PreviewTest do
       refute_received {:submitted, _, _}
     end
 
+    test "the plan and first usage read share the dispatch timeout", ctx do
+      {:ok, limits} = Budget.limits()
+      parent = self()
+
+      script(ctx.provider, :plan, fn answer ->
+        send(parent, {:plan_at, System.os_time(:millisecond)})
+        # Consume part of the budget in the scripted planner. Check the
+        # outgoing protocol deadline, independent of how fast usage returns.
+        ready = System.monotonic_time(:millisecond) + 100
+        until(fn -> System.monotonic_time(:millisecond) >= ready end)
+        answer
+      end)
+
+      script(ctx.provider, :usage, fn headers ->
+        send(parent, {:until, String.to_integer(headers["exos-deadline"])})
+        {200, @report}
+      end)
+
+      assert asks(ctx)
+      assert_received {:plan_at, started}
+      assert_received {:until, deadline}
+      assert deadline <= started + limits.timeout_ms + 25
+    end
+
+    @tag namespaces: ["agents", "builds"]
+    test "a partial report gives no comparison and never admits a create", ctx do
+      script(ctx.provider, :usage, fn -> {200, @report} end)
+      id = asks(ctx)
+      request = Repo.get!(Entry, Repo.get!(Approval, id).request_sequence)
+      refute Map.has_key?(Jason.decode!(open_content(request)), "comparison")
+      approve(ctx.key, id)
+      assert ended(id) == "not_submitted"
+      assert status(ctx.key, id)["reason"] == "provider_unavailable"
+      refute_received {:submitted, _, _}
+    end
+
     test "admission checks age and binding again inside the writer", ctx do
       script(ctx.provider, :usage, fn -> {200, @report} end)
       id = asks(ctx)
       [{pid, _}] = Registry.lookup(Pending.Names, id)
       held = :sys.get_state(pid).resolved
       refute Map.has_key?(held, :sample)
-      %{sample: {:admit, sequence, usage}} = Capacity.sample(held, :admit, 1_000)
+
+      %{sample: {:admit, sequence, usage}} =
+        Capacity.sample(held, :admit, Capacity.deadline(1_000))
+
       expired = %{usage | started_at: System.monotonic_time(:millisecond) - 10_000}
       other = put_in(usage.write.binding.guard, "other")
       {:ok, policy} = Store.current()
+
+      positive = Map.put(held, :sample, {:admit, sequence, usage})
+
+      assert {:ok, %{"reservation" => amounts}} =
+               Writer.run(fn -> Capacity.check(policy, positive, :admit) end)
+
+      assert amounts == held.request.limits
+
+      stale = Map.put(held, :sample, {:preview, sequence, expired})
+
+      assert {:error, %{"policy_reason" => "usage_unavailable"}} =
+               Writer.run(fn -> Capacity.check(policy, stale, :preview) end)
+
+      assert {:ok, %{}} =
+               Writer.run(fn ->
+                 Capacity.check(policy, Map.delete(stale, :comparison), :preview)
+               end)
 
       for pair <- [{:preview, usage}, {:admit, expired}, {:admit, other}] do
         {stage, value} = pair
@@ -407,6 +473,111 @@ defmodule ExOS.Normals.PreviewTest do
       assert_received {:usage, _}
       assert status(ctx.key, id)["reason"] == "capacity_exceeded"
       refute_received {:submitted, _, _}
+    end
+
+    for state <- ["running", "indeterminate"] do
+      @tag uncapped: true
+      test "an uncapped create still #{state} counts when a capacity is installed", ctx do
+        stop_follower()
+        id = asks(ctx)
+        approve(ctx.key, id)
+        reaches(id, "running", native())
+        refute_received {:usage, _}
+
+        if unquote(state) == "indeterminate" do
+          intent = Repo.get_by!(Entry, kind: "capability_intent")
+          late = %{intent | recorded_at: System.os_time(:millisecond) - :timer.hours(30)}
+          assert Submitted.record(late, :unknown, 0) == :ended
+          reaches(id, "indeterminate", native())
+        end
+
+        {:ok, :activated} = Store.activate(Jason.encode!(next_revision(ctx.baseline)))
+        full = put_in(@report, ["namespaces", "agents", "disk_bytes"], @disk * 3 + 1)
+        script(ctx.provider, :usage, fn -> {200, full} end)
+        assert %{"reason" => "capacity_exceeded"} = json_response(submit(ctx.key, create()), 202)
+
+        assert [%{"capacity" => %{"disk_bytes" => %{"reserved" => @disk}}}] =
+                 entries("capability_denied")
+
+        script(ctx.provider, :usage, fn -> {200, @report} end)
+        next = asks(ctx)
+        approve(ctx.key, next)
+        reaches(next, "running", native())
+        assert ended(next) == "running"
+      end
+    end
+
+    @tag uncapped: true, incomplete: true
+    test "an unknown amount blocks admission and identifies the intent only to an operator",
+         ctx do
+      script(ctx.provider, :effects, effects())
+      first = asks(ctx)
+      approve(ctx.key, first)
+      reaches(first, "running", native())
+      refute_received {:usage, _}
+      intent = Repo.get_by!(Entry, kind: "capability_intent")
+      refute Map.has_key?(Jason.decode!(intent.metadata), "reservation")
+      baseline = next_revision(ctx.baseline)
+
+      owner =
+        PolicyFixtures.fields("owner_grants", Map.take(baseline, ~w(grants revision approvers)))
+
+      {:ok, :activated} = Store.activate(Jason.encode!(baseline))
+      {:ok, :activated} = Store.activate_owner_grants(Jason.encode!(owner), "owner")
+      script(ctx.provider, :effects, put_in(effects(), ["limits", "disk_bytes"], @disk))
+      script(ctx.provider, :usage, fn -> {200, @report} end)
+      result = json_response(submit(ctx.key, create()), 202)
+      assert %{"stage" => "not_submitted", "reason" => "not_permitted"} = result
+      denial = Repo.get_by!(Entry, kind: "capability_denied")
+      path = "/journal?after=#{denial.sequence - 1}"
+      owner = %{"principal" => "owner", "scopes" => ["journal.read"]}
+      agent = %{"principal" => "agent:claude", "scopes" => ["executions.read", "journal.read"]}
+      operator = json_response(signed(ctx.key, "GET", path, nil, owner), 200)
+
+      assert Enum.any?(operator["entries"], fn e ->
+               m = e["metadata"]
+
+               m["policy_reason"] == "reservation_unknown" and
+                 m["reservation_intent"] == intent.sequence
+             end)
+
+      own = json_response(signed(ctx.key, "GET", path, nil, agent), 200)
+      assert [%{"kind" => "execution_not_submitted"}] = own["entries"]
+      refute Jason.encode!([result, own]) =~ "reservation"
+      assert length(entries("capability_intent")) == 1
+    end
+
+    @tag namespaces: ["agents", "builds"]
+    test "the current baseline determines which usage and reservations count", ctx do
+      usage = put_in(@report, ["namespaces", "builds"], @report["namespaces"]["agents"])
+      script(ctx.provider, :usage, fn -> {200, usage} end)
+
+      script(
+        ctx.provider,
+        :effects,
+        effects() |> Map.put("project", "builds") |> put_in(["limits", "disk_bytes"], @disk)
+      )
+
+      body = create(%{"project" => "builds", "name" => "other"})
+      id = json_response(submit(ctx.key, body), 202)["execution_id"]
+      approve(ctx.key, id)
+      reaches(id, "running", native())
+
+      script(ctx.provider, :effects, put_in(effects(), ["limits", "disk_bytes"], @disk))
+      report = put_in(usage, ["namespaces", "agents", "disk_bytes"], @disk * 4)
+      script(ctx.provider, :usage, fn -> {200, report} end)
+      assert %{"reason" => "capacity_exceeded"} = json_response(submit(ctx.key, create()), 202)
+
+      closed =
+        ctx.baseline
+        |> next_revision()
+        |> put_in(["grants", Access.at(0), "namespaces"], ["agents"])
+
+      {:ok, :activated} = Store.activate(Jason.encode!(closed))
+      next = asks(ctx)
+      approve(ctx.key, next)
+      reaches(next, "running", native())
+      assert ended(next) == "running"
     end
 
     test "a running create keeps its reservation through restart and replay", ctx do
@@ -525,6 +696,8 @@ defmodule ExOS.Normals.PreviewTest do
     refute_received {:submitted, _, _}
     assert {:ok, _} = Replay.verify()
   end
+
+  defp next_revision(document), do: Map.update!(document, "revision", &(&1 + 1))
 
   defp asks(ctx) do
     assert %{"stage" => "awaiting_approval", "execution_id" => id} =

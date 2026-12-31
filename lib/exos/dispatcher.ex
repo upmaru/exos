@@ -434,7 +434,8 @@ defmodule ExOS.Dispatcher do
       })
 
     Budget.reserve(admission, fn lease, limits ->
-      resolved = Capacity.sample(resolved, :admit, limits.timeout_ms)
+      left = min(limits.timeout_ms, submit_by - System.os_time(:millisecond))
+      resolved = Capacity.sample(resolved, :admit, Capacity.deadline(left))
       consume = &Approvals.consume(admission, descriptor, write, input, id, &1, resolved)
 
       case Content.with_sealed(nil, consume) do

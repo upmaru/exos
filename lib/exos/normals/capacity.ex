@@ -12,16 +12,19 @@ defmodule ExOS.Normals.Capacity do
 
   @unavailable {:error, %{"policy_reason" => "usage_unavailable"}}
 
+  def deadline(timeout), do: System.monotonic_time(:millisecond) + timeout
+
   # Never seal the sample or keep it with the plan while waiting for a person.
   # The watermark must precede the first byte of the request for usage.
-  def sample(%{submission: %{write: %Writes{} = write}} = resolved, stage, timeout) do
+  def sample(%{submission: %{write: %Writes{} = write}} = resolved, stage, deadline) do
     request = resolved.request
 
     with {:ok, policy} <- Store.current(),
          :ok <- Policy.check_namespace(policy, request, request.operation, request.namespace),
          {_, _} <- scope(policy, resolved),
          {:ok, sequence} <- Reservations.watermark(),
-         {:ok, usage} <- Usage.fetch(write, timeout) do
+         left = deadline - System.monotonic_time(:millisecond),
+         {:ok, usage} <- Usage.fetch(write, left) do
       Map.put(resolved, :sample, {stage, sequence, usage})
     else
       _ -> Map.delete(resolved, :sample)
@@ -52,41 +55,78 @@ defmodule ExOS.Normals.Capacity do
   # capacity or a newly opened namespace can invalidate an earlier read.
   def check(policy, resolved, stage) do
     case scope(policy, resolved) do
-      nil -> {:ok, %{}}
+      nil -> uncapped(policy, resolved, stage)
       {room, names} -> check_room(resolved, stage, room, names)
     end
   end
+
+  # A later baseline can set a capacity while this write is still running
+  # or indeterminate. Preserve the known amounts without requiring a report
+  # or changing what an uncapped policy permits.
+  defp uncapped(
+         %Policy{mode: :baseline},
+         %{
+           submission: %{write: %Writes{contract: %{effects: :planned}}},
+           request: %{limits: limits}
+         },
+         :admit
+       ) do
+    if complete?(limits), do: {:ok, %{"reservation" => limits}}, else: {:ok, %{}}
+  end
+
+  defp uncapped(_, _, _), do: {:ok, %{}}
+
+  defp complete?(limits),
+    do: Usage.amounts?(limits) and Enum.all?(limits, fn {_, n} -> n > 0 end)
 
   defp check_room(%{request: request, submission: submission} = resolved, stage, room, names) do
     write = submission.write
     limits = request.limits
 
-    with true <- Usage.amounts?(limits) and Enum.all?(limits, fn {_, n} -> n > 0 end),
+    with true <- complete?(limits),
          {^stage, sequence, usage} <- resolved[:sample],
          true <- write.binding.guard == submission.guard,
          {:ok, held} <- Reservations.totals(sequence, request.target, names, :providers),
          {:ok, report} <- Usage.for_write(usage, write, names) do
       check_totals(stage, room, limits, held, report["namespaces"])
     else
-      nil -> missing(stage, room, limits)
-      _ -> @unavailable
+      {:error, {:reservation_unknown, sequence}} ->
+        {:error, %{"policy_reason" => "reservation_unknown", "reservation_intent" => sequence}}
+
+      {:error, :journal_unavailable} ->
+        {:error, %{"policy_reason" => "reservation_unavailable"}}
+
+      _ ->
+        missing(stage, room, limits, resolved)
     end
   end
 
   # An absent report tells us nothing about existing commitments. The
   # requested size alone can still prove that the create would never fit.
-  defp missing(stage, room, limits) do
+  defp missing(stage, room, limits, resolved) do
     exceeded =
-      for {field, _, cap} <- bounds(room), limits[field] > cap, into: %{} do
+      for {field, _, cap} <- bounds(room),
+          is_integer(limits[field]),
+          limits[field] > cap,
+          into: %{} do
         {field, %{"requested" => limits[field], "limit" => cap}}
       end
 
     cond do
-      exceeded != %{} -> refuse(exceeded)
-      stage == :preview -> {:ok, %{}}
-      true -> @unavailable
+      exceeded != %{} ->
+        refuse(exceeded)
+
+      # Never seal a comparison that became stale in the writer queue.
+      stage == :preview and complete?(limits) and not compared_sample?(resolved) ->
+        {:ok, %{}}
+
+      true ->
+        @unavailable
     end
   end
+
+  defp compared_sample?(resolved),
+    do: is_map_key(resolved, :sample) and is_map_key(resolved, :comparison)
 
   defp bounds(room) do
     [

@@ -196,7 +196,10 @@ defmodule ExOS.ScriptedProvider do
   defp answer(%{method: "POST", request_path: "/provider/usage"} = conn, state, _, _) do
     {:ok, bytes, _} = Plug.Conn.read_body(conn)
     send(state.test, {:usage, Jason.decode!(bytes)})
-    state.usage.()
+
+    if is_function(state.usage, 1),
+      do: state.usage.(Map.new(conn.req_headers)),
+      else: state.usage.()
   end
 
   defp answer(%{request_path: "/provider/reads"} = conn, state, _, _) do
