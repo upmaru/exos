@@ -328,7 +328,9 @@ A write of a [governed operation](capability-dispatch.md#governed-operations) ne
 | `baseline` | Those of the grants in the active baseline that name the operation and the target. The host configuration needs no entry, and an entry there opens and closes nothing |
 | `standalone`, `enrolled` | Those of the host's entry for the gateway, target, operation and contract version, up to 64 of them |
 
-**Before upgrading a baseline host**, check the gateways trusted by its seed and the registered contract versions. The old host entry no longer pins a gateway or a contract version. A name in a baseline grant’s `principals` matches through every trusted gateway. On a host with several gateways, leave `principals` empty in the baseline’s create grants and use `new_principals` with the intended gateway and prefix. Review a new version before enabling it. Requests still have to match the registered contract version, and both policy documents must allow the write.
+**Before upgrading a baseline host**, compare the `namespaces` in its baseline grants for each operation and target with the projects in the old `ExOS.Capability.Governance` entries. A missing entry used to close every project for that gateway, target, operation and version. A narrower entry used to close the projects it left out. The upgrade opens those projects wherever the baseline grants them. Narrow the baseline first if any must stay closed.
+
+Also check the gateways trusted by the seed and the registered contract versions. The old host entry no longer pins a gateway or a contract version. A name in a baseline grant’s `principals` matches through every trusted gateway. On a host with several gateways, leave `principals` empty in the baseline’s create grants and use `new_principals` with the intended gateway and prefix. Review a new version before enabling it. Requests still have to match the registered contract version, and both policy documents must allow the write.
 
 Only the last two modes need this entry:
 

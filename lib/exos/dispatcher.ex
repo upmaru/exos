@@ -219,8 +219,10 @@ defmodule ExOS.Dispatcher do
          {:ok, %{governed: true, effects: :destructive} = descriptor, module} <-
            authorize(caller, id, version, input, true),
          :ok <- expected(receipt, descriptor, module),
-         {:error, {:policy, :unavailable, %{"policy_layer" => "baseline"}}} = denied <-
-           denied_by(action, caller, descriptor, module, input, receipt) do
+         {:error, {:policy, :unavailable, %{"policy_reason" => _} = evidence}} = denied <-
+           denied_by(action, caller, descriptor, module, input, receipt),
+         # An unusable policy has a reason but no layer to check.
+         true <- evidence["policy_layer"] in [nil, "baseline"] do
       denied
     else
       _ -> refusal(action, :unavailable)
