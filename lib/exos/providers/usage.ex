@@ -37,11 +37,11 @@ defmodule ExOS.Providers.Usage do
   def fetch(_, _), do: :unavailable
 
   @doc """
-  Check the registration and age again at use. All namespaces counted by the
-  current baseline must be present, including those with no instances.
+  Extract the report only at the point of use, after any provider call. Check
+  registration and age again. All namespaces counted by the current baseline
+  must be present, including those with no instances.
   """
-  @spec for_write(t() | nil, Writes.t(), [String.t()]) ::
-          {:ok, {Writes.t(), map()}} | :unavailable
+  @spec for_write(t() | nil, Writes.t(), [String.t()]) :: {:ok, map()} | :unavailable
   def for_write(
         %__MODULE__{write: write, report: report, started_at: started},
         write,
@@ -50,7 +50,7 @@ defmodule ExOS.Providers.Usage do
     if valid?(report) and Enum.all?(names, &Map.has_key?(report["namespaces"], &1)) and
          current?(write) and
          fresh?(started, System.monotonic_time(:millisecond)) do
-      {:ok, {write, report}}
+      {:ok, report}
     else
       :unavailable
     end

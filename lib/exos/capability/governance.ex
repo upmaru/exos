@@ -21,7 +21,7 @@ defmodule ExOS.Capability.Governance do
   alias ExOS.Normals
   alias ExOS.Normals.Comparison
   alias ExOS.Policy.{Request, Store}
-  alias ExOS.Providers.Writes
+  alias ExOS.Providers.{Usage, Writes}
 
   # Nobody knows what the policy grants, but it is kept and can be read again later.
   @unreadable [:policy_unavailable, :policy_host_unknown]
@@ -172,7 +172,8 @@ defmodule ExOS.Capability.Governance do
   Resolves the plan of a governed call, outside the writer because the provider may be
   slow. `lease` is the caller's dispatch reservation. A core capability has no plan.
 
-  Only trusted code may supply a usage report, paired with the exact resolved write.
+  Only trusted code may supply a usage sample. Check it after planning, because
+  the report can expire or the provider can restart while resolving the plan.
   Neither the input nor the provider's preview can supply the comparison.
   """
   @spec prepare(
@@ -190,7 +191,7 @@ defmodule ExOS.Capability.Governance do
           module() | Writes.t(),
           map(),
           {reference(), map()},
-          {Writes.t(), map()} | nil
+          Usage.t() | nil
         ) :: {:ok, resolved() | nil} | refusal()
   def prepare(caller, context, descriptor, module, input, {lease, limits}, usage \\ nil) do
     with true <- governed?(descriptor),
@@ -219,12 +220,15 @@ defmodule ExOS.Capability.Governance do
     end
   end
 
-  defp compare(%{submission: %{write: write}, request: request} = resolved, {write, report}) do
+  defp compare(
+         %{submission: %{write: write, guard: guard}, request: request} = resolved,
+         %Usage{} = usage
+       ) do
     target = request.target
     operation = request.operation
 
     with %Writes{
-           binding: %{target: ^target},
+           binding: %{target: ^target, guard: ^guard},
            contract: %{operation_id: ^operation, effects: :planned}
          } <- write,
          {:ok, %Policy{mode: :baseline, target: ^target, layers: [baseline, _]}} <-
@@ -232,6 +236,7 @@ defmodule ExOS.Capability.Governance do
          %{} = room <- Enum.find(baseline.capacity, &(&1.target == target)),
          active = Normals.active(Comparison.key(request)),
          normal = active && Normals.document(active),
+         {:ok, report} <- Usage.for_write(usage, write, counted(baseline, target)),
          {:ok, result} <- Comparison.compare(request, resolved.preview, normal, report, room) do
       Map.put(resolved, :comparison, result)
     else
@@ -240,6 +245,14 @@ defmodule ExOS.Capability.Governance do
   end
 
   defp compare(resolved, _), do: resolved
+
+  defp counted(baseline, target) do
+    for grant <- baseline.grants,
+        target in grant.targets,
+        name <- grant.namespaces,
+        uniq: true,
+        do: name
+  end
 
   @doc "The resolved plan and its preview, which an approval binds."
   @spec plan(resolved()) :: %{

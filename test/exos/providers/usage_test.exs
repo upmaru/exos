@@ -42,7 +42,7 @@ defmodule ExOS.Providers.UsageTest do
              "contract_version" => "1"
            }
 
-    assert {:ok, {ctx.write, report}} == Usage.for_write(sample, ctx.write, names)
+    assert {:ok, report} == Usage.for_write(sample, ctx.write, names)
     assert :unavailable == Usage.for_write(sample, ctx.write, ["closed" | names])
     refute inspect(sample) =~ "namespace-1"
     refute_received {:usage, _}
