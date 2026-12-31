@@ -28,7 +28,6 @@ defmodule ExOS.Web.EntryNamespaceTest do
     provider = scripted(operations: [{@create, create}, {@get, read}])
     allow_host(["agents", "builds"])
     allow([to("agents")])
-    on_exit(&no_project/0)
     {:ok, provider: provider}
   end
 
@@ -54,8 +53,9 @@ defmodule ExOS.Web.EntryNamespaceTest do
     grant(%{}, %{"grants" => List.flatten(grants)})
   end
 
-  # No entry of any test here names a project in its metadata.
-  defp no_project do
+  # Check while the test still owns the shared connection. ExUnit stops the supervised
+  # processes before on_exit, which can interrupt a query and release the connection.
+  defp assert_no_project_metadata do
     for entry <- Repo.all(Entry), field <- ~w(project projects namespace) do
       refute is_map_key(Journal.metadata(entry), field), "#{entry.kind} has #{field}"
     end
@@ -106,6 +106,7 @@ defmodule ExOS.Web.EntryNamespaceTest do
       assert trail(id) == in_agents(@started ++ ["capability_outcome"])
       assert Repo.get!(Execution, id).namespace == "agents"
       assert {:ok, _} = Replay.verify()
+      assert_no_project_metadata()
     end
 
     test "with a restart after its admission", %{key: key, provider: provider} do
@@ -120,6 +121,7 @@ defmodule ExOS.Web.EntryNamespaceTest do
       start_follower(provider.root)
       reaches(id, "succeeded")
       assert trail(id) == in_agents(@started ++ ["capability_outcome"])
+      assert_no_project_metadata()
     end
 
     test "with a receipt that corrects it later", %{key: key, provider: provider} do
@@ -135,6 +137,7 @@ defmodule ExOS.Web.EntryNamespaceTest do
       start_follower(provider.root, late_interval: 20)
       reaches(id, "succeeded")
       assert trail(id) == in_agents(@started ++ ["capability_outcome", "capability_reconciled"])
+      assert_no_project_metadata()
     end
 
     test "that ends before it starts", %{key: key} do
@@ -158,6 +161,7 @@ defmodule ExOS.Web.EntryNamespaceTest do
       assert decide(key, late, decision(late, "approve")) == {409, "approval_closed"}
       ends = ~w(approval_expired execution_not_submitted)
       assert trail(late) == in_agents(first ++ ends)
+      assert_no_project_metadata()
     end
 
     test "also in what refuses it after it was recorded", %{key: key} do
@@ -179,6 +183,7 @@ defmodule ExOS.Web.EntryNamespaceTest do
       held(fn -> approve(key, id) end, fn -> allow([to("builds")]) end)
       assert ended(id) == "not_submitted"
       assert {"capability_denied", {"agents", nil}} in trail(id)
+      assert_no_project_metadata()
     end
   end
 
@@ -193,6 +198,8 @@ defmodule ExOS.Web.EntryNamespaceTest do
         assert trail(id) == in_agents(@read)
         assert Repo.get!(Execution, id).namespace == "agents"
       end
+
+      assert_no_project_metadata()
     end
 
     test "that ends in a denial keeps it, also if nobody has it any more", %{key: key} do
@@ -201,6 +208,7 @@ defmodule ExOS.Web.EntryNamespaceTest do
       assert %{"execution_id" => id} = json_response(Task.await(read, 15_000), 404)
       kinds = ~w(request execution_recorded capability_denied)
       assert trail(id) == in_agents(kinds)
+      assert_no_project_metadata()
     end
   end
 
@@ -230,6 +238,7 @@ defmodule ExOS.Web.EntryNamespaceTest do
       stored = inspect(all(), limit: :infinity, printable_limit: :infinity)
       for name <- ["hidden", @long], text <- [log, stored], do: refute(text =~ name)
       assert Repo.aggregate(Execution, :count) == 0
+      assert_no_project_metadata()
     end
 
     test "does not know the one of a request that ExOS cannot read", %{key: key} do
@@ -245,6 +254,8 @@ defmodule ExOS.Web.EntryNamespaceTest do
         assert {"refusal", @unknown} == List.keyfind(entries, "refusal", 0)
         assert Enum.all?(entries, &(elem(&1, 1) == @unknown))
       end
+
+      assert_no_project_metadata()
     end
 
     test "of a body that nobody could decode does not know it either", %{key: key} do
@@ -253,6 +264,7 @@ defmodule ExOS.Web.EntryNamespaceTest do
       :ok = Admission.refused(admitted, :invalid_body)
       entries = for e <- all(), e.sequence > before, do: {e.kind, says(e)}
       assert entries == [{"refusal", @unknown}]
+      assert_no_project_metadata()
     end
 
     test "names nothing while no policy is in force", %{key: key} do
@@ -264,6 +276,8 @@ defmodule ExOS.Web.EntryNamespaceTest do
         assert {"refusal", @unknown} in entries
         assert Enum.all?(entries, &(elem(&1, 1) == @unknown))
       end
+
+      assert_no_project_metadata()
     end
 
     test "about an execution counts only on its own target", %{key: key} do
@@ -275,6 +289,7 @@ defmodule ExOS.Web.EntryNamespaceTest do
           do: assert(Namespace.recorded(host_id(), id) == :error)
 
       assert Namespace.recorded(nil, id) == :error
+      assert_no_project_metadata()
     end
 
     test "takes nothing from a receipt that the journal does not confirm", %{key: key} do
@@ -315,6 +330,7 @@ defmodule ExOS.Web.EntryNamespaceTest do
       Repo.delete!(stored)
       assert Namespace.recorded(host_id(), id) == {:ok, :unknown}
       assert refusals.() == [@unknown]
+      assert_no_project_metadata()
     end
 
     test "of a write whose receipt drifted while it waited names no other project", ctx do
@@ -330,6 +346,7 @@ defmodule ExOS.Web.EntryNamespaceTest do
       until(fn -> waiting() == [] end)
       assert {"capability_denied", @unknown} in trail(id)
       refute Enum.any?(all(), &(&1.namespace == "builds"))
+      assert_no_project_metadata()
     end
 
     defp drift(id, change),
@@ -339,6 +356,7 @@ defmodule ExOS.Web.EntryNamespaceTest do
       running? = fn -> match?({:status, _, _, [_, :running | _]}, :sys.get_status(Budget)) end
       assert_raise RuntimeError, fn -> held(fn -> raise "start" end, fn -> :ok end) end
       assert running?.()
+      assert_no_project_metadata()
     end
 
     test "of a call that was never recorded follows the same rule" do
@@ -351,6 +369,8 @@ defmodule ExOS.Web.EntryNamespaceTest do
         assert {:error, %{correlation_id: id}} = Dispatcher.dispatch(caller, @create, "1", input)
         assert trail(id) == [{"capability_denied", expected}]
       end
+
+      assert_no_project_metadata()
     end
   end
 
@@ -372,6 +392,8 @@ defmodule ExOS.Web.EntryNamespaceTest do
       assert conn.status == 400
       assert Enum.all?(entries, &(elem(&1, 1) == @unknown))
     end
+
+    assert_no_project_metadata()
   end
 
   test "replay restores the namespace from the start and after a cut", %{key: key} do
@@ -398,11 +420,13 @@ defmodule ExOS.Web.EntryNamespaceTest do
     end
 
     assert rebuilt.() == all
+    assert_no_project_metadata()
     # As retention does before a cut.
     drop_contents()
     expire_claims()
     cut!(host_id(), keypair(), key, through)
     assert rebuilt.() == Map.delete(all, first)
+    assert_no_project_metadata()
   end
 
   test "what is about no namespace says neither a name nor that it is unknown", %{key: key} do
@@ -418,5 +442,6 @@ defmodule ExOS.Web.EntryNamespaceTest do
     assert Enum.map(all(), &says/1) |> Enum.uniq() == [{nil, nil}]
     # The host opens the project for writes, and that alone gives no entry one.
     assert Application.fetch_env!(:exos, Governance) != %{}
+    assert_no_project_metadata()
   end
 end
