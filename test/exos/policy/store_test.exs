@@ -591,7 +591,8 @@ defmodule ExOS.Policy.StoreTest do
       assert %{target: "mac-2"} = installation()
       assert %{current_state: "ended"} = Repo.get!(Installation, old.installation)
 
-      assert %{"record_id" => id, "to" => "ended"} = Journal.metadata(Repo.one!(Entry))
+      transition = Repo.one!(from e in Entry, where: e.kind == "transition")
+      assert %{"record_id" => id, "to" => "ended"} = Journal.metadata(transition)
       assert id == old.installation
 
       # The document of the other host cannot come along, and neither can its approvals.

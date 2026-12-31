@@ -177,6 +177,21 @@ defmodule ExOS.Web.PolicyControllerTest do
       assert identity["digest"] == active().digest
       assert %{"path" => @path, "method" => "PUT"} = Journal.metadata(Repo.get!(Entry, sequence))
       assert open_content(entry) == bytes
+      access = Repo.get!(Entry, entry.sequence + 1)
+
+      assert {access.principal, access.gateway, access.target, access.namespace} ==
+               {"owner", "macus", target(), "agents"}
+
+      assert Journal.metadata(access) == %{
+               "event" => "namespace_access",
+               "activation_sequence" => entry.sequence,
+               "added" => [],
+               "removed" => ["agent:claude"],
+               "added_more" => 0,
+               "removed_more" => 0
+             }
+
+      assert is_nil(access.content_sha256)
       refute entry.metadata =~ "incus_instance_create"
       assert {:ok, _} = Journal.verify_chain()
     end
@@ -1020,6 +1035,27 @@ defmodule ExOS.Web.PolicyControllerTest do
       assert owner_changes() == []
     end
 
+    test "an owner document expiring during the namespace writes rolls back the change" do
+      baseline()
+      identity = active()
+      clock = Process.get(:clock)
+      handler = make_ref()
+
+      expire = fn _, _, %{query: query, params: params}, _ ->
+        if query =~ ~s(INSERT INTO "journal_entries") and "agents" in params,
+          do: :atomics.put(clock, 1, 2 * @minute)
+      end
+
+      :ok = :telemetry.attach(handler, [:ex_os, :repo, :query], expire, nil)
+      on_exit(fn -> :telemetry.detach(handler) end)
+      bytes = grants(2, %{"expires_at" => now() + @minute, "grants" => []})
+      result = OwnerGrants.replace(caller("owner", @owner), bytes)
+      assert :atomics.get(clock, 1) == 2 * @minute
+      assert {:error, :policy_not_valid} = result
+      assert active() == identity
+      assert owner_changes() == []
+    end
+
     test "changes nothing when the baseline or the document ends while the write waits" do
       timed = %{"expires_at" => now() + 60 * @minute}
       baseline(timed)
@@ -1119,7 +1155,7 @@ defmodule ExOS.Web.PolicyControllerTest do
     import Ecto.Query
 
     from e in Entry,
-      where: e.kind == "policy" and e.gateway == "macus",
+      where: e.kind == "policy" and e.gateway == "macus" and is_nil(e.namespace),
       order_by: e.sequence
   end
 

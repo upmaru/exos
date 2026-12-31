@@ -848,7 +848,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
       assert [%{"execution_id" => ^mine}] = snapshot["approvals"]
       assert snapshot["executions"] == []
 
-      %{"entries" => [entry]} = json_response(signed(key, "GET", "/journal", nil, claims), 200)
+      [entry] = pages(key, "/journal", claims)
       assert entry["sequence"] == Repo.get!(Approval, mine).request_sequence
       assert {"agents", entry} = Map.pop!(entry, "namespace")
       refute inspect(entry) =~ "agents"
@@ -882,8 +882,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
       assert json_response(preview(key, id, claims), 404)
       claims = %{"principal" => "owner", "scopes" => @approver, "gateway" => "opsmaru"}
       assert json_response(preview(key, id, claims), 404)
-      page = json_response(signed(key, "GET", "/activity?after=0", nil, claims), 200)
-      assert page["events"] == []
+      assert pages(key, "/activity", claims) == []
     end
 
     test "sees and decides nothing from before another installation of the policy", %{key: key} do

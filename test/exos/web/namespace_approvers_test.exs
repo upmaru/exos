@@ -131,12 +131,12 @@ defmodule ExOS.Web.NamespaceApproversTest do
   # The feed, the snapshot and the journal show the same requests.
   defp seen(key, who, target \\ host_id()) do
     get = &json_response(signed(key, "GET", &1, nil, as(who, target)), 200)
-    events = get.("/activity?after=0")["events"]
+    events = pages(key, "/activity", as(who, target))
     feed = for %{"event" => "approval", "payload" => p} <- events, do: p["execution_id"]
     assert length(feed) == length(events)
     assert %{"approvals" => approvals, "executions" => []} = get.("/executions")
     assert Enum.map(approvals, & &1["execution_id"]) == feed
-    entries = get.("/journal")["entries"]
+    entries = pages(key, "/journal", as(who, target))
     assert Enum.map(entries, & &1["metadata"]["execution_id"]) == feed
     feed
   end

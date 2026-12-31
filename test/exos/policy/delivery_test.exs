@@ -154,9 +154,9 @@ defmodule ExOS.Policy.DeliveryTest do
 
   defp sha256(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 
-  # The journal has entries of the kind `policy` for the reader key too.
+  # Count document activations separately from their namespace entries and the reader key.
   defp entries do
-    from(e in Entry, where: e.kind == "policy", order_by: e.sequence)
+    from(e in Entry, where: e.kind == "policy" and is_nil(e.namespace), order_by: e.sequence)
     |> Repo.all()
     |> Enum.reject(&(Journal.metadata(&1)["event"] == "reader_key"))
   end
@@ -178,9 +178,24 @@ defmodule ExOS.Policy.DeliveryTest do
 
   defp accept_entries, do: Repo.query!("DROP TRIGGER full")
 
+  test "file delivery never confirms a damaged standalone revision from cache", context do
+    bytes = deliver(context.document, json(:standalone))
+    start(options(context, :standalone))
+    assert {:ok, _} = Store.current()
+    assert {1, _} = Repo.update_all(Revision, set: [document: "{"])
+
+    for document <- [json(:standalone, %{"revision" => 2}), bytes] do
+      deliver(context.document, document)
+      look()
+      assert outcome(context) == refused("policy_untrusted")
+      assert {:error, :policy_untrusted} = Store.current()
+      assert revisions() == [{:standalone, 1}]
+    end
+  end
+
   describe "a delivered document" do
     for {mode, issuer} <- @modes do
-      test "is active in #{mode} mode when the start returns, with one entry", context do
+      test "is active in #{mode} mode when the start returns, with one activation", context do
         %{document: file} = context
         deliver(file, json(unquote(mode)))
         start(options(context, unquote(mode)))
@@ -197,6 +212,17 @@ defmodule ExOS.Policy.DeliveryTest do
                }
 
         assert entry.content_sha256 == nil
+
+        opened = Repo.one!(from e in Entry, where: not is_nil(e.namespace))
+
+        assert {opened.target, opened.namespace, opened.principal} ==
+                 {target(), "agents", "system:exos"}
+
+        assert Journal.metadata(opened) == %{
+                 "event" => "namespace_opened",
+                 "activation_sequence" => entry.sequence
+               }
+
         assert %{issuer: unquote(issuer)} = hd(stored())
       end
 
@@ -207,6 +233,7 @@ defmodule ExOS.Policy.DeliveryTest do
         restart(options(context, unquote(mode)))
         assert outcome(context) == active()
         assert length(entries()) == 1
+        assert Repo.aggregate(from(e in Entry, where: not is_nil(e.namespace)), :count) == 1
         assert revisions() == [{unquote(mode), 1}]
       end
 
@@ -295,6 +322,7 @@ defmodule ExOS.Policy.DeliveryTest do
         assert outcome(context) == active()
         assert [%{revision: 3}] = stored()
         assert length(entries()) == 2
+        assert Repo.aggregate(from(e in Entry, where: not is_nil(e.namespace)), :count) == 2
         assert Repo.aggregate(Installation, :count) == 3
       end
     end

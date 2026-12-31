@@ -297,8 +297,7 @@ defmodule ExOS.GovernedWriteCase do
     listed = json_response(signed(key, "GET", "/executions", nil, claims), 200)
     assert shown in listed["executions"]
 
-    %{"events" => events} =
-      json_response(signed(key, "GET", "/activity?after=0", nil, claims), 200)
+    events = pages(key, "/activity", claims)
 
     Application.delete_env(:exos, Executions)
 
@@ -339,12 +338,26 @@ defmodule ExOS.GovernedWriteCase do
   def feed(key, principal, scopes, path \\ "/activity") do
     claims = %{"principal" => principal, "scopes" => scopes}
 
-    %{"events" => events} =
-      json_response(signed(key, "GET", path <> "?after=0", nil, claims), 200)
+    events = pages(key, path, claims)
 
     sequences = for e <- events, do: e["payload"]["sequence"]
     assert sequences == Enum.uniq(sequences)
     for e <- events, do: {e["event"], e["payload"]}
+  end
+
+  @doc "Read past pages of policy changes even when the caller sees nothing on them."
+  def pages(key, path, claims), do: pages(key, path, claims, 0)
+
+  defp pages(key, path, claims, cursor) do
+    page = json_response(signed(key, "GET", path <> "?after=#{cursor}", nil, claims), 200)
+    rows = Map.fetch!(page, if(path == "/journal", do: "entries", else: "events"))
+
+    if page["more"] do
+      assert is_integer(page["after"]) and page["after"] > cursor
+      rows ++ pages(key, path, claims, page["after"])
+    else
+      rows
+    end
   end
 
   @doc "What a start of ExOS does to the waiting writes, with a new key for the digests."

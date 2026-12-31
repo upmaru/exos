@@ -38,18 +38,25 @@ defmodule ExOS.Journal.Writer do
   def start_link(opts),
     do: GenServer.start_link(__MODULE__, :ok, name: Keyword.get(opts, :name, __MODULE__))
 
+  @typep result :: {:ok, term()} | {:error, term()}
+  @typep checkpoint :: (-> :ok | {:error, :journal_unavailable})
+
   @doc """
   Runs `fun` in a write transaction in the writer process. `fun` returns `{:ok, value}`
   to commit or `{:error, reason}` to roll back. Exceptions, exits, a missed start
   deadline and a missed commit deadline become `{:error, :journal_unavailable}`.
+
+  For long jobs a one-argument callback receives a function to call between
+  steps. It returns `:ok` or `{:error, :journal_unavailable}` when the caller
+  has gone or the commit deadline has passed. The final check always runs
+  before committing, even if the callback uses no checkpoints.
 
   Options: `:server` (default `#{inspect(__MODULE__)}`), `:start_within` and `:timeout`
   in milliseconds (defaults #{@start_within} and #{@timeout}). `:timeout` must be
   greater than `:start_within`. It bounds the wait for a commit decision,
   not the duration of SQLite's COMMIT.
   """
-  @spec run((-> {:ok, term()} | {:error, term()}), keyword()) ::
-          {:ok, term()} | {:error, term()}
+  @spec run((-> result()) | (checkpoint() -> result()), keyword()) :: result()
   def run(fun, opts \\ []) do
     server = Keyword.get(opts, :server, __MODULE__)
     start_within = Keyword.get(opts, :start_within, @start_within)
@@ -117,7 +124,7 @@ defmodule ExOS.Journal.Writer do
   defp transact(fun, caller, commit_by, decision) do
     Repo.transaction(
       fn ->
-        case fun.() do
+        case perform(fun, caller, commit_by) do
           {:ok, value} -> commit_if_waiting(value, caller, commit_by, decision)
           {:error, reason} -> Repo.rollback(reason)
         end
@@ -135,6 +142,16 @@ defmodule ExOS.Journal.Writer do
     :exit, reason ->
       Logger.error("Journal write failed with an exit#{origin(reason)}")
       {:error, :journal_unavailable}
+  end
+
+  defp perform(fun, _, _) when is_function(fun, 0), do: fun.()
+
+  defp perform(fun, caller, commit_by) do
+    fun.(fn ->
+      if waiting?(caller, commit_by),
+        do: :ok,
+        else: refuse("the caller ended or the commit deadline passed")
+    end)
   end
 
   # The arguments of the call can hold content.
