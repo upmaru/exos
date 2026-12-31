@@ -200,6 +200,10 @@ For a baseline or standalone document, each target and namespace that appears or
 
 Each of these entries names the target and `namespace`. Its metadata links to the document entry by `activation_sequence`. An access entry lists up to 32 names each in `added` and `removed`, sorted by name. The counts `added_more` and `removed_more` give the number omitted from each list. These entries describe changes to the grants. Each request still needs to pass the policy in force.
 
+In baseline mode, a new baseline or new owner grants can also end an approved normal. Both documents must still grant that agent the operation on the same target and namespace. Keeping read access after losing create access does not keep a create normal. A smaller limit alone does not end it. The limits of the active policy still apply to every request.
+
+ExOS checks active normals against the journal and its retained markers. It records each withdrawal as a `normal` entry by `system:exos` in the same transaction as the policy change. A failed check or withdrawal rolls back that change. Ending the policy installation withdraws all its active normals. Restoring access never restores a withdrawn normal.
+
 ## Change the owner grants
 
 In `baseline` mode an owner reads and replaces the owner grants over the private gateway API. Both routes take a [signed request](gateway-access.md#verify-and-forward-a-request) with API version `"1"`. Without a configured mode they do not exist.
