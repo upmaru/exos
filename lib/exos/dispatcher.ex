@@ -378,10 +378,15 @@ defmodule ExOS.Dispatcher do
   end
 
   # Provider, registration and time can change while the intent waits for the journal.
+  # Authorization resolves the operation again. A replacement can have the same
+  # descriptor as the provider whose plan was approved.
   defp send_plan(caller, context, {descriptor, held, input}, {receipt, intent}, permit) do
     with true <- Writes.current?(held.write) || {:void, "provider_unavailable"},
-         {:ok, ^descriptor, _} <-
+         {:ok, ^descriptor, %Writes{} = current} <-
            authorize(caller, descriptor.operation_id, descriptor.contract_version, input),
+         true <-
+           Writes.identity(current) == Writes.identity(held.write) ||
+             {:void, "provider_unavailable"},
          true <- Approvals.valid_permit?(permit, context, descriptor, input) do
       %{"policy" => policy, "provider" => provider} = Journal.metadata(intent)
 
