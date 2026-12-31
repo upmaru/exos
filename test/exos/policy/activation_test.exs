@@ -4,6 +4,7 @@ defmodule ExOS.Policy.ActivationTest do
   import ExOS.PolicyFixtures
   import ExUnit.CaptureLog
 
+  alias ExOS.Capability.Governance
   alias ExOS.Journal
   alias ExOS.Journal.{Entry, Writer}
   alias ExOS.Policy.{Namespaces, Revision, Store}
@@ -115,8 +116,9 @@ defmodule ExOS.Policy.ActivationTest do
 
   test "lists the first 32 distinct additions and removals separately and counts the rest" do
     assert {:ok, :activated} = baseline(1, ["api"])
-    old = for i <- 1..35, do: "agent:old#{i}"
-    new = for i <- 1..34, do: "agent:new#{i}"
+    # Both lists in the same entry can have 32 principals of 256 bytes each.
+    old = for i <- 1..35, do: String.pad_trailing("agent:old#{i}", 256, "a")
+    new = for i <- 1..34, do: String.pad_trailing("agent:new#{i}", 256, "b")
 
     change = fn people ->
       grant(%{
@@ -128,12 +130,15 @@ defmodule ExOS.Policy.ActivationTest do
 
     assert {:ok, :activated} = owner(1, [change.(old)])
     assert {:ok, :activated} = owner(2, [change.(new)])
-    last = Journal.metadata(List.last(entries()))
+    entry = List.last(entries())
+    assert byte_size(entry.metadata) > 16_384
+    last = Journal.metadata(entry)
     assert last["event"] == "namespace_access"
     assert last["added"] == Enum.take(Enum.sort(new), 32)
     assert last["removed"] == Enum.take(Enum.sort(old), 32)
     assert last["added_more"] == 2
     assert last["removed_more"] == 3
+    assert {:ok, _} = Journal.verify_chain()
   end
 
   test "a baseline expiring on its first change stops before the next pair" do
@@ -176,7 +181,9 @@ defmodule ExOS.Policy.ActivationTest do
       metadata: %{"event" => "baseline"}
     }
 
-    count = on_change(fn -> Process.sleep(420) end)
+    # Leave time for a busy runner to start the job and insert the first pair.
+    # A pause after that insert crosses the 2.5 s commit deadline.
+    count = on_change(fn -> Process.sleep(2_550) end)
 
     job = fn check ->
       with {:ok, activation} <- Journal.append_in_transaction(attrs, System.os_time(:millisecond)),
@@ -184,8 +191,7 @@ defmodule ExOS.Policy.ActivationTest do
            do: {:ok, activation}
     end
 
-    # The commit deadline is 350 ms, before the caller's own timeout.
-    assert {:error, :journal_unavailable} = Writer.run(job, start_within: 100, timeout: 600)
+    assert {:error, :journal_unavailable} = Writer.run(job, start_within: 1_500, timeout: 3_500)
     assert count.() == 1
     assert entries() == []
     assert {:ok, :activated} = baseline(1, ["api"])
@@ -198,9 +204,13 @@ defmodule ExOS.Policy.ActivationTest do
     assert {:ok, :activated} = owner(1, grants)
     before = entries()
     policy = Store.current()
-    count = on_change(fn -> Process.sleep(350) end)
-    request = %{gateway: "macus", deadline: System.os_time(:millisecond) + 250}
     document = bytes("owner_grants", 2, [])
+    deadline = System.os_time(:millisecond) + 1_500
+
+    count =
+      on_change(fn -> Process.sleep(max(deadline - System.os_time(:millisecond), 0) + 10) end)
+
+    request = %{gateway: "macus", deadline: deadline}
     assert {:error, :assertion_expired} = Store.activate_owner_grants(document, "owner", request)
     assert count.() == 1
     assert Store.current() == policy
@@ -244,13 +254,35 @@ defmodule ExOS.Policy.ActivationTest do
     assert {:ok, _} = Journal.verify_chain()
   end
 
-  test "a cached document cannot hide an unreadable preceding revision" do
-    assert {:ok, :activated} = baseline(1, ["api"])
-    prior = entries()
-    assert {1, _} = Repo.update_all(Revision, set: [document: "{"])
-    assert {:error, :policy_untrusted} = baseline(2, ["new"])
-    assert entries() == prior
-    assert Repo.aggregate(Revision, :count) == 1
+  for kind <- [:baseline, :owner_grants] do
+    test "damage to cached #{kind} stops admission and cannot be bypassed by another activation" do
+      assert {:ok, :activated} = baseline(1, ["api"])
+      grants = [grant(%{"targets" => @targets, "namespaces" => ["api"]})]
+      assert {:ok, :activated} = owner(1, grants)
+      assert {:ok, _} = admit()
+      prior = entries()
+      kind = unquote(kind)
+      damaged = from r in Revision, where: r.kind == ^kind
+      assert {1, _} = Repo.update_all(damaged, set: [document: "{"])
+      assert {:error, :policy_untrusted} = revoke(kind)
+      assert {:error, :policy_untrusted} = Store.current()
+      assert {:error, :policy_untrusted} = Store.snapshot()
+
+      assert {:error, {:policy, :unavailable, %{"policy_reason" => "policy_untrusted"}}} =
+               admit()
+
+      assert {:error, :policy_untrusted} = baseline(2, ["new"])
+      assert {:error, :policy_untrusted} = owner(2, [])
+      assert {:error, :policy_untrusted} = baseline(1, ["api"])
+      assert {:error, :policy_untrusted} = Store.current()
+      assert entries() == prior
+      assert Repo.aggregate(Revision, :count) == 2
+    end
+  end
+
+  defp admit do
+    resolved = %{request: plan(%{target: "one", namespace: "api"})}
+    Writer.run(fn -> Governance.admit(%{governed: true}, resolved, nil, 0) end)
   end
 
   test "debug logging omits the owner, the namespace and the agent in a change" do

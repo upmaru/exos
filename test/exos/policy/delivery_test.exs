@@ -178,6 +178,21 @@ defmodule ExOS.Policy.DeliveryTest do
 
   defp accept_entries, do: Repo.query!("DROP TRIGGER full")
 
+  test "file delivery never confirms a damaged standalone revision from cache", context do
+    bytes = deliver(context.document, json(:standalone))
+    start(options(context, :standalone))
+    assert {:ok, _} = Store.current()
+    assert {1, _} = Repo.update_all(Revision, set: [document: "{"])
+
+    for document <- [json(:standalone, %{"revision" => 2}), bytes] do
+      deliver(context.document, document)
+      look()
+      assert outcome(context) == refused("policy_untrusted")
+      assert {:error, :policy_untrusted} = Store.current()
+      assert revisions() == [{:standalone, 1}]
+    end
+  end
+
   describe "a delivered document" do
     for {mode, issuer} <- @modes do
       test "is active in #{mode} mode when the start returns, with one activation", context do

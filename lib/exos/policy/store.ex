@@ -7,9 +7,11 @@ defmodule ExOS.Policy.Store do
   and operation input never reaches them. One process runs them in order. Each
   activation is one transaction, so readers see the previous policy or the new one.
 
-  `current/0` answers from the database, not from a copy in memory. Inside the
-  journal writer's transaction it therefore sees every activation that committed
-  before. It refuses while there is no usable policy:
+  `current/0` selects the latest revisions from the database. Inside the journal
+  writer's transaction it sees every activation that committed before. The store
+  caches verified documents by row ID. Before a local activation it drops those
+  copies so the comparison and later admissions verify the stored revisions.
+  It refuses while there is no usable policy:
 
     * `:policy_unconfigured`, `:policy_settings_invalid`: no valid mode is configured.
     * `:policy_host_unknown`: the policy is for the host of the seed, and there is no
@@ -277,8 +279,8 @@ defmodule ExOS.Policy.Store do
     )
   end
 
-  # Rows never change, so a verified document stays valid under its row ID. A reader
-  # that finds no entry verifies the row itself.
+  # The store never updates a revision. A reader without a verified copy
+  # checks the stored bytes itself.
   defp load(settings, %Revision{id: id} = row) do
     case lookup({:document, id}) do
       nil -> verified(settings, row, Repo.get(Revision, id))
@@ -296,6 +298,16 @@ defmodule ExOS.Policy.Store do
     else
       _ -> {:error, :policy_untrusted}
     end
+  end
+
+  # Only the store can evict copies from the protected table. Do this before
+  # calling the writer so even an admission queued right behind a failed
+  # comparison cannot see the old copy. Recheck both layers together.
+  defp forget_local(:central), do: :ok
+
+  defp forget_local(_) do
+    :ets.match_delete(__MODULE__, {{:document, :_}, :_})
+    :ok
   end
 
   defp cache_active(%{settings: settings, installation: id}) do
@@ -489,7 +501,10 @@ defmodule ExOS.Policy.Store do
   end
 
   # An unchanged document is no refresh. `install/5` would make one of it.
-  defp take(:unchanged, _, _, _), do: :ok
+  defp take(:unchanged, state, document, _) do
+    forget_local(document.kind)
+    with {:ok, _} <- active_documents(state.settings, state.installation), do: cache_active(state)
+  end
 
   defp take(:activated, state, document, bytes) do
     with {:ok, _} <- install(state, document, bytes, nil), do: :ok
@@ -938,7 +953,7 @@ defmodule ExOS.Policy.Store do
 
     commit = fn change, checkpoint ->
       # The wait for the writer and the namespace entries can both take time.
-      with {:ok, previous} <- previous(state, document.kind, change),
+      with {:ok, previous} <- previous(state, document.kind),
            {:ok, _} <- store(state, document, bytes, signature, change, now),
            :ok <- check.(:full),
            {:ok, activation} = recorded <- record.(change),
@@ -952,6 +967,7 @@ defmodule ExOS.Policy.Store do
     with :ok <- valid(document, now),
          {:ok, change} <- newer(state, document),
          :ok <- raise_evidence(state, document),
+         :ok <- forget_local(document.kind),
          :ok <- save(state, &commit.(change, &1)) do
       # Only provisioning vouches for local policy, so repeating it is its refresh.
       if document.kind in [:baseline, :standalone], do: resume()
@@ -968,15 +984,11 @@ defmodule ExOS.Policy.Store do
   defp recheck(_, check), do: check.(:full)
 
   # A previous installation of this host is not part of this change.
-  defp previous(_, :central, _), do: {:ok, nil}
-  defp previous(_, _, :unchanged), do: {:ok, nil}
+  defp previous(_, :central), do: {:ok, nil}
 
-  defp previous(state, kind, :activated) do
-    case Enum.find(active_revisions(state.installation), &(&1.kind == kind)) do
-      nil -> {:ok, nil}
-      # Compare against the stored bytes, even if an earlier read verified them.
-      row -> verified(state.settings, row, Repo.get!(Revision, row.id))
-    end
+  defp previous(state, kind) do
+    with {:ok, documents} <- active_documents(state.settings, state.installation),
+         do: {:ok, Enum.find(documents, &(&1.kind == kind))}
   end
 
   # A failed activation rolls its mark back too. The active policy stays only if the
