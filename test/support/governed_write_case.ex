@@ -11,13 +11,15 @@ defmodule ExOS.GovernedWriteCase do
   import Phoenix.ConnTest
   import Plug.Conn
 
-  alias ExOS.{Admission, Dispatcher, Executions, GovernedFixture, Journal, Repo, SealReader}
+  alias ExOS.{Admission, CanonicalJSON, Dispatcher, Executions, GovernedFixture, Journal, Repo}
   alias ExOS.Assertion.Headers
   alias ExOS.Capability.{Approval, Approvals, Governance, Registry}
   alias ExOS.Executions.{Execution, Pending}
   alias ExOS.Gateway.{Keys, Seed}
   alias ExOS.Journal.Entry
-  alias ExOS.Policy.Store
+  alias ExOS.Policy.{Authority, Document, Store}
+  alias ExOS.SealReader
+  alias Teals.MLDSA65
 
   @endpoint ExOS.Web.Endpoint
   @submit ~w(executions.mutate executions.read executions.submit incus.write)
@@ -31,8 +33,13 @@ defmodule ExOS.GovernedWriteCase do
     end
   end
 
-  @doc "A policy that lets two agents write and `owner` approve, behind one signing key."
-  def governed_writes(_) do
+  @doc """
+  A policy that lets two agents write and `owner` approve, behind one signing key.
+
+  The tag `mode` picks its mode. In `baseline` the host configuration has nothing about the
+  write. In the others it has the entry that they need.
+  """
+  def governed_writes(context) do
     {public, key} = keypair()
     :ok = Keys.put(two_gateways(public))
     start_supervised!({GovernedFixture, self()})
@@ -52,20 +59,41 @@ defmodule ExOS.GovernedWriteCase do
     end)
 
     # No entry of the host names a caller or an approver.
-    for k <- [Dispatcher, Executions, Approvals], do: Application.delete_env(:exos, k)
-    GovernedFixture.allow_writes(["agents"])
-
-    start_supervised!({Store, mode: :baseline, issuer: "macus", target: host_id()})
-    projects = ["agents", "builds" | for(n <- 10..42, do: "p#{n}")]
-    people = ["agent:claude", "agent:pi"]
-    wide = GovernedFixture.grant(%{"namespaces" => projects, "principals" => people})
-
-    {:ok, :activated} =
-      Store.activate(GovernedFixture.document("baseline", %{"grants" => [wide]}))
-
+    for k <- keys, do: Application.delete_env(:exos, k)
+    open(Map.get(context, :mode, :baseline))
     grants()
     {:ok, key: key}
   end
+
+  defp open(:baseline) do
+    start_supervised!({Store, mode: :baseline, issuer: "macus", target: host_id()})
+    baseline()
+  end
+
+  defp open(:standalone) do
+    GovernedFixture.allow_writes(["agents"])
+    start_supervised!({Store, mode: :standalone, issuer: "macus", target: host_id()})
+  end
+
+  defp open(:enrolled) do
+    GovernedFixture.allow_writes(["agents"])
+    {public, private} = keypair()
+    :persistent_term.put({__MODULE__, :authority}, private)
+    options = [mode: :enrolled, issuer: "macus", target: host_id(), generation: 3]
+    start_supervised!({Store, [keys: %{"k1" => public}] ++ options})
+  end
+
+  @doc "A baseline that opens more projects and names more agents than the owner grants do."
+  def baseline(overrides \\ %{}) do
+    projects = ["agents", "builds" | for(n <- 10..42, do: "p#{n}")]
+    people = ["agent:claude", "agent:pi"]
+    wide = GovernedFixture.grant(%{"namespaces" => projects, "principals" => people})
+    fields = Map.merge(%{"grants" => [wide], "revision" => revision()}, overrides)
+    {:ok, :activated} = Store.activate(GovernedFixture.document("baseline", fields))
+  end
+
+  # Also called by the scripted provider, in a process of ExOS.
+  defp revision, do: System.unique_integer([:positive, :monotonic])
 
   # The same key signs for both, so only the name of the gateway tells them apart.
   defp two_gateways(public) do
@@ -83,11 +111,44 @@ defmodule ExOS.GovernedWriteCase do
     seed
   end
 
+  @doc "What the mode has for the grants: those of the owner, or its one document."
   def grants(overrides \\ %{}) do
-    # Also called by the scripted provider, in a process of ExOS.
-    revision = System.unique_integer([:positive, :monotonic])
-    bytes = GovernedFixture.document("owner_grants", Map.put(overrides, "revision", revision))
-    {:ok, :activated} = Store.activate_owner_grants(bytes, "owner")
+    fields = Map.put(overrides, "revision", revision())
+
+    case Store.mode() do
+      :baseline ->
+        bytes = GovernedFixture.document("owner_grants", fields)
+        {:ok, :activated} = Store.activate_owner_grants(bytes, "owner")
+
+      :standalone ->
+        bytes = GovernedFixture.document("standalone", Map.put(fields, "issuer", "macus"))
+        {:ok, :activated} = Store.activate(bytes)
+
+      :enrolled ->
+        central(GovernedFixture.document("central", Map.put(fields, "issuer", "macus")))
+    end
+  end
+
+  # The authority signs its document, and that it is still the current one.
+  defp central(bytes) do
+    private = :persistent_term.get({__MODULE__, :authority})
+    {:ok, signature} = MLDSA65.sign(private, Authority.policy_message(bytes))
+    {:ok, :activated} = Store.activate(bytes, %{key_id: "k1", signature: signature})
+    {:ok, document} = Document.parse(bytes)
+    {:ok, challenge} = Store.challenge()
+
+    payload =
+      challenge
+      |> Map.merge(%{
+        "revision" => document.revision,
+        "digest" => document.digest,
+        "issued_at" => System.os_time(:millisecond)
+      })
+      |> CanonicalJSON.encode!()
+
+    {:ok, signature} = MLDSA65.sign(private, Authority.confirmation_message(payload))
+    :ok = Store.confirm(payload, %{key_id: "k1", signature: signature})
+    {:ok, :activated}
   end
 
   def waiting do

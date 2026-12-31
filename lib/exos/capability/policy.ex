@@ -3,42 +3,75 @@ defmodule ExOS.Capability.Policy do
   Host policy for trusted adapters. A binding contains all resource identifiers
   for a single grant. Never combine permissions or fields from different grants.
 
-  A governed write has another kind of entry, for a gateway, target, operation, contract
-  version and namespace. It names no caller, because the deployment policy does.
+  A governed write is open in namespaces, for everybody that the deployment policy names.
+  In the mode `baseline` they come from the active baseline, and nothing in the host
+  configuration counts. In the other modes the host has an entry for a gateway, target,
+  operation, contract version and namespace.
   """
 
-  alias ExOS.{Capability, Dispatcher}
+  alias ExOS.{Capability, Dispatcher, Policy}
   alias ExOS.Capability.Governance
   alias ExOS.Package.Adapter
+  alias ExOS.Policy.Store
 
-  @doc "Returns the complete resource bindings authorized for this caller and operation."
-  def bindings(%{scopes: scopes} = caller, descriptor) do
+  @doc """
+  Returns the complete resource bindings authorized for this caller and operation.
+
+  `bound` is the input of a held submission or an admitted write. In baseline mode
+  the writer checks its namespace against the policy at admission and records any
+  refusal. A policy that activates later does not stop an admitted write.
+  """
+  def bindings(caller, descriptor, bound \\ nil)
+
+  def bindings(%{scopes: scopes} = caller, descriptor, bound) do
     with true <- permits?(scopes, descriptor.permissions),
-         [_ | _] = grants <- host_bindings(caller, descriptor, Dispatcher) do
+         [_ | _] = grants <- granted(caller, descriptor, bound) do
       Enum.filter(grants, &Adapter.active?(descriptor, caller.target, &1))
     else
       _ -> []
     end
   end
 
-  def bindings(_, _), do: []
+  def bindings(_, _, _), do: []
 
   # The signed scopes are immutable during the call, but host grants can
   # change while admission waits for the journal writer.
   def requester_granted?(identity, descriptor, resources) do
-    resources in host_bindings(identity, descriptor, Dispatcher)
+    resources in granted(identity, descriptor, resources)
   end
 
-  defp host_bindings(caller, %{governed: true, effects: :destructive} = descriptor, Dispatcher) do
-    with {:ok, %{gateway: gateway, target: target}} <- identity(caller),
-         key = {gateway, target, descriptor.operation_id, descriptor.contract_version},
-         %{^key => namespaces} when length(namespaces) in 1..64 <-
-           Application.get_env(:exos, Governance, %{}) do
-      for namespace <- namespaces,
-          resources = %{descriptor.namespace_field => namespace},
-          valid_binding?(resources, descriptor),
-          do: resources
+  defp granted(caller, %{governed: true, effects: :destructive} = descriptor, bound) do
+    named =
+      case identity(caller) do
+        {:ok, identity} -> namespaces(Store.mode(), identity, descriptor, bound)
+        _ -> []
+      end
+
+    for namespace <- named,
+        resources = %{descriptor.namespace_field => namespace},
+        valid_binding?(resources, descriptor),
+        do: resources
+  end
+
+  defp granted(caller, descriptor, _), do: host_bindings(caller, descriptor, Dispatcher)
+
+  defp namespaces(:baseline, _, %{namespace_field: field}, %{} = bound), do: [bound[field]]
+
+  # Also of a baseline that is stopped, so that the refusal can say why it is.
+  defp namespaces(:baseline, %{target: target}, %{operation_id: id}, _) do
+    with {:ok, %{documents: documents}} <- Store.snapshot(),
+         %{} = baseline <- Enum.find(documents, &(&1.kind == :baseline)) do
+      Policy.open_namespaces(baseline, target, id)
     else
+      _ -> []
+    end
+  end
+
+  defp namespaces(_, %{gateway: gateway, target: target}, descriptor, _) do
+    key = {gateway, target, descriptor.operation_id, descriptor.contract_version}
+
+    case Application.get_env(:exos, Governance, %{}) do
+      %{^key => namespaces} when length(namespaces) in 1..64 -> namespaces
       _ -> []
     end
   end

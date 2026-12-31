@@ -50,8 +50,7 @@ defmodule ExOS.Web.LaterAgentTest do
     end)
 
     # Only the policy names the approver, who is `owner` in both documents.
-    for k <- [Dispatcher, Executions, Approvals, Audit], do: Application.delete_env(:exos, k)
-    GovernedFixture.allow_writes(["agents"])
+    for k <- keys, do: Application.delete_env(:exos, k)
     provider()
 
     start_supervised!({Store, mode: :baseline, issuer: "macus", target: host_id()})

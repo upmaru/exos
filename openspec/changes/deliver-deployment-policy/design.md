@@ -118,6 +118,8 @@ ExOS replaces `/run/exos/policy.json` in one step after each time that it read t
 
 In `baseline` mode, `ExOS.Capability.Policy` takes the projects of a governed write from the active baseline: all `namespaces` of the grants that name the operation and the target. It does not read `ExOS.Capability.Governance`, also if it is set. The full decision for the caller, the project and the plan stays with the policy, at the submission and again at admission.
 
+**Once an approval is spent, only the policy at the admission counts.** It refuses a project that was closed in the meantime, and the journal says by which policy. A baseline that closes the project after the admission does not stop the write, like [every other activation](../add-governed-incus-providers/specs/deployment-policy/spec.md). A host entry that is taken away in that moment still does, in the modes that have one.
+
 **The gateway counts only where the policy names one.** An entry of `new_principals` belongs to one gateway. The list `principals` has names without a gateway, so such a name counts from every gateway that the seed trusts. Reads work like that already. A host with more than one gateway leaves `principals` of its create grants empty and uses `new_principals`. Then no other gateway can submit a create.
 
 The requirement “Governed writes at the intake” of `add-governed-incus-providers` asks for the host entry in every mode. This change [modifies it](specs/governed-provider-execution/spec.md), so that one rule holds for the intake and for admission.

@@ -8,9 +8,11 @@ defmodule ExOS.Capability.Approvals do
   operation of ExOS core that is the entire plan. A governed write has the preview of its
   provider instead, because its input and its plan can hold passwords.
 
-  The digest is keyed with a secret that never leaves memory. A plain digest would
-  let anyone with a copy of the database confirm a guess at the input. After a
-  restart no pending decision can match its plan, so request a new preview.
+  For a governed module, a separate digest binds the call before its provider
+  resolves the plan again. Both digests use a secret that never leaves memory.
+  A plain digest would let anyone with a copy of the database confirm a guess at
+  the input. After a restart no pending decision can match its plan, so request
+  a new preview.
   """
 
   alias ExOS.{CanonicalJSON, Capability, Journal, Repo, UUIDv7}
@@ -72,6 +74,14 @@ defmodule ExOS.Capability.Approvals do
 
     # The policy check, the request and its evidence share one transaction.
     propose = &Governance.propose(descriptor, governed, &1)
+
+    metadata =
+      if governed && is_atom(module) do
+        proof = replan_digest(context, descriptor, module, plan.input, plan.approval_id)
+        Map.put(metadata, "replan_sha256", proof)
+      else
+        metadata
+      end
 
     saved =
       plan
@@ -247,6 +257,57 @@ defmodule ExOS.Capability.Approvals do
   end
 
   def consume(_, _, _, _, _, _, _), do: @required
+
+  # Resolving a governed module's plan can reach its provider. Check the approved
+  # request first. The writer still compares the complete freshly resolved plan
+  # and checks the policy in the same transaction as the intent.
+  @doc false
+  def before_plan(
+        context,
+        %{governed: true, effects: :destructive} = descriptor,
+        module,
+        input,
+        id
+      ) do
+    with {:ok, ^id} <- UUIDv7.cast(id),
+         %Approval{current_state: "approved"} = approval <- Projection.checked(Approval, id),
+         %Entry{} = entry <- Repo.get(Entry, approval.request_sequence),
+         %{"replan_sha256" => proof} <- Journal.metadata(entry),
+         true <- proof == replan_digest(context, descriptor, module, input, id) do
+      check_replan(approval, context, descriptor, input)
+    else
+      _ -> {:rejected, :approval_required}
+    end
+  rescue
+    _ -> {:error, :journal_unavailable}
+  catch
+    :exit, _ -> {:error, :journal_unavailable}
+  end
+
+  def before_plan(_, _, _, _, _), do: :ok
+
+  defp check_replan(approval, context, descriptor, input) do
+    if valid_permit?(approval, context, descriptor, input),
+      do: Governance.before_write(context, descriptor, input, approval),
+      else: transaction(fn -> reject_late(approval.id, context, descriptor) end)
+  end
+
+  # An early refusal must still commit an observed expiry. Another caller may
+  # have consumed this approval by the time we reach the writer.
+  defp reject_late(id, context, descriptor) do
+    with %Approval{current_state: "approved"} = approval <- Projection.checked(Approval, id),
+         {:ok, :expired} = result <- check_expiry(approval, context, descriptor) do
+      result
+    else
+      _ -> @required
+    end
+  end
+
+  defp replan_digest(context, descriptor, module, input, id) do
+    caller = Map.take(context, [:gateway, :principal, :target, :execution_id])
+    binding = %{replan: id, caller: caller, input: input}
+    digest(binding, descriptor, module) |> Base.encode16(case: :lower)
+  end
 
   defp admit(context, descriptor, resources, id, hash, content, governed) do
     with %Approval{} = approval <- Projection.checked(Approval, id),

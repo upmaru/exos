@@ -71,8 +71,6 @@ defmodule ExOS.GovernedDispatchTest do
       {"fixture.inspect", "incus.read"}
     ]
 
-    GovernedFixture.allow_writes(["agents"])
-
     Application.put_env(
       :exos,
       Dispatcher,
@@ -101,6 +99,8 @@ defmodule ExOS.GovernedDispatchTest do
   defp start(options) do
     clock = Process.get(:clock)
     now = fn -> System.os_time(:millisecond) + :atomics.get(clock, 1) end
+    # A baseline opens its projects itself.
+    if options[:mode] != :baseline, do: GovernedFixture.allow_writes(["agents"])
     start_supervised!({Store, Keyword.put(options, :clock, now)})
   end
 
@@ -276,12 +276,60 @@ defmodule ExOS.GovernedDispatchTest do
   end
 
   describe "the final check" do
+    test "an expired approval stays expired without another call to the planner" do
+      baseline()
+      id = approved()
+      expiry = Repo.get!(Approval, id).expires_at
+      assert {:ok, _} = Journal.append(%{kind: "clock_sample"}, now: expiry)
+
+      for _ <- 1..2, do: assert({:error, %{code: :approval_required}} = create(id))
+      assert Repo.get!(Approval, id).current_state == "expired"
+      assert [%{"approval_id" => ^id}] = entries("approval_expired")
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
+    test "an unverified approval never calls the planner or the operation" do
+      baseline()
+      {:ok, %{result: pending}} = propose()
+      assert_received {:planned, _}
+      id = approved()
+
+      for invalid <- [ExOS.UUIDv7.generate(), pending.approval_id, "anything"] do
+        assert {:error, %{code: :approval_required}} = create(invalid)
+        refute_received {:planned, _}
+      end
+
+      for {caller, input} <- [
+            {%{@agent | principal: "agent:pi"}, @input},
+            {%{@agent | gateway: "opsmaru"}, @input},
+            {@agent, %{@input | "project" => "builds"}},
+            {@agent, %{@input | "name" => "different-name"}},
+            {%{@agent | scopes: []}, @input}
+          ] do
+        assert {:error, %{code: :approval_required}} =
+                 Dispatcher.dispatch(caller, "fixture.create", "1", input, id)
+
+        refute_received {:planned, _}
+      end
+
+      refute_received {:called, _, _}
+      assert entries("capability_intent") == []
+      assert {:ok, _} = create(id)
+      assert_received {:planned, _}
+      assert_received {:called, _, _}
+      assert {:error, %{code: :approval_required}} = create(id)
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
     test "denies after the owner withdraws the grant, while the baseline stays fixed" do
       baseline()
       %{"digest" => before} = identity()
       id = approved()
       {:ok, :activated} = withdraw()
       assert {:error, %{code: :unavailable, correlation_id: correlation}} = create(id)
+      refute_received {:planned, _}
       refute_received {:called, _, _}
 
       assert %{
@@ -303,6 +351,31 @@ defmodule ExOS.GovernedDispatchTest do
       {:ok, :activated} = owner_grants(3)
       assert {:ok, _} = create(id)
       assert [%{"policy" => %{"owner_grants_revision" => 3}}] = entries("capability_intent")
+    end
+
+    test "the operation can stay open while the caller loses this namespace" do
+      wide = GovernedFixture.grant(%{"namespaces" => ["agents", "builds"]})
+      baseline(%{"grants" => [wide]})
+      id = approved()
+      other = GovernedFixture.grant(%{"namespaces" => ["builds"]})
+      {:ok, :activated} = owner_grants(2, %{"grants" => [other]})
+
+      assert {:error, %{code: :unavailable}} = create(id)
+      assert %{"policy_layer" => "owner_grants", "policy_reason" => "not_granted"} = denial()
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+      assert entries("capability_intent") == []
+    end
+
+    test "a withdrawn approver cannot send a previously approved plan for resolution again" do
+      baseline()
+      id = approved()
+      {:ok, :activated} = owner_grants(2, %{"approvers" => []})
+      assert {:error, %{code: :approval_required}} = create(id)
+      assert %{"policy_reason" => "approval_not_valid"} = denial()
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+      assert entries("capability_intent") == []
     end
 
     test "counts an activation that commits while the call waits for the journal" do
@@ -379,10 +452,12 @@ defmodule ExOS.GovernedDispatchTest do
       standalone()
       id = approved()
       {:ok, %{result: pending}} = propose()
+      assert_received {:planned, _}
       stop_supervised!(Store)
       standalone("successor")
 
       assert {:error, %{code: :approval_required}} = create(id)
+      refute_received {:planned, _}
 
       assert %{"policy_reason" => "approval_not_valid", "policy" => %{"issuer" => "successor"}} =
                denial()
@@ -552,6 +627,7 @@ defmodule ExOS.GovernedDispatchTest do
              Dispatcher.dry_run(new, "fixture.create", "1", @input)
 
     assert %{"policy_layer" => "owner_grants"} = denial()
+    refute_received {:planned, _}
 
     named = GovernedFixture.grant(%{"id" => "pi", "principals" => ["agent:pi"]})
     {:ok, :activated} = owner_grants(2, %{"grants" => [GovernedFixture.grant(), named]})

@@ -2,7 +2,7 @@
 
 [upmaru/exos#138](https://github.com/upmaru/exos/pull/138), which this needs, is merged. The format of the directory and of the report in the [design](design.md) is the contract with the hosts. After the merge it changes only through a new format.
 
-**All tasks here are needed for the first version.** 1.4 touches only `ExOS.Capability.Policy` and can run beside 1.1 to 1.3. It and 1.8 come after the policy field `projects` is renamed to `namespaces` (task 0.2 of [`record-journal-namespaces`](../record-journal-namespaces/tasks.md)). 1.8 waits for the field `namespace` of `record-journal-namespaces`.
+**All tasks here are needed for the first version.** Task 1.4 takes the baseline namespaces from `ExOS.Policy` and its store. It also covers the host bindings in `ExOS.Capability.Policy`, their use in the registry and dispatcher, and the approval checks before a plan is resolved again. Tasks 1.4 and 1.8 depend on the rename of the policy field `projects` to `namespaces` (task 0.2 of [`record-journal-namespaces`](../record-journal-namespaces/tasks.md)). Task 1.8 also waits for the journal field `namespace`.
 
 ## 0. Decision
 

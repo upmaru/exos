@@ -374,38 +374,49 @@ defmodule ExOS.Web.ProviderWriteTest do
       provider = scripted()
       id = waits(key)
       first = policy()
+      digest = first["digest"]
       test = self()
 
       withdrawal =
         Task.async(fn ->
-          until(fn -> entries("capability_intent") != [] end)
-          grant(%{}, %{"grants" => []})
-          send(test, :withdrawn)
-          :ok = :sys.resume(Budget)
+          assert_receive :admitted, 10_000
+
+          try do
+            grant(%{}, %{"grants" => []})
+            send(test, :withdrawn)
+          after
+            :ok = :sys.resume(Budget)
+          end
         end)
 
       # Holds the worker that calls the provider.
-      assert admitted_while(key, id, fn -> :ok = :sys.suspend(Budget) end) == "running"
-      :ok = Task.await(withdrawal, 30_000)
+      hold = fn ->
+        :ok = :sys.suspend(Budget)
+        send(withdrawal.pid, :admitted)
+      end
+
+      assert admitted_while(key, id, hold) == "running"
+      :withdrawn = Task.await(withdrawal, 30_000)
       assert policy() != first
 
       {:messages, messages} = Process.info(self(), :messages)
       order = for m <- messages, m == :withdrawn or elem(m, 0) == :submitted, do: m
-      assert [:withdrawn, {:submitted, %{"execution_id" => ^id}, _}] = order
+      assert [:withdrawn, {:submitted, %{"execution_id" => ^id, "policy" => ^digest}, _}] = order
 
       progress(provider, id, completed())
       ends(key, id, "succeeded")
       assert count(id) == 1
       assert [%{"policy" => ^first}] = entries("capability_intent")
+      assert [%{"policy" => ^first, "code" => "ok"}] = entries("capability_outcome")
 
       # The next one falls under the new policy.
       refused(submit(key, create()), 403, "execution_forbidden")
     end
+  end
 
-    defp policy do
-      {:ok, policy} = Store.current()
-      Policy.evidence(policy)["policy"]
-    end
+  defp policy do
+    {:ok, policy} = Store.current()
+    Policy.evidence(policy)["policy"]
   end
 
   describe "nothing is submitted" do
@@ -485,8 +496,12 @@ defmodule ExOS.Web.ProviderWriteTest do
            quote(do: fn -> grant(%{"instance_types" => ["virtual-machine"]}) end)},
           {"a withdrawn grant", quote(do: fn -> grant(%{}, %{"grants" => []}) end)},
           {"a withdrawn approver", quote(do: fn -> grant(%{}, %{"approvers" => []}) end)},
+          {"a project closed by the baseline",
+           quote(do: fn -> baseline(%{"grants" => [ExOS.GovernedFixture.grant()]}) end)},
           {"a withdrawn host entry", quote(do: fn -> allow_host([]) end)}
         ] do
+      if name == "a withdrawn host entry", do: @tag(mode: :standalone)
+
       test "after #{name}, whether it came before the approval or after it", %{key: key} do
         scripted()
         [early, late] = for _ <- 1..2, do: waits(key)
@@ -514,8 +529,16 @@ defmodule ExOS.Web.ProviderWriteTest do
     test "after a change that only the transaction of the admission can see", %{key: key} do
       scripted()
       changed = waits(key)
-      assert admitting_while(key, changed, fn -> allow_host([]) end) == "not_submitted"
-      allow_host(["agents"])
+      # In the writer's queue right before the admission.
+      close = fn -> baseline(%{"grants" => []}) end
+      assert admitting_while(key, changed, fn -> :ok end, close) == "not_submitted"
+      # The transaction names the policy that it saw.
+      closed = policy()
+
+      assert [%{"correlation_id" => ^changed, "policy" => ^closed, "policy_layer" => "baseline"}] =
+               entries("capability_denied")
+
+      grant()
 
       expire_after(20_000)
       late = waits(key)
@@ -527,6 +550,16 @@ defmodule ExOS.Web.ProviderWriteTest do
       ends(key, changed, "not_submitted", "not_permitted")
       ends(key, late, "not_submitted", "expired")
       assert Repo.get!(Approval, late).current_state == "expired"
+    end
+
+    @tag mode: :standalone
+    test "after the host entry went away in the transaction of the admission", %{key: key} do
+      scripted()
+      id = waits(key)
+      assert admitting_while(key, id, fn -> allow_host([]) end) == "not_submitted"
+      assert entries("capability_intent") == []
+      assert count(id) == 0
+      ends(key, id, "not_submitted", "not_permitted")
     end
 
     # ExOS knows that nothing was sent, because there was no connection.
@@ -573,6 +606,7 @@ defmodule ExOS.Web.ProviderWriteTest do
       ends(key, id, "not_submitted", "provider_unavailable")
     end
 
+    @tag mode: :standalone
     test "after the host entry went away between the admission and the call", %{key: key} do
       scripted()
       id = waits(key)
@@ -679,6 +713,23 @@ defmodule ExOS.Web.ProviderWriteTest do
       refute_received {:submitted, _, _}
     end
 
+    test "with a held plan but no approved request", %{key: key} do
+      scripted()
+      id = waits(key)
+      [{pid, _}] = Elixir.Registry.lookup(ExOS.Executions.Pending.Names, id)
+      %{caller: caller, step: step, resolved: resolved} = :sys.get_state(pid)
+
+      for invalid <- [id, ExOS.UUIDv7.generate()] do
+        assert {:error, %{code: :approval_required}} =
+                 Dispatcher.dispatch_approved(caller, step, invalid, resolved)
+      end
+
+      assert Repo.get!(Approval, id).current_state == "pending"
+      assert entries("capability_intent") == []
+      refute_received {:planned, _}
+      refute_received {:submitted, _, _}
+    end
+
     test "by a local caller, who has no recorded execution", %{key: key} do
       scripted()
 
@@ -748,12 +799,31 @@ defmodule ExOS.Web.ProviderWriteTest do
     assert length(entries("capability_intent")) == 1
   end
 
+  test "a create in a project of the baseline needs no entry of the host", %{key: key} do
+    provider = scripted()
+    assert Application.fetch_env(:exos, Governance) == :error
+    id = waits(key)
+    approve(key, id)
+    assert_receive {:submitted, %{"execution_id" => ^id}, _}, 2_000
+    reaches(id, "running", native())
+    progress(provider, id, completed())
+    ends(key, id, "succeeded")
+
+    # An entry does not open a project that the baseline does not have.
+    allow_host(["builds"])
+    other = create(%{"project" => "builds", "name" => "web"})
+    refused(submit(key, other), 403, "execution_forbidden")
+    refute_received {:planned, _}
+    waits(key)
+  end
+
   describe "a host without an entry for the create" do
     setup do
       Application.delete_env(:exos, Governance)
       :ok
     end
 
+    @tag mode: :standalone
     test "refuses it as it refuses an operation that does not exist", %{key: key} do
       unknown = create(%{"project" => "agents", "name" => "web"}, %{"operation_id" => "no_such"})
       without = refused(submit(key, create()), 403, "execution_forbidden")
@@ -770,6 +840,7 @@ defmodule ExOS.Web.ProviderWriteTest do
       assert listed["operations"] == []
     end
 
+    @tag mode: :standalone
     test "does not open it with an entry of the old kind", %{key: key} do
       scripted()
       input = %{"project" => "agents", "name" => "web"}
@@ -807,15 +878,26 @@ defmodule ExOS.Web.ProviderWriteTest do
 
     assert operations.(%{agent | "scopes" => ["incus.read"]}) == []
     assert operations.(%{agent | "principal" => "agent:pi"}) == []
-    allow_host([])
+    baseline(%{"grants" => []})
     assert operations.(agent) == []
-    allow_host(["agents"])
+    grant()
+    assert operations.(agent) == [operation()]
     grant(%{}, %{"grants" => []})
     assert operations.(agent) == []
     grant()
     ProviderFixture.stop(provider.entry, provider.server)
     inactive()
     assert operations.(agent) == []
+  end
+
+  @tag mode: :enrolled
+  test "the catalog has the create only with the entry that the mode needs", %{key: key} do
+    scripted()
+    agent = %{"principal" => "agent:claude", "scopes" => ["incus.write"]}
+    listed = fn -> json_response(signed(key, "GET", "/catalog", nil, agent), 200) end
+    assert [%{"operation_id" => "incus_instance_create"}] = listed.()["operations"]
+    allow_host([])
+    assert listed.()["operations"] == []
   end
 
   test "a missing project is asked for, and a wrong input or version is refused", %{key: key} do

@@ -49,9 +49,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
   end
 
   setup %{key: key} do
-    GovernedFixture.allow_writes(["agents", "builds"])
-
-    baseline(%{
+    provisioned(%{
       "approvers" => [approver(["agent:claude", "deputy", "owner"], ["agents", "builds"])]
     })
 
@@ -75,7 +73,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
     |> GovernedFixture.grant()
   end
 
-  defp baseline(changes) do
+  defp provisioned(changes) do
     revision = System.unique_integer([:positive, :monotonic]) + 10
     fields = %{"revision" => revision, "grants" => [grant()]}
     bytes = GovernedFixture.document("baseline", Map.merge(fields, changes))
@@ -789,7 +787,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
     # Both documents allow the host path, so only the preview decides.
     defp allow_disk do
       wide = grant(%{"approval" => "always", "host_paths" => ["/srv"]})
-      baseline(%{"grants" => [wide], "approvers" => [approver(["owner"], ["agents"])]})
+      provisioned(%{"grants" => [wide], "approvers" => [approver(["owner"], ["agents"])]})
       policy(["owner"], ["agents"], %{"grants" => [wide]})
     end
 
@@ -877,6 +875,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
     test "sees and decides nothing from before another installation of the policy", %{key: key} do
       id = submitted(key, @input)
       stop_supervised!(Store)
+      GovernedFixture.allow_writes(["agents"])
       start_supervised!({Store, mode: :standalone, issuer: "operator", target: host_id()})
       bytes = GovernedFixture.document("standalone", %{"issuer" => "operator"})
       {:ok, :activated} = Store.activate(bytes)
@@ -986,7 +985,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
     on_exit(fn -> Application.delete_env(:exos, Audit) end)
 
     alone = fn names ->
-      baseline(%{"approvers" => [approver(names, ["agents"])]})
+      provisioned(%{"approvers" => [approver(names, ["agents"])]})
     end
 
     for change <- [

@@ -52,7 +52,7 @@ With `not_submitted`, and only then, a `reason` stands beside the `stage`, in th
 | --- | --- |
 | `approval_denied` | An approver denied it |
 | `expired` | Nobody decided in time, or it was too late to start |
-| `not_permitted` | A scope, the host's entry, the policy or the approval did not allow it. ExOS does not say which. An operator finds the cause in the journal under the execution ID |
+| `not_permitted` | A scope, the policy, the host's entry in a mode that needs one, or the approval did not allow it. ExOS does not say which. An operator finds the cause in the journal under the execution ID |
 | `plan_refused` | The provider answered that it cannot do this |
 | `provider_unavailable` | The provider did not answer, or not in time. An approved plan was not sent, or the provider was too busy to take it |
 | `provider_refused` | The provider refused the approved plan, or its backend did, and nothing changed. A provider that restarted refuses a plan from before |
@@ -321,7 +321,14 @@ Sign this submission with `["executions.read", "executions.submit", "fixture.rea
 
 ## Governed writes
 
-A write of a [governed operation](capability-dispatch.md#governed-operations) needs no entry for its caller and no list of inputs. The agent chooses the input within the operation's contract and the [deployment policy](deployment-policy.md), and another principal approves each write. The host names only the projects in which the operation is open, per gateway, target, operation and contract version, up to 64 of them.
+A write of a [governed operation](capability-dispatch.md#governed-operations) needs no entry for its caller and no list of inputs. The agent chooses the input within the operation's contract and the [deployment policy](deployment-policy.md), and another principal approves each write. The [mode of the policy](deployment-policy.md) decides what else names the projects in which the operation is open:
+
+| Mode | Projects |
+| --- | --- |
+| `baseline` | Those of the grants in the active baseline that name the operation and the target. The host configuration needs no entry, and an entry there opens and closes nothing |
+| `standalone`, `enrolled` | Those of the host's entry for the gateway, target, operation and contract version, up to 64 of them |
+
+Only the last two modes need this entry:
 
 ```elixir
 config :exos, ExOS.Capability.Governance, %{
@@ -333,15 +340,15 @@ Send the usual single-step body, signed with `executions.submit`, `executions.re
 
 | Status | Code | Meaning |
 | --- | --- | --- |
-| 403 | `execution_forbidden` | A scope, the host's entry or a policy grant for the project is missing. The answer does not say which |
-| 400 | `project_required` | Only the project is missing. `projects` has up to 32 names that the host and the policy both allow, in ascending order, and `more` is `true` if there are others. ExOS never chooses one, even if there is only one |
+| 403 | `execution_forbidden` | A scope, a policy grant for the project or, in a mode that needs one, the host's entry is missing. The answer does not say which |
+| 400 | `project_required` | Only the project is missing. `projects` has up to 32 names that the policy allows and, in a mode that needs one, the host's entry has too, in ascending order, and `more` is `true` if there are others. ExOS never chooses one, even if there is only one |
 | 400 | `invalid_input` | The input does not fit the contract or is over its size limit |
 
 A write that passes gets its receipt. ExOS then has the provider resolve the plan, checks it against the policy and asks for an approval. The answer comes once that is done: a 202 with stage `awaiting_approval`, or `not_submitted` with a [`reason`](#read-the-response). Nobody is asked about a refused plan. Follow the execution for what happens next.
 
 The approval request has the ID of the execution. The [deployment policy](deployment-policy.md#who-the-owner-can-name) names who can [decide it](#decide-a-governed-write), and the requester never can. If the policy names nobody else for the project, the write ends at once with `not_permitted`. Only an operator finds the cause, `no_approver`, in the journal. ExOS core has no governed write of its own. The [Incus provider](incus-provider.md) has `incus_instance_create`.
 
-After an approval ExOS checks the scopes, the host's entry, the policy and the approval once more. The write starts only if all of them still hold. An operation of ExOS core has its plan resolved again, and it has to be the approved one. A provider gets the approved plan itself. No other approval counts, neither one that a [local adapter](capability-dispatch.md#preview-and-approve-a-destructive-operation) obtained nor one in the host configuration.
+After an approval ExOS checks the scopes, the policy, the approval and, in a mode that needs one, the host's entry once more. The write starts only if all of them still hold. An operation of ExOS core has its plan resolved again, and it has to be the approved one. A provider gets the approved plan itself. No other approval counts, neither one that a [local adapter](capability-dispatch.md#preview-and-approve-a-destructive-operation) obtained nor one in the host configuration.
 
 **A write waits at most until the deadline of its assertion, and never longer than five minutes for a decision.** Up to 16 writes per gateway and principal, and 64 in all, can wait or run at a time. One more ends at once with `limit_exceeded`.
 
@@ -353,9 +360,9 @@ The caller can read the receipt and events of these executions with `executions.
 
 ### What the provider gets
 
-A write of a provider is open under the same rules, with its own ID in the host's entry. Every operation of a provider that is not marked as a read is a governed write. Its contract [declares the field](provider-protocol.md#the-namespace) that names its project. It is there only while [its provider is active](provider-protocol.md#activation-in-core) for the target.
+A write of a provider is open under the same rules, with its own ID in the grants and in a host's entry. Every operation of a provider that is not marked as a read is a governed write. Its contract [declares the field](provider-protocol.md#the-namespace) that names its project. It is there only while [its provider is active](provider-protocol.md#activation-in-core) for the target.
 
-ExOS sends the approved plan once, after the intent is in the journal. In between it checks again that the same provider is active with the same generation, and that the scopes, the host's entry and the approval still hold. The policy was checked for the last time [when the intent was recorded](deployment-policy.md#at-admission). One that activates after that does not stop this write. The provider has 60 seconds to start the work and starts nothing later.
+ExOS sends the approved plan once, after the intent is in the journal. In between it checks again that the same provider is active with the same generation, and that the scopes, the approval and a host's entry that the mode needs still hold. The policy was checked for the last time [when the intent was recorded](deployment-policy.md#at-admission). One that activates after that does not stop this write. The provider has 60 seconds to start the work and starts nothing later.
 
 **ExOS never sends a plan a second time.** After a lost answer, a restart or a timeout it only reads the provider's [receipt](provider-protocol.md#receipts), every two seconds, until the end is known:
 

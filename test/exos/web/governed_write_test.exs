@@ -77,9 +77,16 @@ defmodule ExOS.Web.GovernedWriteTest do
         [:ex_os, :repo, :query],
         fn _, _, %{query: query}, _ ->
           cond do
-            query =~ ~s(UPDATE "executions") -> Process.put(:intent, true)
-            query == "commit" and Process.delete(:intent) -> change.()
-            true -> :ok
+            query =~ ~s(UPDATE "executions") ->
+              Process.put(:intent, true)
+
+            query == "commit" and Process.delete(:intent) ->
+              # The outcome updates the execution too. Only hold the intent.
+              :telemetry.detach("after-intent")
+              change.()
+
+            true ->
+              :ok
           end
         end,
         nil
@@ -243,27 +250,6 @@ defmodule ExOS.Web.GovernedWriteTest do
         assert refused(conn, 403, "execution_forbidden") == plain
       end
 
-      entry = {"macus", host_id(), "fixture.create", "1"}
-
-      for entries <- [
-            nil,
-            %{},
-            %{entry => []},
-            %{entry => ["builds"]},
-            %{entry => ["agents*"]},
-            %{put_elem(entry, 0, "opsmaru") => ["agents"]},
-            %{put_elem(entry, 1, "elsewhere") => ["agents"]},
-            %{put_elem(entry, 2, "fixture.delete") => ["agents"]},
-            %{put_elem(entry, 3, "2") => ["agents"]}
-          ] do
-        if entries,
-          do: Application.put_env(:exos, Governance, entries),
-          else: Application.delete_env(:exos, Governance)
-
-        assert refused(submit(key, body(@input)), 403, "execution_forbidden") == plain
-      end
-
-      GovernedFixture.allow_writes(["agents"])
       other = submit(key, body(@input), %{"principal" => "agent:pi"})
       assert refused(other, 403, "execution_forbidden") == plain
 
@@ -291,10 +277,97 @@ defmodule ExOS.Web.GovernedWriteTest do
       nothing_happened()
     end
 
-    test "a project that only the policy has is refused", %{key: key} do
-      grants(%{"grants" => [GovernedFixture.grant(%{"namespaces" => ["agents", "builds"]})]})
-      refused(submit(key, body(%{@input | "project" => "builds"})), 403, "execution_forbidden")
+    test "a project of the baseline needs no entry of the host", %{key: key} do
+      assert Application.fetch_env(:exos, Governance) == :error
+      id = submitted(key)
+      approve(key, id)
+      assert ended(id) == "succeeded"
+      assert_received {:called, _, @input}
+      assert {:ok, _} = Replay.verify()
+    end
+
+    test "an entry of the host opens and closes nothing in baseline mode", %{key: key} do
+      both = GovernedFixture.grant(%{"namespaces" => ["agents", "builds"]})
+      builds = body(%{@input | "project" => "builds"})
+
+      # The entry and the owner name the project, and the baseline does not have it.
+      GovernedFixture.allow_writes(["builds"])
+      grants(%{"grants" => [both]})
+      baseline(%{"grants" => [GovernedFixture.grant()]})
+      refused(submit(key, builds), 403, "execution_forbidden")
+
+      # Another operation is no create, and another target is another host.
+      for change <- [
+            %{"operations" => ["fixture.inspect"]},
+            %{"targets" => ["exos-vz-2"], "operations" => ["fixture.create"]}
+          ] do
+        more = Map.merge(both, Map.merge(change, %{"id" => "more", "namespaces" => ["builds"]}))
+        baseline(%{"grants" => [GovernedFixture.grant(), more]})
+        refused(submit(key, builds), 403, "execution_forbidden")
+      end
+
       nothing_happened()
+
+      # Now the baseline has it, and the entry names neither of the two.
+      GovernedFixture.allow_writes([])
+      baseline()
+      submitted(key)
+      submitted(key, %{@input | "project" => "builds"})
+    end
+
+    test "a policy without its baseline opens nothing", %{key: key} do
+      stop_supervised!(Store)
+      GovernedFixture.allow_writes(["agents"])
+      start_supervised!({Store, mode: :baseline, issuer: "other", target: host_id()})
+      assert Store.current() == {:error, :policy_incomplete}
+      refused(submit(key, body(@input)), 403, "execution_forbidden")
+      nothing_happened()
+    end
+
+    for mode <- [:standalone, :enrolled] do
+      @tag mode: mode
+      test "every wrong entry of the host gives that answer in the mode #{mode}", %{key: key} do
+        plain = refused(submit(key, body(@input), %{"scopes" => []}), 403, "execution_forbidden")
+        entry = {"macus", host_id(), "fixture.create", "1"}
+
+        for entries <- [
+              nil,
+              %{},
+              %{entry => []},
+              %{entry => ["builds"]},
+              %{entry => ["agents*"]},
+              %{put_elem(entry, 0, "opsmaru") => ["agents"]},
+              %{put_elem(entry, 1, "elsewhere") => ["agents"]},
+              %{put_elem(entry, 2, "fixture.delete") => ["agents"]},
+              %{put_elem(entry, 3, "2") => ["agents"]}
+            ] do
+          if entries,
+            do: Application.put_env(:exos, Governance, entries),
+            else: Application.delete_env(:exos, Governance)
+
+          assert refused(submit(key, body(@input)), 403, "execution_forbidden") == plain
+        end
+
+        # An entry for a create that the policy does not list.
+        GovernedFixture.allow_writes(["agents"])
+        grants(%{"grants" => [GovernedFixture.grant(%{"operations" => ["fixture.inspect"]})]})
+        assert refused(submit(key, body(@input)), 403, "execution_forbidden") == plain
+        nothing_happened()
+      end
+
+      @tag mode: mode
+      test "a project that only the policy has is refused in the mode #{mode}", %{key: key} do
+        grants(%{"grants" => [GovernedFixture.grant(%{"namespaces" => ["agents", "builds"]})]})
+        refused(submit(key, body(%{@input | "project" => "builds"})), 403, "execution_forbidden")
+        error = refused(submit(key, body(Map.delete(@input, "project"))), 400, "project_required")
+        assert error["projects"] == ["agents"]
+        nothing_happened()
+
+        GovernedFixture.allow_writes(["agents", "builds"])
+        id = submitted(key)
+        approve(key, id)
+        assert ended(id) == "succeeded"
+      end
     end
 
     test "an input that does not fit the contract or its size limit is refused", %{key: key} do
@@ -305,7 +378,9 @@ defmodule ExOS.Web.GovernedWriteTest do
           "project" => String.duplicate("a", 32)
       }
 
-      GovernedFixture.allow_writes(["agents", long["project"]])
+      open = GovernedFixture.grant(%{"namespaces" => ["agents", long["project"]]})
+      baseline(%{"grants" => [open]})
+      grants(%{"grants" => [open]})
 
       for input <- [
             %{},
@@ -341,7 +416,7 @@ defmodule ExOS.Web.GovernedWriteTest do
                  "code" => "project_required",
                  "message" => "name one of the projects",
                  "retryable" => false,
-                 "projects" => ["agents"],
+                 "projects" => ["agents", "builds"],
                  "more" => false
                }
              }
@@ -351,7 +426,6 @@ defmodule ExOS.Web.GovernedWriteTest do
       refute inspect(refusal) =~ "agents"
 
       # A project of another caller, or of this one for another operation, stays out.
-      GovernedFixture.allow_writes(["builds", "agents", "p10", "p11"])
       base = GovernedFixture.grant(%{"namespaces" => ["builds", "agents"]})
 
       other =
@@ -364,18 +438,25 @@ defmodule ExOS.Web.GovernedWriteTest do
       assert error["projects"] == ["agents", "builds"]
 
       refused(submit(key, body(unnamed), %{"principal" => "agent:x"}), 403, "execution_forbidden")
-      GovernedFixture.allow_writes(["p42"])
+
+      # Only what both documents have, and the entry of the host is not asked.
+      GovernedFixture.allow_writes(["builds"])
+      baseline(%{"grants" => [%{base | "namespaces" => ["agents", "p12"]}]})
+      grants(%{"grants" => [%{base | "namespaces" => ["agents"]}]})
+      error = refused(submit(key, body(unnamed)), 400, "project_required")
+      assert error["projects"] == ["agents"]
+      baseline(%{"grants" => [%{base | "namespaces" => ["p42"]}]})
       refused(submit(key, body(unnamed)), 403, "execution_forbidden")
       nothing_happened()
     end
 
     test "at most 32 names are given, in ascending order", %{key: key} do
       names = for n <- 10..42, do: "p#{n}"
-      grants(%{"grants" => [GovernedFixture.grant(%{"namespaces" => Enum.shuffle(names)})]})
       unnamed = Map.delete(@input, "project")
 
       for {count, more} <- [{33, true}, {32, false}] do
-        GovernedFixture.allow_writes(names |> Enum.take(count) |> Enum.reverse())
+        some = names |> Enum.take(count) |> Enum.shuffle()
+        grants(%{"grants" => [GovernedFixture.grant(%{"namespaces" => some})]})
         error = refused(submit(key, body(unnamed)), 400, "project_required")
         assert error["projects"] == Enum.take(names, 32) and error["more"] == more
       end
@@ -400,7 +481,9 @@ defmodule ExOS.Web.GovernedWriteTest do
       assert [%{"correlation_id" => ^id, "policy_reason" => "not_granted"} = denial] =
                entries("capability_denied")
 
-      assert %{"policy" => %{"baseline_revision" => 1}, "policy_layer" => "baseline"} = denial
+      {:ok, current} = Store.current()
+      %{"policy" => expected} = ExOS.Policy.evidence(current)
+      assert %{"policy" => ^expected, "policy_layer" => "baseline"} = denial
       assert [%{"execution_id" => ^id}] = entries("execution_not_submitted")
     end
 
@@ -441,8 +524,8 @@ defmodule ExOS.Web.GovernedWriteTest do
 
     test "if a permission goes away between the approval and the admission", %{key: key} do
       withdraw = [
-        fn -> Application.delete_env(:exos, Governance) end,
-        fn -> GovernedFixture.allow_writes(["builds"]) end,
+        fn -> baseline(%{"grants" => []}) end,
+        fn -> baseline(%{"grants" => [GovernedFixture.grant(%{"namespaces" => ["builds"]})]}) end,
         fn -> grants(%{"grants" => []}) end,
         fn -> grants(%{"approvers" => []}) end
       ]
@@ -461,19 +544,89 @@ defmodule ExOS.Web.GovernedWriteTest do
         assert_received {:planned, _}
         assert Repo.get!(Approval, id).intent_sequence == nil
         GovernedFixture.resolve_with(&{:ok, &1})
-        GovernedFixture.allow_writes(["agents"])
+        baseline()
         grants()
       end
     end
 
-    test "if the host entry or the operation goes away while it waits", %{key: key} do
-      # The host entry is not the approver's concern. The check for admission finds it.
+    test "if its project is closed before the admission, and the journal says by what", ctx do
+      %{key: key} = ctx
       id = submitted(key)
-      Application.delete_env(:exos, Governance)
+      GovernedFixture.allow_writes(["agents"])
+      baseline(%{"grants" => [GovernedFixture.grant(%{"namespaces" => ["builds"]})]})
+
+      # The approval ends the write in the same transaction, so no later answer counts.
+      assert decide(key, id, decision(id, "approve")) == {409, "plan_not_allowed"}
+      not_run(key, id, "not_permitted")
+
+      for again <- ["approve", "deny"],
+          do: assert(decide(key, id, decision(id, again)) == {409, "approval_closed"})
+
+      assert entries("approval_decided") == []
+      not_run(key, id, "not_permitted")
+      assert Enum.count(entries("execution_not_submitted"), &(&1["execution_id"] == id)) == 1
+
+      baseline()
+      id = submitted(key)
+
+      GovernedFixture.resolve_with(fn plan ->
+        baseline(%{"grants" => [GovernedFixture.grant(%{"namespaces" => ["builds"]})]})
+        {:ok, plan}
+      end)
+
       approve(key, id)
       not_run(key, id, "not_permitted")
-      GovernedFixture.allow_writes(["agents"])
+      {:ok, policy} = Store.current()
+      %{"policy" => closed} = ExOS.Policy.evidence(policy)
+      denied = List.last(entries("capability_denied"))
 
+      assert %{
+               "policy" => ^closed,
+               "policy_layer" => "baseline",
+               "policy_reason" => "not_granted"
+             } =
+               denied
+    end
+
+    for mode <- [:standalone, :enrolled] do
+      @tag mode: mode
+      test "if the host entry goes away in the mode #{mode}", %{key: key} do
+        # The host entry is not the approver's concern. The check for admission finds it.
+        id = submitted(key)
+        Application.delete_env(:exos, Governance)
+        approve(key, id)
+        not_run(key, id, "not_permitted")
+
+        for change <- [
+              fn -> Application.delete_env(:exos, Governance) end,
+              fn -> GovernedFixture.allow_writes(["builds"]) end
+            ] do
+          GovernedFixture.allow_writes(["agents"])
+          id = submitted(key)
+
+          GovernedFixture.resolve_with(fn plan ->
+            change.()
+            {:ok, plan}
+          end)
+
+          approve(key, id)
+          not_run(key, id, "not_permitted")
+          assert_received {:planned, _}
+          GovernedFixture.resolve_with(&{:ok, &1})
+        end
+
+        # Between the admission and the call.
+        GovernedFixture.allow_writes(["agents"])
+        id = submitted(key)
+        after_intent(fn -> Application.delete_env(:exos, Governance) end)
+        approve(key, id)
+        assert ended(id) == "not_submitted"
+        refute_received {:called, _, _}
+        assert %{"reason" => "not_permitted"} = status(key, id)
+      end
+    end
+
+    test "if the operation goes away while it waits", %{key: key} do
       # Without the operation nobody has the plan any more.
       id = submitted(key)
       Registry.withdraw("fixture.create")
@@ -592,7 +745,6 @@ defmodule ExOS.Web.GovernedWriteTest do
       end
 
       for {change, reason} <- [
-            {fn _ -> Application.delete_env(:exos, Governance) end, "not_permitted"},
             {fn _ -> Registry.withdraw("fixture.create") end, "not_permitted"},
             {&Process.sleep(max(&1 - now() + 1, 0)), "expired"},
             {fn _ -> fill.() end, "limit_exceeded"}
@@ -614,7 +766,6 @@ defmodule ExOS.Web.GovernedWriteTest do
         assert %{"reason" => ^reason} = shown = status(key, id)
         refute is_map_key(shown, "error")
         assert Repo.get!(Approval, id).current_state == "consumed"
-        GovernedFixture.allow_writes(["agents"])
         Registry.register(GovernedFixture.Write)
       end
 
@@ -1038,6 +1189,66 @@ defmodule ExOS.Web.GovernedWriteTest do
     refute log =~ "private-name"
   end
 
+  test "a project that closes between the admission and the call does not stop the write", ctx do
+    %{key: key} = ctx
+    id = submitted(key)
+    {:ok, current} = Store.current()
+    %{"policy" => first} = ExOS.Policy.evidence(current)
+
+    closing =
+      Task.async(fn ->
+        assert_receive :admitted, 10_000
+
+        try do
+          baseline(%{"grants" => []})
+        after
+          :ok = :sys.resume(Budget)
+        end
+      end)
+
+    # Holds the worker that calls the provider.
+    after_intent(fn ->
+      :ok = :sys.suspend(Budget)
+      send(closing.pid, :admitted)
+    end)
+
+    approve(key, id)
+    assert ended(id) == "succeeded"
+    assert {:ok, :activated} = Task.await(closing, 30_000)
+    assert_received {:called, _, @input}
+    refute_received {:called, _, _}
+    assert [%{"policy" => ^first}] = entries("capability_intent")
+    assert [%{"policy" => ^first, "code" => "ok"}] = entries("capability_outcome")
+    refused(submit(key, body(@input)), 403, "execution_forbidden")
+  end
+
+  test "an agent that the owner adds later creates only through the gateway of its entry", ctx do
+    %{key: key} = ctx
+    new = [%{"gateway" => "macus", "prefix" => "agent:"}]
+
+    baseline(%{
+      "grants" => [GovernedFixture.grant(%{"new_principals" => new})]
+    })
+
+    grants(%{
+      "grants" => [GovernedFixture.grant(%{"principals" => ["agent:claude", "agent:new"]})]
+    })
+
+    for {name, gateway, open?} <- [
+          {"agent:new", "macus", true},
+          {"agent:new", "opsmaru", false},
+          # A name in `principals` counts from every gateway of the seed.
+          {"agent:claude", "macus", true},
+          {"agent:claude", "opsmaru", true}
+        ] do
+      conn = submit(key, body(@input), %{"principal" => name, "gateway" => gateway})
+
+      if open?,
+        do: assert(%{"stage" => "awaiting_approval"} = json_response(conn, 202)),
+        else: refused(conn, 403, "execution_forbidden")
+    end
+  end
+
   test "a write of ExOS core still needs its exact input in the host configuration",
        %{key: key} do
     Registry.withdraw("fixture.create")
@@ -1081,15 +1292,9 @@ defmodule ExOS.Web.GovernedWriteTest do
     assert Capability.valid?(%{Create.descriptor() | operation_id: "incus.create"})
     assert {:error, :invalid_capability} = Registry.register(Create)
 
-    Application.put_env(:exos, Governance, %{
-      {"macus", host_id(), "incus_instance_create", "1"} => ["agents"]
-    })
-
     allowed = %{"grants" => [PolicyFixtures.grant()]}
 
-    {:ok, :activated} =
-      Store.activate(GovernedFixture.document("baseline", Map.put(allowed, "revision", 2)))
-
+    baseline(allowed)
     grants(allowed)
     {:ok, policy} = Store.current()
 
