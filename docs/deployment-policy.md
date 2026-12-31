@@ -52,15 +52,17 @@ A policy is one JSON object of at most 256 KiB in the format `exos-policy/1`. Th
 
 ### Who has to approve
 
-| `approval` | A governed write | A read |
+| `approval` | When the deployment policy requires approval | A read |
 | --- | --- | --- |
-| `always` | A person decides each time | Refused, because a read has no approval |
-| `normal` | A normal that the owner approved may decide, otherwise a person | Refused, as with `always` |
-| `restricted` | A person decides each time | Needs no approval |
+| `always` | Every request needs approval by a person | Refused, because a read has no approval |
+| `normal` | Every request needs approval, including writes that fit an approved normal | Refused, as with `always` |
+| `restricted` | Only for a restricted setting, a restricted device or a device with a host path | Refused if approval is required |
 
-**ExOS does not approve anything by a normal yet.** It accepts the value, and a person still decides on every write.
+**Every governed write still needs a recorded approval of its exact plan.** If every covering grant says `restricted` and the plan has none of the settings or devices listed above, the policy allows it without asking for approval. The dispatcher still checks for the recorded decision before sending the write.
 
-- **Every grant that covers a request has to say `normal`,** in the baseline and in the owner grants. If one of them has another value, a person decides.
+**Automatic approval by a normal is off.** ExOS accepts `normal`, and a person still decides on every governed write.
+
+- **For an owner-approved normal to decide a write,** every covering grant in both the baseline and the owner grants must say `normal`. If one of them has another value, a person decides.
 - **An owner grant with `normal`** has to fit inside the baseline, and every baseline grant that contains it has to say `normal`. Otherwise ExOS refuses the document and names the grant with the field `approval`.
 - **An owner grant with `restricted`** does not fit inside a baseline grant with `normal`, because it would open reads. One with `always` fits inside every value.
 - **Only a baseline and owner grants can have `normal`.** The documents of the modes `enrolled` and `standalone` name no owner who could set a normal, so ExOS refuses it there.
