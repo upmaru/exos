@@ -48,7 +48,7 @@ defmodule ExOS.Policy.Store do
   import Ecto.Query
 
   alias ExOS.Gateway.Keys
-  alias ExOS.{Journal, Lifecycle, Policy, Repo}
+  alias ExOS.{Journal, Lifecycle, Normals, Policy, Repo}
   alias ExOS.Journal.{Content, Writer}
 
   alias ExOS.Policy.{
@@ -396,7 +396,7 @@ defmodule ExOS.Policy.Store do
          true <- put(:mode, settings.mode),
          {:ok, settings} <- locate(settings),
          {:ok, %Installation{} = installation} <-
-           write(fn -> {:ok, select_installation(settings, clock())} end),
+           write(fn check -> {:ok, select_installation(settings, clock(), check)} end),
          evidence when not is_tuple(evidence) or elem(evidence, 1) != :enrollment_lost <-
            Continuity.check(settings, installation.id) do
       put(:usable, resumes?(settings, installation, evidence))
@@ -598,14 +598,14 @@ defmodule ExOS.Policy.Store do
   defp note({:refused, reason}),
     do: Logger.error("The delivered policy document is refused (#{reason})")
 
-  defp select_installation(settings, now) do
+  defp select_installation(settings, now, check) do
     identity = Map.take(settings, [:mode, :issuer, :target, :generation])
     open = Repo.one(from i in Installation, where: is_nil(i.ended_at))
 
     if open && Map.take(open, Map.keys(identity)) == identity do
       open
     else
-      if open, do: end_installation(open, now)
+      if open, do: end_installation(open, now, check)
 
       if settings.mode == :enrolled and generation_used?(settings) do
         :enrollment_ended
@@ -618,8 +618,13 @@ defmodule ExOS.Policy.Store do
   end
 
   # The selection and the entry of this transition commit together.
-  defp end_installation(open, now) do
+  defp end_installation(open, now, check) do
     {:ok, ended} = Lifecycle.transition_in_transaction(open, :system, "end")
+
+    if open.mode == :baseline do
+      :ok = Normals.withdraw_unless(fn _ -> false end, System.os_time(:millisecond), check)
+    end
+
     ended |> Ecto.Changeset.change(ended_at: now) |> Repo.update!()
   end
 
@@ -953,11 +958,15 @@ defmodule ExOS.Policy.Store do
 
     commit = fn change, checkpoint ->
       # The wait for the writer and the namespace entries can both take time.
-      with {:ok, previous} <- previous(state, document.kind),
+      step = between(checkpoint, check)
+
+      with {:ok, documents} <- previous(state, document.kind),
+           previous = Enum.find(documents, &(&1.kind == document.kind)),
            {:ok, _} <- store(state, document, bytes, signature, change, now),
            :ok <- check.(:full),
            {:ok, activation} = recorded <- record.(change),
-           :ok <- Namespaces.record(previous, document, activation, between(checkpoint, check)),
+           :ok <- Namespaces.record(previous, document, activation, step),
+           :ok <- withdraw(state, document, documents, activation, step),
            :ok <- recheck(activation, check),
            # The seed may have changed since the check before. This one is the last step.
            {:ok, _} <- located(state.settings),
@@ -984,12 +993,31 @@ defmodule ExOS.Policy.Store do
   defp recheck(_, check), do: check.(:full)
 
   # A previous installation of this host is not part of this change.
-  defp previous(_, :central), do: {:ok, nil}
+  defp previous(_, :central), do: {:ok, []}
+  defp previous(state, _), do: active_documents(state.settings, state.installation)
 
-  defp previous(state, kind) do
-    with {:ok, documents} <- active_documents(state.settings, state.installation),
-         do: {:ok, Enum.find(documents, &(&1.kind == kind))}
+  defp withdraw(_, _, _, nil, _), do: :ok
+
+  defp withdraw(%{settings: %{mode: :baseline}} = state, document, documents, activation, check) do
+    # Check the actual grant for this operation, even when the agent remains
+    # on the namespace's access list through a different operation.
+    layers = [document | Enum.reject(documents, &(&1.kind == document.kind))]
+
+    kept? =
+      case Policy.compose(:baseline, state.installation, layers) do
+        {:ok, policy} ->
+          fn normal ->
+            Policy.check_namespace(policy, normal, normal.operation, normal.namespace) == :ok
+          end
+
+        {:error, :policy_incomplete} ->
+          fn _ -> false end
+      end
+
+    Normals.withdraw_unless(kept?, activation.recorded_at, check)
   end
+
+  defp withdraw(_, _, _, _, _), do: :ok
 
   # A failed activation rolls its mark back too. The active policy stays only if the
   # mark can still be saved without it.

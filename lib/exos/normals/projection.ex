@@ -148,19 +148,64 @@ defmodule ExOS.Normals.Projection do
   """
   @spec restore(:verify | :rebuild) :: :ok
   def restore(mode) do
-    markers = Repo.all(from m in Marker, where: m.kind == "normal", order_by: m.sequence)
-    # The last marker of a key counts.
-    start = Map.new(markers, &{&1.key, resume(&1)})
+    histories(:all, fn -> :ok end)
+    |> Enum.flat_map(fn {_, history} -> history.normals end)
+    |> store(mode)
+  end
+
+  @doc """
+  Active revisions in the writer's transaction. Derive the set from the journal first.
+  An absent row must never let a normal survive a withdrawal and return on replay.
+  """
+  @spec checked_active((-> :ok)) :: [Normal.t()]
+  def checked_active(check!) do
+    active =
+      for {_, %{normals: [%Normal{current_state: "active"} = normal]}} <-
+            histories(:latest, check!),
+          into: %{},
+          do: {normal.set_sequence, normal}
+
+    {checked, missing} =
+      from(n in Normal, where: n.current_state == "active", order_by: n.set_sequence)
+      |> Repo.stream(max_rows: 64)
+      |> Enum.map_reduce(active, fn row, remaining ->
+        check!.()
+        {expected, rest} = Map.pop!(remaining, row.set_sequence)
+        verify!([row], [expected])
+        {row, rest}
+      end)
+
+    ensure!(map_size(missing) == 0)
+    checked
+  end
+
+  defp histories(mode, check!) do
+    # Later markers replace earlier ones for the same key.
+    start =
+      from(m in Marker, where: m.kind == "normal", order_by: m.sequence)
+      |> Repo.stream(max_rows: 64)
+      |> Enum.reduce(%{}, fn marker, acc ->
+        check!.()
+        Map.put(acc, marker.key, resume(marker))
+      end)
 
     from(e in Entry, where: e.kind == "normal", order_by: e.sequence)
     |> Repo.stream(max_rows: 64)
     |> Enum.reduce(start, fn entry, histories ->
+      check!.()
       key = Marker.normal(Journal.document(entry))
-      Map.put(histories, key, histories |> Map.get(key, @empty) |> follow(entry))
+      history = histories |> Map.get(key, @empty) |> follow(entry)
+      Map.put(histories, key, keep(history, mode))
     end)
-    |> Enum.flat_map(fn {_, history} -> history.normals end)
-    |> store(mode)
   end
+
+  # Activation needs only the revision number and any active row to follow the next entry.
+  defp keep(history, :all), do: history
+
+  defp keep(%{normals: [%{current_state: "active"} = active | _]} = history, :latest),
+    do: %{history | normals: [active]}
+
+  defp keep(history, :latest), do: %{history | normals: []}
 
   defp store(normals, mode) do
     if mode == :rebuild do

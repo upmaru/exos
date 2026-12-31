@@ -36,14 +36,12 @@ defmodule ExOS.Normals do
   @doc "The whole document of a revision, as it was set."
   @spec document(Normal.t()) :: Document.t()
   def document(%Normal{} = normal) do
-    key =
-      Map.new(
-        ~w(gateway principal target namespace operation)a,
-        &{"#{&1}", Map.fetch!(normal, &1)}
-      )
-
     limits = %{"instance" => normal.instance, "namespace_total" => normal.namespace_total}
-    Document.new(key, normal.revision, limits)
+    Document.new(key(normal), normal.revision, limits)
+  end
+
+  defp key(normal) do
+    Map.new(~w(gateway principal target namespace operation)a, &{"#{&1}", Map.fetch!(normal, &1)})
   end
 
   @doc """
@@ -74,13 +72,45 @@ defmodule ExOS.Normals do
     history = Projection.checked(key)
 
     case seen(history, change.base_revision) do
-      {:ok, %Normal{revision: revision} = active} ->
-        ended = key |> Map.take(~w(gateway principal operation)) |> Map.put("revision", revision)
-        record(history, active, key, Map.put(ended, "event", "withdrawn"), change)
-
-      _ ->
-        {:error, :normal_changed}
+      {:ok, %Normal{} = active} -> withdraw(history, active, change)
+      _ -> {:error, :normal_changed}
     end
+  end
+
+  @doc """
+  Ends normals whose grant has gone, inside the policy writer's transaction.
+  A failed check or withdrawal aborts the entire activation.
+  """
+  @spec withdraw_unless((Normal.t() -> boolean()), integer(), (-> :ok | {:error, term()})) :: :ok
+  def withdraw_unless(kept?, now, check) do
+    check! = fn ->
+      case check.() do
+        :ok -> :ok
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end
+
+    Enum.each(Projection.checked_active(check!), fn active ->
+      check!.()
+
+      unless kept?.(active) do
+        history = %{revision: active.revision, normals: [active]}
+
+        case withdraw(history, active, %{by: :system, now: now}) do
+          {:ok, _} -> :ok
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end
+    end)
+  end
+
+  defp withdraw(history, active, change) do
+    key = key(active)
+
+    ended =
+      key |> Map.take(~w(gateway principal operation)) |> Map.put("revision", active.revision)
+
+    record(history, active, key, Map.put(ended, "event", "withdrawn"), change)
   end
 
   defp seen(history, base) do
