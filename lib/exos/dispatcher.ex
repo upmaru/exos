@@ -204,15 +204,16 @@ defmodule ExOS.Dispatcher do
         {:error, :unavailable} ->
           unavailable(action, caller, operation_id, version, input, receipt)
 
+        # Without a policy store all governed dispatch is disabled.
+        {:error, {:policy, :unavailable, %{"policy_reason" => "policy_unconfigured"}} = reason} ->
+          refusal(action, reason)
+
         # With no bindings at all the registry can report a stopped policy
-        # before seeing the approval. Apply the same proof as for a closed namespace.
-        {:error, {:policy, :unavailable, _} = reason}
+        # before seeing the approval. Only baseline mode can check the proof
+        # without a host entry. All other modes must mask the refusal.
+        {:error, {:policy, :unavailable, _}}
         when is_nil(receipt) and action not in [:preview, {:execute, nil}] ->
-          if Store.mode() == :baseline do
-            unavailable(action, caller, operation_id, version, input, receipt)
-          else
-            refusal(action, reason)
-          end
+          unavailable(action, caller, operation_id, version, input, receipt)
 
         {:error, reason} ->
           refusal(action, reason)

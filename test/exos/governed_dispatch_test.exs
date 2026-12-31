@@ -660,6 +660,45 @@ defmodule ExOS.GovernedDispatchTest do
     end
   end
 
+  defp assert_opaque_with_or_without_host_entry do
+    id = ExOS.UUIDv7.generate()
+
+    for configured <- [false, true] do
+      if configured,
+        do: GovernedFixture.allow_writes(["agents"]),
+        else: Application.delete_env(:exos, Governance)
+
+      assert {:error, %{code: :approval_required, correlation_id: correlation}} = create(id)
+
+      assert %{"correlation_id" => ^correlation, "code" => "approval_required"} =
+               denied = denial()
+
+      refute Map.has_key?(denied, "policy_reason")
+      refute Map.has_key?(denied, "policy_layer")
+      refute Map.has_key?(denied, "policy")
+    end
+
+    assert entries("capability_intent") == []
+    refute_received {:planned, _}
+    refute_received {:called, _, _}
+  end
+
+  test "an expired standalone policy stays opaque without proof of approval" do
+    start(mode: :standalone, issuer: "operator", target: target())
+    expires = System.os_time(:millisecond) + @hour
+    document = GovernedFixture.document("standalone", %{"expires_at" => expires})
+    assert {:ok, :activated} = Store.activate(document)
+    id = approved()
+    shift(@hour)
+    assert {:error, :policy_not_valid} = Store.current()
+    assert_opaque_with_or_without_host_entry()
+    assert {:error, %{code: :unavailable}} = create(id)
+    assert %{"policy_reason" => "policy_not_valid"} = denial()
+    assert Repo.get!(Approval, id).current_state == "approved"
+    refute_received {:planned, _}
+    refute_received {:called, _, _}
+  end
+
   test "an enrolled host refuses an approved call until a required refresh succeeds" do
     {public, private} = keypair()
 
@@ -696,6 +735,7 @@ defmodule ExOS.GovernedDispatchTest do
 
     # The authority names a revision this host does not have.
     assert {:error, :policy_superseded} = confirm.(2, digest)
+    assert_opaque_with_or_without_host_entry()
     assert {:error, %{code: :unavailable}} = create(id)
     assert %{"policy_reason" => reason} = refused = denial()
     assert reason == Atom.to_string(elem(Store.current(), 1))
