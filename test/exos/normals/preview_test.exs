@@ -274,8 +274,11 @@ defmodule ExOS.Normals.PreviewTest do
       owner = %{"principal" => "owner", "scopes" => ["journal.read"]}
       agent = %{"principal" => "agent:claude", "scopes" => ["executions.read", "journal.read"]}
 
+      # Start immediately before the denial, even after many policy changes.
+      path = "/journal?after=#{denial.sequence - 1}"
+
       journal = fn claims ->
-        json_response(signed(ctx.key, "GET", "/journal?after=0", nil, claims), 200)["entries"]
+        json_response(signed(ctx.key, "GET", path, nil, claims), 200)["entries"]
       end
 
       assert Enum.any?(journal.(owner), fn entry ->
@@ -284,7 +287,15 @@ defmodule ExOS.Normals.PreviewTest do
              end)
 
       own = journal.(agent)
-      assert Jason.encode!(own) =~ id
+
+      assert [
+               %{
+                 "kind" => "execution_not_submitted",
+                 "metadata" => %{"execution_id" => ^id, "reason" => "capacity_exceeded"} = outcome
+               }
+             ] = own
+
+      refute Map.has_key?(outcome, "capacity")
       refute Enum.any?(own, &(&1["sequence"] == denial.sequence))
       events = feed(ctx.key, "agent:claude", ["executions.read"]) |> Enum.map(&elem(&1, 1))
 
