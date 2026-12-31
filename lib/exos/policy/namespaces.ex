@@ -26,20 +26,31 @@ defmodule ExOS.Policy.Namespaces do
     |> Enum.uniq()
     |> Enum.sort()
     |> each(check, fn target ->
-      old = index(before, target, document.kind)
-      new = index(after_grants, target, document.kind)
-      entries(activation, target, old, new, check)
+      with {:ok, old} <- index(before, target, document.kind, check),
+           {:ok, new} <- index(after_grants, target, document.kind, check),
+           do: entries(activation, target, old, new, check)
     end)
   end
 
-  defp index(grants, target, kind) do
-    for grant <- grants,
-        target in grant.targets,
-        value = value(grant, kind),
-        name <- grant.namespaces,
-        reduce: %{} do
-      acc -> Map.update(acc, name, value, &combine(&1, value))
-    end
+  # Many grants can name the same pair. Check before merging each grant's
+  # principals, even when the final comparison needs only one entry.
+  defp index(grants, target, kind, check) do
+    grants
+    |> Stream.filter(&(target in &1.targets))
+    |> Enum.reduce_while({:ok, %{}}, fn grant, {:ok, names} ->
+      case check.() do
+        :ok -> {:cont, {:ok, include_grant(names, grant, kind)}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp include_grant(names, grant, kind) do
+    value = value(grant, kind)
+
+    Enum.reduce(grant.namespaces, names, fn name, acc ->
+      Map.update(acc, name, value, &combine(&1, value))
+    end)
   end
 
   defp value(%{operations: []}, :owner_grants), do: MapSet.new()

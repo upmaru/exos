@@ -169,28 +169,93 @@ defmodule ExOS.Policy.ActivationTest do
     assert {:ok, _} = Journal.verify_chain()
   end
 
+  defp record_changes(previous, current, check) do
+    attrs = %{
+      kind: "policy",
+      target: @host,
+      principal: if(current.kind == :owner_grants, do: "owner", else: "system:exos"),
+      metadata: %{"event" => Atom.to_string(current.kind)}
+    }
+
+    with {:ok, activation} <- Journal.append_in_transaction(attrs, System.os_time(:millisecond)),
+         :ok <- Namespaces.record(previous, current, activation, check),
+         do: {:ok, activation}
+  end
+
+  test "indexing either revision checks between grants even for a single overlapping pair" do
+    grants =
+      for i <- 1..12 do
+        grant(%{
+          "id" => "access-#{i}",
+          "principals" => ["agent:#{i}"],
+          "targets" => ["one"],
+          "namespaces" => ["api"]
+        })
+      end
+
+    many = document("owner_grants", %{"grants" => grants})
+    empty = document("owner_grants", %{"grants" => []})
+
+    for {before, current} <- [{empty, many}, {many, empty}] do
+      calls = :atomics.new(1, [])
+
+      # Checking only the target and namespace would finish in two calls.
+      check = fn ->
+        if :atomics.add_get(calls, 1, 1) >= 4, do: {:error, :assertion_expired}, else: :ok
+      end
+
+      assert {:error, :assertion_expired} =
+               Writer.run(fn -> record_changes(before, current, check) end)
+
+      assert :atomics.get(calls, 1) == 4
+      assert entries() == []
+    end
+  end
+
+  test "losing the writer's caller after one insert rolls back and releases the writer" do
+    grant = open_grant(%{"targets" => @targets, "namespaces" => ["api"]})
+    current = document("baseline", %{"target" => @host, "grants" => [grant]})
+    parent = self()
+    ref = make_ref()
+
+    count =
+      on_change(fn ->
+        send(parent, {ref, self()})
+
+        receive do
+          ^ref -> :ok
+        after
+          5_000 -> :timeout
+        end
+      end)
+
+    caller = Task.async(fn -> Writer.run(&record_changes(nil, current, &1)) end)
+    assert_receive {^ref, writer}, 5_000
+    Task.shutdown(caller, :brutal_kill)
+    send(writer, ref)
+    assert {:ok, []} = Writer.run(fn -> {:ok, entries()} end)
+    assert Process.whereis(Writer) == writer
+    assert count.() == 1
+    assert {:ok, :activated} = baseline(1, ["api"])
+    assert {:ok, _} = Journal.verify_chain()
+  end
+
+  test "a baseline names namespaces even when a grant lists no operations" do
+    grant = open_grant(%{"targets" => ["one"], "namespaces" => ["api"], "operations" => []})
+    assert {:ok, :activated} = Store.activate(bytes("baseline", 1, [grant]))
+    assert changes() == [{"one", "api", "namespace_opened"}]
+  end
+
   test "the writer stops a comparison when the original commit deadline passes" do
     names = for i <- 1..16, do: "sample-#{i}"
     grant = open_grant(%{"targets" => @targets, "namespaces" => names})
     baseline = document("baseline", %{"target" => @host, "grants" => [grant]})
 
-    attrs = %{
-      kind: "policy",
-      target: @host,
-      principal: "system:exos",
-      metadata: %{"event" => "baseline"}
-    }
-
     # Leave time for a busy runner to start the job and insert the first pair.
     # A pause after that insert crosses the 2.5 s commit deadline.
     count = on_change(fn -> Process.sleep(2_550) end)
 
-    job = fn check ->
-      with {:ok, activation} <- Journal.append_in_transaction(attrs, System.os_time(:millisecond)),
-           :ok <- Namespaces.record(nil, baseline, activation, check),
-           do: {:ok, activation}
-    end
-
+    job = &record_changes(nil, baseline, &1)
     assert {:error, :journal_unavailable} = Writer.run(job, start_within: 1_500, timeout: 3_500)
     assert count.() == 1
     assert entries() == []
