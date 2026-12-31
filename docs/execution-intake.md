@@ -360,7 +360,7 @@ The caller can read the receipt and events of these executions with `executions.
 
 ### What the provider gets
 
-A write of a provider is open under the same rules, with its own ID in the grants and in a host's entry. Every operation of a provider that is not marked as a read is a governed write. Its contract [declares the field](provider-protocol.md#the-namespace) that names its project. It is there only while [its provider is active](provider-protocol.md#activation-in-core) for the target.
+A write of a provider follows the same rules. The grants name its operation ID. Only in `standalone` and `enrolled` must the host's entry name it too. Every operation of a provider that is not marked as a read is a governed write. Its contract [declares the field](provider-protocol.md#the-namespace) that names its project. It is there only while [its provider is active](provider-protocol.md#activation-in-core) for the target.
 
 ExOS sends the approved plan once, after the intent is in the journal. In between it checks again that the same provider is active with the same generation, and that the scopes, the approval and a host's entry that the mode needs still hold. The policy was checked for the last time [when the intent was recorded](deployment-policy.md#at-admission). One that activates after that does not stop this write. The provider has 60 seconds to start the work and starts nothing later.
 

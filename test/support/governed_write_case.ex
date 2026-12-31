@@ -78,7 +78,8 @@ defmodule ExOS.GovernedWriteCase do
   defp open(:enrolled) do
     GovernedFixture.allow_writes(["agents"])
     {public, private} = keypair()
-    :persistent_term.put({__MODULE__, :authority}, private)
+    # Only the enrolled test signs these documents. Its key dies with the test process.
+    Process.put({__MODULE__, :authority}, private)
     options = [mode: :enrolled, issuer: "macus", target: host_id(), generation: 3]
     start_supervised!({Store, [keys: %{"k1" => public}] ++ options})
   end
@@ -131,7 +132,7 @@ defmodule ExOS.GovernedWriteCase do
 
   # The authority signs its document, and that it is still the current one.
   defp central(bytes) do
-    private = :persistent_term.get({__MODULE__, :authority})
+    private = Process.get({__MODULE__, :authority})
     {:ok, signature} = MLDSA65.sign(private, Authority.policy_message(bytes))
     {:ok, :activated} = Store.activate(bytes, %{key_id: "k1", signature: signature})
     {:ok, document} = Document.parse(bytes)

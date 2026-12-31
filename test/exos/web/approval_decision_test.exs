@@ -612,7 +612,7 @@ defmodule ExOS.Web.ApprovalDecisionTest do
 
   test "after a restart of ExOS a first decision is too late, and nothing ran", %{key: key} do
     names = [approver(["deputy", "owner"], ["agents"]), approver(["builder"], ["builds"])]
-    baseline(%{"approvers" => names})
+    provisioned(%{"approvers" => names})
     policy([], [], %{"approvers" => names})
     [id, denied] = for _ <- 1..2, do: submitted(key, @input)
     assert decide(key, denied, decision(denied, "deny"), as("deputy")) == {:ok, "deny"}
