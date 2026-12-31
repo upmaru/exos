@@ -204,6 +204,16 @@ defmodule ExOS.Dispatcher do
         {:error, :unavailable} ->
           unavailable(action, caller, operation_id, version, input, receipt)
 
+        # With no bindings at all the registry can report a stopped policy
+        # before seeing the approval. Apply the same proof as for a closed namespace.
+        {:error, {:policy, :unavailable, _} = reason}
+        when is_nil(receipt) and action not in [:preview, {:execute, nil}] ->
+          if Store.mode() == :baseline do
+            unavailable(action, caller, operation_id, version, input, receipt)
+          else
+            refusal(action, reason)
+          end
+
         {:error, reason} ->
           refusal(action, reason)
       end

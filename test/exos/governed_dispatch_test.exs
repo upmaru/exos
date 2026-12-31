@@ -111,15 +111,15 @@ defmodule ExOS.GovernedDispatchTest do
     :ok
   end
 
-  defp expire_builds_baseline do
-    baseline()
-    other = GovernedFixture.grant(%{"namespaces" => ["builds"]})
+  defp expire_baseline(projects) do
+    grants = for project <- projects, do: GovernedFixture.grant(%{"namespaces" => [project]})
     expires = System.os_time(:millisecond) + @hour
-    fields = %{"revision" => 2, "grants" => [other], "expires_at" => expires}
+    fields = %{"revision" => 2, "grants" => grants, "expires_at" => expires}
     assert {:ok, :activated} = Store.activate(GovernedFixture.document("baseline", fields))
     shift(@hour)
     assert {:error, :policy_not_valid} = Store.current()
-    assert Capability.Policy.bindings(@agent, Write.descriptor()) == [%{"project" => "builds"}]
+    bindings = for project <- projects, do: %{"project" => project}
+    assert Capability.Policy.bindings(@agent, Write.descriptor()) == bindings
   end
 
   defp standalone(issuer \\ "operator") do
@@ -360,7 +360,8 @@ defmodule ExOS.GovernedDispatchTest do
     end
 
     test "an expired baseline gives the same reason inside and outside its stored namespaces" do
-      expire_builds_baseline()
+      baseline()
+      expire_baseline(["builds"])
 
       for project <- ["builds", "agents"] do
         input = %{@input | "project" => project}
@@ -383,25 +384,36 @@ defmodule ExOS.GovernedDispatchTest do
       refute_received {:called, _, _}
     end
 
-    test "an expired baseline stays opaque without scope or a valid approval" do
-      expire_builds_baseline()
-      unscoped = %{@agent | scopes: ["incus.read"]}
+    for projects <- [[], ["builds"]] do
+      test "an expired baseline listing #{inspect(projects)} checks scope and approval first" do
+        baseline()
+        id = approved()
+        expire_baseline(unquote(projects))
+        unscoped = %{@agent | scopes: ["incus.read"]}
 
-      assert {:error, %{code: :unavailable}} =
-               Dispatcher.dry_run(unscoped, "fixture.create", "1", @input)
+        assert {:error, %{code: :unavailable}} =
+                 Dispatcher.dry_run(unscoped, "fixture.create", "1", @input)
 
-      assert {:error, %{code: :approval_required}} = create(ExOS.UUIDv7.generate())
-      assert length(entries("capability_denied")) == 2
+        assert {:error, %{code: :approval_required}} = create(ExOS.UUIDv7.generate())
+        assert length(entries("capability_denied")) == 2
 
-      for denied <- entries("capability_denied") do
-        refute Map.has_key?(denied, "policy_reason")
-        refute Map.has_key?(denied, "policy_layer")
-        refute Map.has_key?(denied, "policy")
+        for denied <- entries("capability_denied") do
+          refute Map.has_key?(denied, "policy_reason")
+          refute Map.has_key?(denied, "policy_layer")
+          refute Map.has_key?(denied, "policy")
+        end
+
+        assert {:error, %{code: :unavailable, correlation_id: correlation}} = create(id)
+
+        assert %{"correlation_id" => ^correlation, "policy_reason" => "policy_not_valid"} =
+                 denial()
+
+        assert Repo.get!(Approval, id).current_state == "approved"
+        assert length(entries("capability_denied")) == 3
+        assert entries("capability_intent") == []
+        refute_received {:planned, _}
+        refute_received {:called, _, _}
       end
-
-      assert entries("capability_intent") == []
-      refute_received {:planned, _}
-      refute_received {:called, _, _}
     end
 
     test "closure before the first recorded plan names the baseline even without any grants" do
