@@ -409,12 +409,14 @@ defmodule ExOS.Normals.PreviewTest do
       refute_received {:submitted, _, _}
     end
 
-    test "a running create holds its place through replay until it finishes", ctx do
+    test "a running create keeps its reservation through restart and replay", ctx do
       last = put_in(@report, ["namespaces", "agents", "disk_bytes"], @disk * 4)
       script(ctx.provider, :usage, fn -> {200, last} end)
       id = asks(ctx)
       approve(ctx.key, id)
       reaches(id, "running", native())
+      stop_follower()
+      restart()
       assert {:ok, _} = Replay.rebuild()
       assert %{"reason" => "capacity_exceeded"} = json_response(submit(ctx.key, create()), 202)
 
@@ -422,6 +424,7 @@ defmodule ExOS.Normals.PreviewTest do
                entries("capability_denied")
 
       progress(ctx.provider, id, completed("failed"))
+      start_follower(ctx.provider.root)
       reaches(id, "failed")
       assert asks(ctx)
     end
