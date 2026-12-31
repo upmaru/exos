@@ -29,7 +29,7 @@ defmodule ExOS.Executions.Execution do
   end
 
   # Why a step never started. A submitter gets no more precise cause than this.
-  @reasons ~w(approval_denied expired not_permitted plan_refused provider_refused provider_unavailable limit_exceeded refusal_limit restarted)
+  @reasons ~w(approval_denied capacity_exceeded expired not_permitted plan_refused provider_refused provider_unavailable limit_exceeded refusal_limit restarted)
 
   @doc "The states of an execution that nothing has started yet."
   defguard is_unstarted(state) when state in ["recorded", "awaiting_approval"]

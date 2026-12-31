@@ -16,7 +16,8 @@ defmodule ExOS.Web.GovernedWriteTest do
 
   alias ExOS.Capability.{Approval, Approvals, Audit, Budget, Governance, Registry}
   alias ExOS.Executions.{Execution, Pending}
-  alias ExOS.Journal.{Entry, Replay}
+  alias ExOS.Journal.{Entry, Replay, Writer}
+  alias ExOS.Normals.Reservations
   alias ExOS.Policy.Store
 
   defmodule CoreWrite do
@@ -153,6 +154,18 @@ defmodule ExOS.Web.GovernedWriteTest do
       assert ended(first) == "succeeded"
       assert_received {:called, %{correlation_id: ^first}, _}
       refute_received {:called, _, _}
+    end
+
+    test "a governed module write does not reserve provider capacity", %{key: key} do
+      {:ok, before} = Reservations.watermark()
+      id = submitted(key)
+      approve(key, id)
+      assert ended(id) == "succeeded"
+
+      assert {:ok, %{"agents" => %{"instances" => 0}}} =
+               Writer.run(fn ->
+                 Reservations.totals(before, host_id(), ["agents"], :providers)
+               end)
     end
 
     test "leaves its plan and policy in the journal, and names only sealed", %{key: key} do

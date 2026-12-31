@@ -51,6 +51,7 @@ With `not_submitted`, and only then, a `reason` stands beside the `stage`, in th
 | Reason | Meaning |
 | --- | --- |
 | `approval_denied` | An approver denied it |
+| `capacity_exceeded` | The create exceeds the [capacity of the target](#capacity-of-a-target). Only an operator sees the amounts in the journal |
 | `expired` | Nobody decided in time, or it was too late to start |
 | `not_permitted` | A scope, the policy, the host's entry in a mode that needs one, or the approval did not allow it. ExOS does not say which. An operator finds the cause in the journal under the execution ID |
 | `plan_refused` | The provider answered that it cannot do this |
@@ -361,6 +362,14 @@ After an approval ExOS checks the scopes, the policy, the approval and, in a mod
 A write that ended never starts again, and a [repeated submission](#repeat-a-submission) returns its end. To try again, submit it under a new dispatch ID, which needs a new approval.
 
 The caller can read the receipt and events of these executions with `executions.read` alone, also after the policy stops naming them. A write that still waits at that moment never starts. It ends as `not_submitted`, at the latest when its time runs out, even if somebody approves it.
+
+### Capacity of a target
+
+A baseline can set a memory and disk limit for each target. ExOS counts every namespace that the **current baseline** grants on that target, including those that no owner grant names. Removing the last baseline grant for a namespace removes both its reported usage and its outstanding reservations from this calculation. The instances there can still use host resources. Check them separately before lowering the space kept free.
+
+Planning and the first usage read share one timeout. A missing or incomplete report can leave the question without a comparison. If a comparison becomes stale before ExOS can record it, the request ends with `provider_unavailable`. After an approval, ExOS always needs a fresh, complete report for a capped target. It counts running memory, disk for all instances and any creates still outstanding when the read began.
+
+On a baseline target, admission records a create's three known amounts even before a capacity is set. This lets a new limit account for running and indeterminate creates. If a prior amount is unknown, ExOS refuses the new create with `not_permitted`. An operator can look up the `capability_denied` entry by the new execution ID in the journal. The reason `reservation_unknown` gives the earlier intent's sequence in `reservation_intent`. Check that operation's receipt. The reservation counts until its outcome is definite. A reason of `reservation_unavailable` means the journal could not establish the outstanding reservations.
 
 ### What the provider gets
 
