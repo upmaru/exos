@@ -560,6 +560,21 @@ defmodule ExOS.GovernedDispatchTest do
   end
 
   describe "without a usable policy" do
+    test "a missing policy mode never enables host entries for a governed write" do
+      GovernedFixture.allow_writes(["agents"])
+      assert Store.mode() == nil
+      assert Capability.Policy.bindings(@agent, Write.descriptor()) == []
+
+      refute Capability.Policy.requester_granted?(@agent, Write.descriptor(), %{
+               "project" => "agents"
+             })
+
+      assert {:error, %{code: :unavailable}} = propose()
+      assert %{"policy_reason" => "policy_unconfigured"} = denial()
+      refute_received {:planned, _}
+      refute_received {:called, _, _}
+    end
+
     test "a missing scope hides the policy failure, including from a call with an approval" do
       caller = %{@agent | scopes: ["incus.read"]}
       id = ExOS.UUIDv7.generate()

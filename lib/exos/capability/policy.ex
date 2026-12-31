@@ -5,8 +5,8 @@ defmodule ExOS.Capability.Policy do
 
   A governed write is open in namespaces, for everybody that the deployment policy names.
   In the mode `baseline` they come from the active baseline, and nothing in the host
-  configuration counts. In the other modes the host has an entry for a gateway, target,
-  operation, contract version and namespace.
+  configuration counts. In `standalone` and `enrolled`, the host has an entry for a
+  gateway, target, operation, contract version and namespace.
   """
 
   alias ExOS.{Capability, Dispatcher, Policy}
@@ -76,7 +76,8 @@ defmodule ExOS.Capability.Policy do
     end
   end
 
-  defp namespaces(_, %{gateway: gateway, target: target}, descriptor, _) do
+  defp namespaces(mode, %{gateway: gateway, target: target}, descriptor, _)
+       when mode in [:standalone, :enrolled] do
     key = {gateway, target, descriptor.operation_id, descriptor.contract_version}
 
     case Application.get_env(:exos, Governance, %{}) do
@@ -84,6 +85,9 @@ defmodule ExOS.Capability.Policy do
       _ -> []
     end
   end
+
+  # A missing or restarting store does not select a host policy.
+  defp namespaces(_, _, _, _), do: []
 
   defp host_bindings(caller, descriptor, source) do
     with {:ok, identity} <- identity(caller),

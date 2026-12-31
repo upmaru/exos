@@ -1210,6 +1210,54 @@ defmodule ExOS.Web.GovernedWriteTest do
     refute log =~ "private-name"
   end
 
+  test "a host entry cannot replace the missing policy mode after admission", %{key: key} do
+    GovernedFixture.allow_writes(["agents"])
+    id = submitted(key)
+    test = self()
+
+    after_intent(fn ->
+      :ok = :sys.suspend(Budget)
+      send(test, :admitted)
+    end)
+
+    try do
+      approve(key, id)
+      assert_receive :admitted, 10_000
+      stop_supervised!(Store)
+      assert Store.mode() == nil
+    after
+      :ok = :sys.resume(Budget)
+    end
+
+    assert ended(id) == "not_submitted"
+    assert [%{"execution_id" => ^id}] = entries("capability_intent")
+
+    assert [%{"execution_id" => ^id, "submitted" => false, "reason" => "not_permitted"}] =
+             entries("capability_outcome")
+
+    refute_received {:called, _, _}
+    assert {:ok, _} = Replay.verify()
+  end
+
+  test "a local dispatch cannot replan a recorded execution's approval", %{key: key} do
+    id = submitted(key)
+    record_approval(id)
+    agent = %{gateway: "macus", principal: "agent:claude", target: host_id(), scopes: @submit}
+
+    assert {:error, %{code: :approval_required}} =
+             Dispatcher.dispatch(agent, "fixture.create", "1", @input, id)
+
+    refute_received {:planned, _}
+    refute_received {:called, _, _}
+    assert entries("capability_intent") == []
+    assert Repo.get!(Approval, id).current_state == "approved"
+
+    approve(key, id)
+    assert ended(id) == "succeeded"
+    assert_received {:called, _, @input}
+    refute_received {:called, _, _}
+  end
+
   test "a project that closes between the admission and the call does not stop the write", ctx do
     %{key: key} = ctx
     id = submitted(key)
