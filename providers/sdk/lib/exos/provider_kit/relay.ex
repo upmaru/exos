@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.Relay do
+defmodule ExOS.ProviderKit.Relay do
   @moduledoc """
   Stands between the client and the workload library on an upgraded connection, and reports
   its opening, its closing and the parts of a terminal.
@@ -20,8 +20,8 @@ defmodule ExOS.Provider.Relay do
   The relay ends the connection itself with one of these reasons:
 
     * `reader_key_withdrawn`, unless the connection only reports
-    * `provider_stopped`, which `ExOS.Provider.Drain` asks for
-    * the reason that the provider gives to `ExOS.Provider.Server.close/3`
+    * `provider_stopped`, which `ExOS.ProviderKit.Drain` asks for
+    * the reason that the provider gives to `ExOS.ProviderKit.Server.close/3`
 
   Otherwise it is `client_closed` if the client ended first and there was nothing more for it
   after that, and `backend_closed` if not. Nobody can tell this for sure. It is `output_lost`
@@ -29,7 +29,7 @@ defmodule ExOS.Provider.Relay do
   library's process crashed.
   """
   require Logger
-  alias ExOS.Provider.{Body, Frames, Outcomes, Seal, Terminal}
+  alias ExOS.ProviderKit.{Body, Frames, Outcomes, Seal, Terminal}
 
   @connect_ms 5_000
   @read_bytes 65_536
@@ -144,7 +144,7 @@ defmodule ExOS.Provider.Relay do
     }
 
     :ok = open(state)
-    # As in `ExOS.Provider.Recorder`: it is registered before it looks.
+    # As in `ExOS.ProviderKit.Recorder`: it is registered before it looks.
     if Registry.meta(info.open, :stopping) == {:ok, true}, do: send(self(), :exos_stop)
     if state.reader == nil, do: send(self(), {:exos_reader, nil})
     send(connection, {self(), :ready})

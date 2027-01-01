@@ -1,14 +1,14 @@
-defmodule ExOS.Provider.SubmissionTest do
+defmodule ExOS.ProviderKit.SubmissionTest do
   use ExUnit.Case, async: true
-  import ExOS.Provider.Fixture
-  alias ExOS.Provider.{Bundle, Digest, Receipts, Server}
+  import ExOS.ProviderKit.Fixture
+  alias ExOS.ProviderKit.{Bundle, Digest, Receipts, Server}
 
   @id Receipts.id("exec-1", "step-1")
 
   defmodule DigestHandler do
     @moduledoc "The name in the plan says how its digest ends."
-    @behaviour ExOS.Provider.Handler
-    alias ExOS.Provider.TestHandler
+    @behaviour ExOS.ProviderKit.Handler
+    alias ExOS.ProviderKit.TestHandler
 
     @impl true
     def digest(_, %{"name" => "crash"}), do: raise("no digest")
@@ -219,7 +219,7 @@ defmodule ExOS.Provider.SubmissionTest do
     assert_receive {:submitter, submitter}, 2_000
     :gen_tcp.close(client)
     # The provider has noticed that its caller is gone.
-    listener = Module.concat(provider.name, ExOS.Provider.Listener)
+    listener = Module.concat(provider.name, ExOS.ProviderKit.Listener)
     eventually(fn -> :ranch.procs(listener, :connections) == [] end)
     assert stage(receipt(provider, @id)) == "claimed"
     send(submitter, :go)

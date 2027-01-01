@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.Context do
+defmodule ExOS.ProviderKit.Context do
   @moduledoc """
   What a handler knows about the request it serves.
 

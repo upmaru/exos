@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.Upload do
+defmodule ExOS.ProviderKit.Upload do
   @moduledoc """
   Verifies the body of every routed request before any handler of the provider starts.
 
@@ -25,14 +25,14 @@ defmodule ExOS.Provider.Upload do
   and the rest of the body is not wanted. If the connection ends before the body does, there
   is nobody to answer. No handler starts in any of these cases.
 
-  If the Cowboy option `:exos_outcomes` names an `ExOS.Provider.Outcomes`, every routed
+  If the Cowboy option `:exos_outcomes` names an `ExOS.ProviderKit.Outcomes`, every routed
   request also needs an admission, or it is refused with `403 admission_required`. One that
   changes something is refused with `503 reader_key_unavailable` while ExOS has given no
   reader key, and with `503 storage_low` while outcomes cannot be written. So is every
   upgrade, unless the provider's `:reports_only` says that the client can only listen. Both
   are checked before the body and again before the handler starts.
 
-  When the handler starts, the command `{:exos_started, body}` tells `ExOS.Provider.Recorder`
+  When the handler starts, the command `{:exos_started, body}` tells `ExOS.ProviderKit.Recorder`
   so, which reports the outcomes and always stands in front.
 
   The Cowboy option `:exos_uploads` has the directory for the files, the most bytes that all
@@ -46,7 +46,7 @@ defmodule ExOS.Provider.Upload do
   @behaviour :cowboy_stream
 
   require Logger
-  alias ExOS.Provider.{Body, Outcomes, Routed}
+  alias ExOS.ProviderKit.{Body, Outcomes, Routed}
 
   @magic "exos-body-end/1" <> <<0>>
   @signature_bytes 3_309

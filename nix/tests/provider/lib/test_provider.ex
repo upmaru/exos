@@ -6,9 +6,9 @@ defmodule ExOS.TestProvider do
   their SHA-256 to its state directory.
   """
   use Application
-  @behaviour ExOS.Provider.Handler
+  @behaviour ExOS.ProviderKit.Handler
 
-  alias ExOS.Provider.{Bundle, Digest, Server}
+  alias ExOS.ProviderKit.{Bundle, Digest, Server}
 
   @version Mix.Project.config()[:version]
 

@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.Terminal do
+defmodule ExOS.ProviderKit.Terminal do
   @moduledoc """
   Collects what passes on a terminal in numbered parts, which hold both directions in their
   order.

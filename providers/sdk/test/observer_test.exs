@@ -1,8 +1,8 @@
-defmodule ExOS.Provider.ObserverTest do
+defmodule ExOS.ProviderKit.ObserverTest do
   use ExUnit.Case, async: true
-  import ExOS.Provider.Fixture
+  import ExOS.ProviderKit.Fixture
   import ExUnit.CaptureLog
-  alias ExOS.Provider.{Bundle, Observer, Outcomes, Server}
+  alias ExOS.ProviderKit.{Bundle, Observer, Outcomes, Server}
   alias Exqlite.Sqlite3
 
   test "a receipt is sent at each change" do

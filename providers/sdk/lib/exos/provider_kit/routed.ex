@@ -1,12 +1,12 @@
-defmodule ExOS.Provider.Routed do
+defmodule ExOS.ProviderKit.Routed do
   @moduledoc """
   A request that the router sends to the provider's own handler, after ExOS admitted it.
 
-  The SDK reports how each of them ended (`ExOS.Provider.Recorder`). Only the handler knows
+  The SDK reports how each of them ended (`ExOS.ProviderKit.Recorder`). Only the handler knows
   what the request made, so it says so with `created/2`, and whether an upgraded connection
   is a terminal, which it says with `terminal/1`.
   """
-  alias ExOS.Provider.Outcomes
+  alias ExOS.ProviderKit.Outcomes
 
   # A path with an escape or a dot may lead somewhere else, so it does not count.
   @protocol_path ~r"\A/provider/[^.%]*\z"

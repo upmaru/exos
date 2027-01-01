@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.PeerCheck do
+defmodule ExOS.ProviderKit.PeerCheck do
   @moduledoc """
   Asks the kernel which user connected to the provider's socket, and refuses one
   that is not listed before reading any byte of its request.
@@ -13,7 +13,7 @@ defmodule ExOS.Provider.PeerCheck do
   @behaviour :ranch_protocol
 
   require Logger
-  alias ExOS.Provider.Error
+  alias ExOS.ProviderKit.Error
 
   # struct ucred from SO_PEERCRED, and struct xucred from LOCAL_PEERCRED.
   @linux {:raw, 1, 17, 12}

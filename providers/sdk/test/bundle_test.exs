@@ -1,7 +1,7 @@
-defmodule ExOS.Provider.BundleTest do
+defmodule ExOS.ProviderKit.BundleTest do
   use ExUnit.Case, async: true
-  import ExOS.Provider.Fixture, only: [directory: 0, provider: 0, request: 3]
-  alias ExOS.Provider.{Bundle, Digest, TestHandler}
+  import ExOS.ProviderKit.Fixture, only: [directory: 0, provider: 0, request: 3]
+  alias ExOS.ProviderKit.{Bundle, Digest, TestHandler}
 
   @identity [provider: "test-provider", version: "1.2.3"]
   @operation ["paths", "/operations/thing_create", "post"]

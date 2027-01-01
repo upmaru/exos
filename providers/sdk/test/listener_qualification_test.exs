@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.ListenerQualificationTest do
+defmodule ExOS.ProviderKit.ListenerQualificationTest do
   @moduledoc """
   Tasks 1.3 and 2.9: one Cowboy listener on a Unix socket serves the provider protocol and
   the raw upgrades of both workload libraries, through the relay that records them. The
@@ -6,10 +6,10 @@ defmodule ExOS.Provider.ListenerQualificationTest do
   Incus or Docker.
   """
   use ExUnit.Case, async: true
-  import ExOS.Provider.Fixture
-  import ExOS.Provider.UploadFixture, only: [inline: 2, key: 0, wire: 3]
+  import ExOS.ProviderKit.Fixture
+  import ExOS.ProviderKit.UploadFixture, only: [inline: 2, key: 0, wire: 3]
 
-  alias ExOS.Provider.{Bundle, Fixture}
+  alias ExOS.ProviderKit.{Bundle, Fixture}
   alias ExOS.SealReader
   alias Opsmaru.Containers.Docker.Capabilities
   alias Opsmaru.Containers.Nested.Target

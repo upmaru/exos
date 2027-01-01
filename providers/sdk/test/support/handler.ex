@@ -1,10 +1,10 @@
-defmodule ExOS.Provider.TestHandler do
+defmodule ExOS.ProviderKit.TestHandler do
   @moduledoc """
   A provider with one write and one read. The test gives the answer of each callback, and
   every call to the pretended backend is reported to it, so that it can count them.
   """
-  @behaviour ExOS.Provider.Handler
-  alias ExOS.Provider.Digest
+  @behaviour ExOS.ProviderKit.Handler
+  alias ExOS.ProviderKit.Digest
 
   @doc "The operation contracts, as a provider keeps them in code."
   def contracts(version \\ "2") do

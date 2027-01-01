@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.Frames do
+defmodule ExOS.ProviderKit.Frames do
   @moduledoc """
   Takes the payload out of one direction of a WebSocket, as the bytes pass.
 

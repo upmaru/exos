@@ -1,8 +1,8 @@
-defmodule ExOS.Provider.ReadTest do
+defmodule ExOS.ProviderKit.ReadTest do
   use ExUnit.Case, async: true
   import ExUnit.CaptureLog
-  import ExOS.Provider.Fixture
-  alias ExOS.Provider.{Digest, Receipts}
+  import ExOS.ProviderKit.Fixture
+  alias ExOS.ProviderKit.{Digest, Receipts}
 
   defp error({status, _, %{"error" => %{"kind" => kind}}}), do: {status, kind}
 
@@ -253,7 +253,7 @@ defmodule ExOS.Provider.ReadTest do
       :gen_tcp.close(lost)
       # The provider has noticed that its caller is gone.
       eventually(fn ->
-        :ranch.procs(part(provider, ExOS.Provider.Listener), :connections) == []
+        :ranch.procs(part(provider, ExOS.ProviderKit.Listener), :connections) == []
       end)
 
       assert error(read_thing(provider)) == {503, "busy"}

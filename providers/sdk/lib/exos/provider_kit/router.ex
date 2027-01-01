@@ -1,9 +1,9 @@
-defmodule ExOS.Provider.Router do
+defmodule ExOS.ProviderKit.Router do
   @moduledoc false
   @behaviour Plug
   import Plug.Conn
-  alias ExOS.Provider
-  alias ExOS.Provider.{Envelope, Error, Operations, Receipts}
+  alias ExOS.ProviderKit
+  alias ExOS.ProviderKit.{Envelope, Error, Operations, Receipts}
 
   @max_body 1_048_576
 
@@ -12,7 +12,7 @@ defmodule ExOS.Provider.Router do
 
   @impl true
   def call(conn, config) do
-    conn = put_resp_header(conn, "exos-protocol", Provider.protocol())
+    conn = put_resp_header(conn, "exos-protocol", ProviderKit.protocol())
 
     case Envelope.read(&get_req_header(conn, &1)) do
       {:ok, envelope} ->

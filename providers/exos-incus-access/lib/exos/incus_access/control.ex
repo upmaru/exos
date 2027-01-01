@@ -94,7 +94,7 @@ defmodule ExOS.IncusAccess.Control do
     end
   end
 
-  # As in `ExOS.Provider.PeerCheck`, which this program does not have.
+  # As in `ExOS.ProviderKit.PeerCheck`, which this program does not have.
   defp uid(socket) do
     option = if :os.type() == {:unix, :linux}, do: @linux, else: @darwin
 

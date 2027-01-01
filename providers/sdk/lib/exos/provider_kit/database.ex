@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.Database do
+defmodule ExOS.ProviderKit.Database do
   @moduledoc false
   # A small SQLite file in the provider's state directory. A commit is on disk when
   # `query!/3` returns, because a receipt must survive a power loss before the

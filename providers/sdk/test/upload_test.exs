@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.UploadTest do
+defmodule ExOS.ProviderKit.UploadTest do
   @moduledoc """
   Tasks 5.2, 5.5 and 5.6 of `define-gateway-assertions`: a body reaches a routed handler only
   after it has verified, and uploads leave room for the receipts. Each case runs with a
@@ -11,10 +11,10 @@ defmodule ExOS.Provider.UploadTest do
   Task 2.8 there: uploads while the provider has no reader key, or cannot write outcomes.
   """
   use ExUnit.Case, async: true
-  import ExOS.Provider.Fixture
-  import ExOS.Provider.UploadFixture
+  import ExOS.ProviderKit.Fixture
+  import ExOS.ProviderKit.UploadFixture
   import ExUnit.CaptureLog
-  alias ExOS.Provider.{Bundle, Listener, Outcomes, Server}
+  alias ExOS.ProviderKit.{Bundle, Listener, Outcomes, Server}
   alias ExOS.SealReader
 
   @vector "../../../test/fixtures/gateway-assertion-v1.json"
