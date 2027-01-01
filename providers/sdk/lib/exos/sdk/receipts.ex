@@ -1,4 +1,4 @@
-defmodule ExOS.ProviderKit.Receipts do
+defmodule ExOS.SDK.Receipts do
   @moduledoc """
   The replay guard: a durable receipt for every step, claimed before its submission.
 
@@ -25,7 +25,7 @@ defmodule ExOS.ProviderKit.Receipts do
   """
   use GenServer
   require Logger
-  alias ExOS.ProviderKit.{Database, Digest, Observer}
+  alias ExOS.SDK.{Database, Digest, Observer}
 
   @schema """
   CREATE TABLE receipts (

@@ -1,9 +1,9 @@
-defmodule ExOS.ProviderKit.Recorder do
+defmodule ExOS.SDK.Recorder do
   @moduledoc """
-  Reports one outcome to `ExOS.ProviderKit.Outcomes` for every routed request, whether or not
+  Reports one outcome to `ExOS.SDK.Outcomes` for every routed request, whether or not
   its handler ran, and however it ended.
 
-  This Cowboy stream handler stands in front of `ExOS.ProviderKit.Upload`, so it sees the
+  This Cowboy stream handler stands in front of `ExOS.SDK.Upload`, so it sees the
   answer that is sent, from the handler or from the SDK. `Upload` tells it when the handler
   starts, with the verified body. Then:
 
@@ -12,21 +12,21 @@ defmodule ExOS.ProviderKit.Recorder do
       was given. The answer to a `GET`, `HEAD` or `OPTIONS` is only counted. A handler that
       crashes has the 500 that Cowboy sends for it.
     * **The connection is upgraded**, before there was an answer. There is no outcome.
-      `ExOS.ProviderKit.Relay` reports the opening and the closing instead. A request that did
+      `ExOS.SDK.Relay` reports the opening and the closing instead. A request that did
       not ask for an upgrade gets none: its connection closes, and its outcome has no status.
 
   Bodies are sealed when the request ends, to the reader key of that moment. The report
   comes after `Upload` has given its room back, because the outcome may need that room on a
   full disk.
 
-  At an ordinary stop `ExOS.ProviderKit.Drain` ends the requests that are open. They are
+  At an ordinary stop `ExOS.SDK.Drain` ends the requests that are open. They are
   reported as they are, and their connections close without an answer: Cowboy would send
   `204` for a request that it stops, and nobody knows how it ended.
   """
   @behaviour :cowboy_stream
 
   require Logger
-  alias ExOS.ProviderKit.{Body, Outcomes, Relay, Routed}
+  alias ExOS.SDK.{Body, Outcomes, Relay, Routed}
 
   @impl true
   def init(id, req, opts) do
@@ -49,7 +49,7 @@ defmodule ExOS.ProviderKit.Recorder do
     id |> :cowboy_stream.init(plain(req, record), opts) |> watch(record)
   end
 
-  # What `ExOS.ProviderKit.Relay` needs, if the request asks for an upgrade.
+  # What `ExOS.SDK.Relay` needs, if the request asks for an upgrade.
   defp upgrade(id, req, opts) do
     if Routed.upgrade?(req) do
       upgrades = opts.exos_upgrades

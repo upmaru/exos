@@ -1,8 +1,8 @@
-defmodule ExOS.ProviderKit.Operations do
+defmodule ExOS.SDK.Operations do
   @moduledoc false
   # Plans, submissions, receipts and reads, after the envelope was checked.
-  alias ExOS.ProviderKit
-  alias ExOS.ProviderKit.{Bundle, Context, Envelope, Receipts, Work}
+  alias ExOS.SDK
+  alias ExOS.SDK.{Bundle, Context, Envelope, Receipts, Work}
 
   # The body of a plan request and of a read.
   @request ~w(contract_version generation input operation_id provider target)
@@ -108,7 +108,7 @@ defmodule ExOS.ProviderKit.Operations do
     with {:ok, %{} = plan} <- json(plan),
          {:ok, %{} = effects} <- json(effects),
          {:ok, preview} <- preview(prepared),
-         true <- ProviderKit.digest?(digest) and digest == config.handler.digest(id, plan) do
+         true <- SDK.digest?(digest) and digest == config.handler.digest(id, plan) do
       {:ok, Map.merge(preview, %{"plan" => plan, "digest" => digest, "effects" => effects})}
     end
   end
@@ -314,7 +314,7 @@ defmodule ExOS.ProviderKit.Operations do
   # Exactly these keys, and an identifier in each one that is not listed as other.
   defp shape(%{} = body, keys, other) do
     if Enum.sort(Map.keys(body)) == keys and
-         Enum.all?(keys -- other, &ProviderKit.identifier?(body[&1])),
+         Enum.all?(keys -- other, &SDK.identifier?(body[&1])),
        do: :ok,
        else: {:error, :invalid_request}
   end

@@ -1,4 +1,4 @@
-defmodule ExOS.ProviderKit do
+defmodule ExOS.SDK do
   @moduledoc "Constants and formats of the provider protocol, version 1."
 
   @protocol "exos-provider/1"

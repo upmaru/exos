@@ -1,8 +1,8 @@
-defmodule ExOS.ProviderKit.ListenerTest do
+defmodule ExOS.SDK.ListenerTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
-  import ExOS.ProviderKit.Fixture
-  alias ExOS.ProviderKit.{Envelope, Listener}
+  import ExOS.SDK.Fixture
+  alias ExOS.SDK.{Envelope, Listener}
 
   @vector Path.expand("../../../test/fixtures/gateway-assertion-v1.json", __DIR__)
 

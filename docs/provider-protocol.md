@@ -60,7 +60,7 @@ The contract marks the operation as read-only and declares its largest result:
 - **Reads have a limit of their own**, 32 at once by default (`:read_concurrency`). More are refused as `busy`. Plans, submissions and receipt lookups share the other limit, so neither kind can keep out the other.
 - **A caller that disconnects does not end a read.** It keeps its place until it finishes or its deadline passes.
 
-A provider implements the `read/3` callback of `ExOS.ProviderKit.Handler`. One without read-only operations does not need it.
+A provider implements the `read/3` callback of `ExOS.SDK.Handler`. One without read-only operations does not need it.
 
 ## Receipts
 
@@ -105,7 +105,7 @@ An outcome of a handler that answered always has a `response`, if only `{"length
 **Only the handler knows what a request made.** It says so before it answers, with the `:cowboy_req` or the `Plug.Conn` of the request:
 
 ```elixir
-:ok = ExOS.ProviderKit.Routed.created(conn, container_id)
+:ok = ExOS.SDK.Routed.created(conn, container_id)
 ```
 
 An ID has 1 to 256 letters, digits and `. _ : -`. Another one is logged and left out, and the outcome stays. It does not raise, because the backend may already have accepted the request.
@@ -133,7 +133,7 @@ None of them names a resource, so `Routed.created/2` has no effect on a request 
 | Kind | Which connections | How the provider names it | What is recorded |
 | --- | --- | --- | --- |
 | `reports` | The client can only listen, as on `GET /1.0/events` of Incus | The option `:reports_only`, a function of the request. The SDK asks it before the handler runs | The size of each direction, with a SHA-256 above 64 KiB |
-| `terminal` | It has a TTY, or belongs to one, such as the second connection of an interactive `incus exec` | `ExOS.ProviderKit.Routed.terminal(conn)`, before the handler upgrades the connection | The size, and the parts |
+| `terminal` | It has a TTY, or belongs to one, such as the second connection of an interactive `incus exec` | `ExOS.SDK.Routed.terminal(conn)`, before the handler upgrades the connection | The size, and the parts |
 | `transfer` | Everything else, such as SFTP, a block device or an exec without a TTY | Nothing | As for `reports` |
 
 What someone types at a password prompt is part of a terminal, and therefore in its parts.
@@ -150,7 +150,7 @@ What someone types at a password prompt is part of a terminal, and therefore in 
 | `reader_key_withdrawn` | The reader key was withdrawn. A connection that only reports stays open |
 | `provider_stopped` | The provider was stopped |
 | `failed` | The library's process crashed |
-| Another one | The provider closed it with `ExOS.ProviderKit.Server.close(name, sequence, "certificate_revoked")` |
+| Another one | The provider closed it with `ExOS.SDK.Server.close(name, sequence, "certificate_revoked")` |
 
 **`client_closed` and `backend_closed` are a best guess.** A client can end its input and still wait for output. With `echo x | docker run -i`, the client ends its input first, and the container answers and ends later, so the reason is `backend_closed`. If the command prints nothing after its input ended, the reason is `client_closed`, although nobody left. On a WebSocket a close frame counts as the end.
 
@@ -233,7 +233,7 @@ Core can match a record only while its journal has the admission. [Entries leave
 
 ## Bodies of routed requests
 
-The assertion of a routed request [binds its body](../openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). `ExOS.ProviderKit.Upload` in the SDK checks the body before the routed handler starts, so a handler has nothing to verify.
+The assertion of a routed request [binds its body](../openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). `ExOS.SDK.Upload` in the SDK checks the body before the routed handler starts, so a handler has nothing to verify.
 
 **A body of at most 4 MiB** must have the length and the SHA-256 in the assertion. It waits in memory and is never written to disk in plain form.
 
@@ -366,7 +366,7 @@ Each request of core has a time limit, and its answer a size limit: 1 MiB for th
 
 ## Manifest and cassette
 
-A provider keeps its operation contracts in code as one Tama operations profile document, with `x-exos-contract-version` and [`x-exos-namespace`](#the-namespace) on each operation. `ExOS.ProviderKit.Bundle.build/3` writes the cassette and `manifest.json` when the provider is packaged. The cassette is named after the provider unless `:cassette` names it. At start, `load!/3` stops the provider if the packaged files do not match the contracts in the code.
+A provider keeps its operation contracts in code as one Tama operations profile document, with `x-exos-contract-version` and [`x-exos-namespace`](#the-namespace) on each operation. `ExOS.SDK.Bundle.build/3` writes the cassette and `manifest.json` when the provider is packaged. The cassette is named after the provider unless `:cassette` names it. At start, `load!/3` stops the provider if the packaged files do not match the contracts in the code.
 
 ## Checks
 

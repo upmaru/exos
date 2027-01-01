@@ -1,8 +1,8 @@
-defmodule ExOS.ProviderKit.FollowerTest do
+defmodule ExOS.SDK.FollowerTest do
   @moduledoc "Accepted work is followed to its end without anybody who reads its receipt."
   use ExUnit.Case, async: true
-  import ExOS.ProviderKit.Fixture
-  alias ExOS.ProviderKit.Receipts
+  import ExOS.SDK.Fixture
+  alias ExOS.SDK.Receipts
 
   @id Receipts.id("exec-1", "step-1")
   @done {:completed, %{"status" => "created"}}
@@ -286,7 +286,7 @@ defmodule ExOS.ProviderKit.FollowerTest do
 
   defp follower_of(provider) do
     children = Supervisor.which_children(provider.name)
-    {_, pid, _, _} = List.keyfind(children, ExOS.ProviderKit.Follower, 0)
+    {_, pid, _, _} = List.keyfind(children, ExOS.SDK.Follower, 0)
     pid
   end
 

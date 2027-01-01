@@ -1,15 +1,15 @@
-defmodule ExOS.ProviderKit.Server do
+defmodule ExOS.SDK.Server do
   @moduledoc """
   Everything a provider runs, as one supervisor for the provider's own tree.
 
   Options:
 
-    * `:bundle` (required) - from `ExOS.ProviderKit.Bundle.load!/3` or `routed/1`.
+    * `:bundle` (required) - from `ExOS.SDK.Bundle.load!/3` or `routed/1`.
     * `:target` and `:generation` (required) - the binding that the operator enabled.
       A submission for another one is refused.
     * `:state_directory` (required) - an existing directory that only the provider can
       reach. It holds the replay guard and the outcomes that ExOS does not have yet.
-    * `:socket`, `:peers`, `:routed`, `:mode` - see `ExOS.ProviderKit.Listener`.
+    * `:socket`, `:peers`, `:routed`, `:mode` - see `ExOS.SDK.Listener`.
     * `:streamed_bodies` - takes routed requests whose body is streamed and ends with a
       signed record, and names the most bytes that all of them together may have in the
       state directory. The disk must have that much room besides the receipts and outcomes.
@@ -18,27 +18,27 @@ defmodule ExOS.ProviderKit.Server do
     * `:reports_only` - a function that gets the `:cowboy_req` of a routed request that asks
       for an upgrade, and says whether the client can only listen on that connection, as on
       `GET /1.0/events` of Incus. Such an upgrade is served without a reader key. Without
-      this option none is. See also `ExOS.ProviderKit.Routed.terminal/1`.
+      this option none is. See also `ExOS.SDK.Routed.terminal/1`.
     * `:part_ms` - how long the bytes of a terminal may be only in memory, 60,000 by default.
     * `:flush_ms` - how long an upgraded connection may stay open after one side is gone, so
       that the other can take the last bytes. 30,000 by default.
-    * `:handler` - the `ExOS.ProviderKit.Handler`, for a provider with operations.
+    * `:handler` - the `ExOS.SDK.Handler`, for a provider with operations.
     * `:options` - a term for the handler's context.
     * `:concurrency` - how many plans, submissions and lookups run at once, 32 by
       default. More are refused, not queued.
     * `:read_concurrency` - the same for reads, which have a limit of their own so that
       they cannot keep out submissions. 32 by default.
-    * `:outcome_limit` and `:content_limit` - see `ExOS.ProviderKit.Outcomes`.
+    * `:outcome_limit` and `:content_limit` - see `ExOS.SDK.Outcomes`.
     * `:name` - the prefix of the registered names, this module by default.
   """
   use Supervisor
-  alias ExOS.ProviderKit.{Drain, Follower, Listener, Outcomes, Receipts}
+  alias ExOS.SDK.{Drain, Follower, Listener, Outcomes, Receipts}
 
   def start_link(opts) do
     Supervisor.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
   end
 
-  @doc "The name of a provider's `ExOS.ProviderKit.Outcomes`."
+  @doc "The name of a provider's `ExOS.SDK.Outcomes`."
   def outcomes(name \\ __MODULE__), do: Module.concat(name, Outcomes)
 
   @doc """

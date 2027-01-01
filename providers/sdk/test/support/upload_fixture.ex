@@ -1,9 +1,9 @@
-defmodule ExOS.ProviderKit.UploadFixture do
+defmodule ExOS.SDK.UploadFixture do
   @moduledoc """
   Signs streamed uploads as a gateway does. The signatures are OTP's own. The shared
-  vector, which OpenSSL signed, is in `ExOS.ProviderKit.UploadTest`.
+  vector, which OpenSSL signed, is in `ExOS.SDK.UploadTest`.
   """
-  import ExOS.ProviderKit.Fixture, only: [head: 3]
+  import ExOS.SDK.Fixture, only: [head: 3]
 
   @doc "A new gateway key."
   def key do

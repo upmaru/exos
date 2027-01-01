@@ -1,4 +1,4 @@
-defmodule ExOS.ProviderKit.Bundle do
+defmodule ExOS.SDK.Bundle do
   @moduledoc """
   A provider's cassette and manifest, both built from its operation contracts.
 
@@ -20,7 +20,7 @@ defmodule ExOS.ProviderKit.Bundle do
   `instance_type`, `profiles`, `networks`, `config`, `devices` or `limits`, because the
   `effects` of its plan already use these names.
   """
-  alias ExOS.ProviderKit
+  alias ExOS.SDK
   alias TamaDEX.{Cassette, Profile}
 
   @cassette "cassette.sqlite3"
@@ -105,7 +105,7 @@ defmodule ExOS.ProviderKit.Bundle do
     %{
       "provider" => provider,
       "version" => version,
-      "protocols" => [ProviderKit.protocol()],
+      "protocols" => [SDK.protocol()],
       "operations" =>
         for operation <- operations do
           %{
@@ -118,7 +118,7 @@ defmodule ExOS.ProviderKit.Bundle do
 
   defp operations(profile) do
     cond do
-      not Enum.all?(profile.operations, &ProviderKit.identifier?(&1.extensions[@version])) ->
+      not Enum.all?(profile.operations, &SDK.identifier?(&1.extensions[@version])) ->
         {:error, :missing_contract_version}
 
       not Enum.all?(profile.operations, &effects?/1) ->

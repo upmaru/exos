@@ -1,4 +1,4 @@
-defmodule ExOS.ProviderKit.MixProject do
+defmodule ExOS.SDK.MixProject do
   use Mix.Project
 
   def project do

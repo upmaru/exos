@@ -1,4 +1,4 @@
-defmodule ExOS.ProviderKit.Handler do
+defmodule ExOS.SDK.Handler do
   @moduledoc """
   What a provider implements for the operations in its cassette.
 
@@ -9,7 +9,7 @@ defmodule ExOS.ProviderKit.Handler do
   A *native reference* is a small map that attributes work to this step in the
   backend, such as `%{"operation_id" => id}`.
   """
-  alias ExOS.ProviderKit.Context
+  alias ExOS.SDK.Context
 
   @type operation :: String.t()
   @type native_ref :: %{String.t() => String.t()}

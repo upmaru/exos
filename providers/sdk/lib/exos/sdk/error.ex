@@ -1,11 +1,11 @@
-defmodule ExOS.ProviderKit.Error do
+defmodule ExOS.SDK.Error do
   @moduledoc """
   The typed errors of `exos-provider/1`: `{"error": {"kind", "message", ...}}`.
 
   An error means that the request submitted nothing, except `outcome_unknown`. Work
   that may have reached the backend is answered with a receipt.
   """
-  alias ExOS.ProviderKit
+  alias ExOS.SDK
   alias Plug.Conn.Status
 
   @errors %{
@@ -56,7 +56,7 @@ defmodule ExOS.ProviderKit.Error do
 
     [
       "HTTP/1.1 #{status} #{Status.reason_phrase(status)}\r\n",
-      "exos-protocol: #{ProviderKit.protocol()}\r\ncontent-type: application/json\r\n",
+      "exos-protocol: #{SDK.protocol()}\r\ncontent-type: application/json\r\n",
       "content-length: #{byte_size(body)}\r\nconnection: close\r\n\r\n",
       body
     ]

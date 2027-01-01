@@ -1,4 +1,4 @@
-defmodule ExOS.ProviderKit.Outcomes do
+defmodule ExOS.SDK.Outcomes do
   @moduledoc """
   The outcomes of routed requests and what is recorded of upgraded connections, kept on disk
   until ExOS has them.
@@ -23,7 +23,7 @@ defmodule ExOS.ProviderKit.Outcomes do
   """
   use GenServer
   require Logger
-  alias ExOS.ProviderKit.{Database, Observer, Seal}
+  alias ExOS.SDK.{Database, Observer, Seal}
 
   # AUTOINCREMENT never reuses an ID, so a late acknowledgement removes nothing new.
   # `sequence` is the first one of a gap, and `at` the end of an outcome or the start.
@@ -69,7 +69,7 @@ defmodule ExOS.ProviderKit.Outcomes do
   `{:error, :not_stored}` it is only counted in memory.
 
   `details` may have the `:resource`, and the bodies `:request` and `:response` as
-  `ExOS.ProviderKit.Body.describe/2` returns them. The SDK calls this for every routed request.
+  `ExOS.SDK.Body.describe/2` returns them. The SDK calls this for every routed request.
   """
   @spec report(GenServer.server(), pos_integer(), 100..599 | nil, map()) ::
           :ok | {:error, :not_stored}

@@ -1,14 +1,14 @@
-defmodule ExOS.ProviderKit.RecorderTest do
+defmodule ExOS.SDK.RecorderTest do
   @moduledoc """
   Task 2.8 of `add-routed-workload-providers`: one outcome for every routed request, with its
   bodies sealed. The test is the router, the backend and ExOS, over real Unix sockets. Bodies
   are opened with the private key of the test, by the reader that core's tests use.
   """
   use ExUnit.Case, async: true
-  import ExOS.ProviderKit.Fixture
-  import ExOS.ProviderKit.UploadFixture
+  import ExOS.SDK.Fixture
+  import ExOS.SDK.UploadFixture
   import ExUnit.CaptureLog
-  alias ExOS.ProviderKit.{Bundle, Drain, Follower, Listener, Outcomes, Routed, Seal, Server}
+  alias ExOS.SDK.{Bundle, Drain, Follower, Listener, Outcomes, Routed, Seal, Server}
   alias ExOS.SealReader
 
   @kept 65_536
@@ -583,7 +583,7 @@ defmodule ExOS.ProviderKit.RecorderTest do
       receive do: (:go -> :cowboy_req.reply(200, %{}, "done", req))
     end
 
-    context = start(context, %{"/wait" => answer}, handler: ExOS.ProviderKit.TestHandler)
+    context = start(context, %{"/wait" => answer}, handler: ExOS.SDK.TestHandler)
     client = connect(context.socket)
     :ok = :gen_tcp.send(client, request_wire(context, 1, "/wait", "body", []))
     assert_receive {:waits, handler}, 5_000
