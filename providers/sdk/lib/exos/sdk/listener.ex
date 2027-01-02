@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.Listener do
+defmodule ExOS.SDK.Listener do
   @moduledoc """
   The one HTTP/1.1 listener of a provider, on its private Unix socket.
 
@@ -10,22 +10,22 @@ defmodule ExOS.Provider.Listener do
 
     * `:socket` (required) - the socket's path. Its directory must exist, because
       whoever provisions the provider decides which users can reach it.
-    * `:provider` (required) - the options of `ExOS.Provider.Router`. Its `:outcomes` gets
-      the outcome of each routed request (`ExOS.Provider.Recorder`), and its `:open` is the
+    * `:provider` (required) - the options of `ExOS.SDK.Router`. Its `:outcomes` gets
+      the outcome of each routed request (`ExOS.SDK.Recorder`), and its `:open` is the
       registry of those that are open.
     * `:peers` (required) - the user IDs that may connect.
     * `:routed` - `{handler, options}` for every path outside `/provider`. Without
       it those paths are 404.
-    * `:uploads` - `{directory, limit}`: where `ExOS.Provider.Upload` keeps streamed bodies
+    * `:uploads` - `{directory, limit}`: where `ExOS.SDK.Upload` keeps streamed bodies
       until they are verified and served, and the most bytes they may have together. Without
       it they are refused. Only the provider may have access to the directory.
-    * `:upgrades` - what `ExOS.Provider.Relay` needs, if the provider has `:outcomes`:
+    * `:upgrades` - what `ExOS.SDK.Relay` needs, if the provider has `:outcomes`:
       `:directory` and `:reports_only`, and optionally `:part_ms` and `:flush_ms`, as in
-      `ExOS.Provider.Server`.
+      `ExOS.SDK.Server`.
     * `:mode` - the socket's mode, `0o660` by default.
     * `:name` - the Ranch reference.
   """
-  alias ExOS.Provider.{Envelope, NotFound, Observer, PeerCheck, Recorder, Router, Upload}
+  alias ExOS.SDK.{Envelope, NotFound, Observer, PeerCheck, Recorder, Router, Upload}
 
   def child_spec(opts) do
     %{

@@ -1,7 +1,7 @@
-defmodule ExOS.Provider.EnvelopeTest do
+defmodule ExOS.SDK.EnvelopeTest do
   use ExUnit.Case, async: true
-  import ExOS.Provider.Fixture
-  alias ExOS.Provider.Receipts
+  import ExOS.SDK.Fixture
+  alias ExOS.SDK.Receipts
 
   setup do
     %{provider: provider()}

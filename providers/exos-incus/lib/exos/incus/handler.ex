@@ -5,10 +5,10 @@ defmodule ExOS.Incus.Handler do
   A submission sends one create and returns as soon as Incus has accepted it. The
   reference is then on disk, and the SDK follows the operation with `lookup/3`.
   """
-  @behaviour ExOS.Provider.Handler
+  @behaviour ExOS.SDK.Handler
 
   alias ExOS.Incus.{Backend, Host, Instances, Preview}
-  alias ExOS.Provider.Context
+  alias ExOS.SDK.Context
   alias Opsmaru.Incus
   alias Opsmaru.Incus.Operations.{Composite, InstancePlan}
 

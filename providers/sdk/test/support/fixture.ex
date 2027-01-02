@@ -1,9 +1,9 @@
-defmodule ExOS.Provider.Fixture do
+defmodule ExOS.SDK.Fixture do
   @moduledoc """
   A provider listener on a temporary Unix socket, scripted Unix-socket backends and
   a raw client. Nothing here reaches a real Incus or Docker.
   """
-  alias ExOS.Provider.{Bundle, Listener, Outcomes, PeerCheck, Server, TestHandler}
+  alias ExOS.SDK.{Bundle, Listener, Outcomes, PeerCheck, Server, TestHandler}
 
   @socket [:binary, active: false, exit_on_close: false, send_timeout: 5_000]
 
@@ -25,13 +25,13 @@ defmodule ExOS.Provider.Fixture do
   end
 
   @doc """
-  Starts a whole provider with `ExOS.Provider.TestHandler`. `callbacks` replace the
+  Starts a whole provider with `ExOS.SDK.TestHandler`. `callbacks` replace the
   handler's answers. Returns its socket, name and state directory.
   """
   def provider(callbacks \\ [], opts \\ []) do
     directory = Keyword.get_lazy(opts, :state_directory, &directory/0)
     socket = Path.join(directory, "http.sock")
-    name = Module.concat(ExOS.Provider.Test, "P#{System.unique_integer([:positive])}")
+    name = Module.concat(ExOS.SDK.Test, "P#{System.unique_integer([:positive])}")
     identity = [provider: "test-provider", version: "1.2.3"]
     {version, opts} = Keyword.pop(opts, :contract_version, "2")
     contracts = TestHandler.contracts(version)

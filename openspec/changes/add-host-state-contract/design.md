@@ -9,7 +9,7 @@
 | The signer reads the key from a file, as the 54-byte PKCS#8 form of Teals. It stops if the file is not valid, and never makes a key | `lib/exos/journal/signer.ex` |
 | The module hands ExOS that file with `LoadCredential=` | `nix/modules/exos.nix` |
 | Core applies its own missing migrations at every start | `lib/exos/repo.ex` |
-| The provider SDK gives each of its files a version and refuses any other | `providers/sdk/lib/exos/provider/database.ex` |
+| The provider SDK gives each of its files a version and refuses any other | `providers/sdk/lib/exos/sdk/database.ex` |
 | Before launch, a migration or a provider's schema is edited in place | `adopt-eventful-state-machines`, Migration |
 | The module defines a provider's user and group and refuses a second definition | `nix/modules/providers.nix` |
 

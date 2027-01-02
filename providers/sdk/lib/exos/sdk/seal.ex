@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.Seal do
+defmodule ExOS.SDK.Seal do
   @moduledoc """
   Seals bodies to the reader key of the gateway, as `ExOS.Journal.Content` in core does.
 

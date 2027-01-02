@@ -182,7 +182,7 @@ defmodule ExOS.Incus.ReceiptFenceTest do
     admitted = admitted(provider)
     assert stage(submit(provider, admitted)) == "accepted"
 
-    for directory <- [ExOS.Provider.Fixture.directory(), before], reduce: provider do
+    for directory <- [ExOS.SDK.Fixture.directory(), before], reduce: provider do
       provider ->
         provider = restart(provider, incus, directory)
         assert error(receipt(provider)) == {404, "not_found"}
@@ -315,7 +315,7 @@ defmodule ExOS.Incus.ReceiptFenceTest do
       provider = provider(incus, directory: provider.directory, env: env)
       # Until the provider has looked at its stored receipts and follows none of them.
       {_, follower, _, _} =
-        List.keyfind(Supervisor.which_children(provider.name), ExOS.Provider.Follower, 0)
+        List.keyfind(Supervisor.which_children(provider.name), ExOS.SDK.Follower, 0)
 
       eventually(fn -> :sys.get_state(follower).followed == %{} end)
       Incus.finish(incus)
@@ -337,7 +337,7 @@ defmodule ExOS.Incus.ReceiptFenceTest do
 
   # A backup of the provider's state, in a directory of its own.
   defp snapshot(provider) do
-    directory = ExOS.Provider.Fixture.directory()
+    directory = ExOS.SDK.Fixture.directory()
     {:ok, db} = Sqlite3.open(Path.join(provider.directory, "receipts.sqlite3"))
     :ok = Sqlite3.execute(db, "VACUUM INTO '#{directory}/receipts.sqlite3'")
     :ok = Sqlite3.close(db)

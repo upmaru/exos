@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.Digest do
+defmodule ExOS.SDK.Digest do
   @moduledoc "A SHA-256 over JSON data whose value does not depend on key order."
 
   @spec of(term()) :: String.t()

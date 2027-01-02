@@ -3,7 +3,7 @@ defmodule ExOS.Incus.ContractsTest do
   import ExOS.Incus.Fixture
   alias ExOS.Incus.Application, as: Provider
   alias ExOS.Incus.{Contracts, ScriptedIncus}
-  alias ExOS.Provider.{Digest, Fixture}
+  alias ExOS.SDK.{Digest, Fixture}
   alias TamaDEX.Cassette
 
   test "the bundle has the operations under the names that agents use" do

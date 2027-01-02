@@ -1,15 +1,15 @@
-defmodule ExOS.Provider.RelayTest do
+defmodule ExOS.SDK.RelayTest do
   @moduledoc """
   Task 2.9 of `add-routed-workload-providers`: what is recorded of an upgraded connection. The
   test is the router, the client, the workload library with its backend, and ExOS, over real
-  Unix sockets. The libraries themselves are in `ExOS.Provider.ListenerQualificationTest`.
+  Unix sockets. The libraries themselves are in `ExOS.SDK.ListenerQualificationTest`.
   """
   use ExUnit.Case, async: true
-  import ExOS.Provider.Fixture
-  import ExOS.Provider.UploadFixture, only: [inline: 2, key: 0, wire: 3]
+  import ExOS.SDK.Fixture
+  import ExOS.SDK.UploadFixture, only: [inline: 2, key: 0, wire: 3]
   import ExUnit.CaptureLog
-  alias ExOS.Provider.{Body, Bundle, Frames, Listener, Outcomes, Relay, Routed, Server}
-  alias ExOS.Provider.Terminal
+  alias ExOS.SDK.{Body, Bundle, Frames, Listener, Outcomes, Relay, Routed, Server}
+  alias ExOS.SDK.Terminal
   alias ExOS.SealReader
 
   @kept 65_536

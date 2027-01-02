@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.Work do
+defmodule ExOS.SDK.Work do
   @moduledoc false
   # Runs a request's work outside the request's process, so that a caller who
   # disconnects cannot interrupt it, and bounds how much runs at once.

@@ -3,7 +3,7 @@ defmodule ExOS.Incus.AuthorityTest do
   import ExOS.Incus.Fixture
   alias ExOS.Incus.Application, as: Provider
   alias ExOS.Incus.ScriptedIncus, as: Incus
-  alias ExOS.Provider.Fixture
+  alias ExOS.SDK.Fixture
 
   # Each is a setup that must not work, as a change of a setup that does.
   @cases [

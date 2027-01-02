@@ -5,7 +5,7 @@ defmodule ExOS.Incus.Stand do
   """
   alias ExOS.Incus.Application, as: Provider
   alias ExOS.Incus.ScriptedIncus, as: Incus
-  alias ExOS.Provider.Server
+  alias ExOS.SDK.Server
 
   @doc "Starts it. `directory` gets the provider's credentials. Returns its state."
   def start(directory) do

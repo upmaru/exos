@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.Envelope do
+defmodule ExOS.SDK.Envelope do
   @moduledoc """
   The headers that every provider request carries, checked before any work.
 
@@ -8,7 +8,7 @@ defmodule ExOS.Provider.Envelope do
       so an absolute time also counts what the request spent on the way.
     * `exos-plan-digest` - the admitted digest, on a submission.
   """
-  alias ExOS.Provider
+  alias ExOS.SDK
 
   @enforce_keys [:request_id, :deadline]
   defstruct [:request_id, :deadline, :plan_digest]
@@ -43,15 +43,15 @@ defmodule ExOS.Provider.Envelope do
     do: max(deadline - System.system_time(:millisecond), 0)
 
   defp protocol([version]) do
-    if version == Provider.protocol(), do: :ok, else: unsupported()
+    if version == SDK.protocol(), do: :ok, else: unsupported()
   end
 
   defp protocol(_), do: unsupported()
 
-  defp unsupported, do: {:error, :unsupported_protocol, %{"supported" => [Provider.protocol()]}}
+  defp unsupported, do: {:error, :unsupported_protocol, %{"supported" => [SDK.protocol()]}}
 
   defp request_id([id]) do
-    if Provider.identifier?(id), do: {:ok, id}, else: {:error, :invalid_request_id}
+    if SDK.identifier?(id), do: {:ok, id}, else: {:error, :invalid_request_id}
   end
 
   defp request_id(_), do: {:error, :invalid_request_id}
@@ -72,7 +72,7 @@ defmodule ExOS.Provider.Envelope do
   defp digest([]), do: {:ok, nil}
 
   defp digest([digest]) do
-    if Provider.digest?(digest), do: {:ok, digest}, else: {:error, :plan_not_admitted}
+    if SDK.digest?(digest), do: {:ok, digest}, else: {:error, :plan_not_admitted}
   end
 
   defp digest(_), do: {:error, :plan_not_admitted}

@@ -1,11 +1,11 @@
-defmodule ExOS.Provider.AdmissionPathsTest do
+defmodule ExOS.SDK.AdmissionPathsTest do
   @moduledoc """
   Core refuses to admit a path that a provider's listener would answer with the provider
   protocol. This compares core's own rule with the handler that Cowboy picks here.
   """
   use ExUnit.Case, async: false
-  import ExOS.Provider.Fixture
-  alias ExOS.Provider.Observer
+  import ExOS.SDK.Fixture
+  alias ExOS.SDK.Observer
 
   @routes Path.expand("../../../lib/exos/admission/routes.ex", __DIR__)
   @segments ["", ".", "..", "info", "provider", "observe", "%70rovider", "%2e%2e"] ++

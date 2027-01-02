@@ -1,9 +1,9 @@
-defmodule ExOS.Provider.Drain do
+defmodule ExOS.SDK.Drain do
   @moduledoc """
   Ends the routed requests and upgraded connections that are open when the provider stops, so
   that each has an outcome or a closing before the provider exits.
 
-  In `ExOS.Provider.Server` it comes after the listener and the store of the outcomes, so it
+  In `ExOS.SDK.Server` it comes after the listener and the store of the outcomes, so it
   stops while both still run. It has 5 seconds. What is not stored by then is missing, as
   after a crash.
   """

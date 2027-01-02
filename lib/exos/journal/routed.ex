@@ -1,7 +1,7 @@
 defmodule ExOS.Journal.Routed do
   @moduledoc """
   Journals what a provider reports about the requests that ExOS admitted and the router
-  sent to it, as in `/provider/observe` (`ExOS.Provider.Outcomes`).
+  sent to it, as in `/provider/observe` (`ExOS.SDK.Outcomes`).
 
   A record names the sequence of an admission. Core accepts one outcome for each
   `routed_request`, or one opening, one closing and one part with each number of an upgraded

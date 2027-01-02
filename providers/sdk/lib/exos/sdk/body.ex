@@ -1,11 +1,11 @@
-defmodule ExOS.Provider.Body do
+defmodule ExOS.SDK.Body do
   @moduledoc """
   What the journal needs of a body, collected while the bytes pass.
 
   A body of at most 64 KiB is kept until it is sealed. It never has a digest, which would
   confirm a guess at it. Of a larger one only the length and the SHA-256 are kept.
   """
-  alias ExOS.Provider.Seal
+  alias ExOS.SDK.Seal
 
   @kept 65_536
 

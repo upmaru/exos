@@ -1,15 +1,15 @@
-defmodule ExOS.Provider.Follower do
+defmodule ExOS.SDK.Follower do
   @moduledoc """
   Follows accepted work to its end, so that its receipt has the outcome even if nobody
   reads it in time. A backend can forget an operation soon after its end.
 
   Each receipt in the stage `accepted` has one process that asks the handler's
-  `c:ExOS.Provider.Handler.lookup/3`, one time after another, and stores the end. It
+  `c:ExOS.SDK.Handler.lookup/3`, one time after another, and stores the end. It
   never submits. After a start it goes on with the receipts that are still `accepted`,
   but only those of the current binding and contract.
   """
   use GenServer
-  alias ExOS.Provider.{Operations, Receipts}
+  alias ExOS.SDK.{Operations, Receipts}
 
   # Between two lookups. Incus keeps an operation for five seconds after its end, so a
   # connection that was lost has to be tried again well within that.

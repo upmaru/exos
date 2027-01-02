@@ -1,8 +1,8 @@
-defmodule ExOS.Provider.PlanTest do
+defmodule ExOS.SDK.PlanTest do
   use ExUnit.Case, async: true
   import ExUnit.CaptureLog
-  import ExOS.Provider.Fixture
-  alias ExOS.Provider.Digest
+  import ExOS.SDK.Fixture
+  alias ExOS.SDK.Digest
 
   defp plan(provider, overrides \\ %{}, headers \\ []),
     do:

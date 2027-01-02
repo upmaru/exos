@@ -1,4 +1,4 @@
-defmodule ExOS.Provider.Observer do
+defmodule ExOS.SDK.Observer do
   @moduledoc """
   The WebSocket at `/provider/observe`.
 
@@ -16,8 +16,8 @@ defmodule ExOS.Provider.Observer do
   key. The provider keeps the last one also while ExOS is away.
   """
   @behaviour :cowboy_websocket
-  alias ExOS.Provider
-  alias ExOS.Provider.{Envelope, Error, Outcomes, Seal}
+  alias ExOS.SDK
+  alias ExOS.SDK.{Envelope, Error, Outcomes, Seal}
 
   @ping_ms 20_000
   # The most that ExOS takes in one message.
@@ -32,7 +32,7 @@ defmodule ExOS.Provider.Observer do
 
   @impl true
   def init(req, config) do
-    req = :cowboy_req.set_resp_header("exos-protocol", Provider.protocol(), req)
+    req = :cowboy_req.set_resp_header("exos-protocol", SDK.protocol(), req)
 
     case Envelope.read(&List.wrap(:cowboy_req.header(&1, req, []))) do
       {:ok, envelope} ->
