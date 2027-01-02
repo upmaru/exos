@@ -63,6 +63,12 @@ defmodule ExOS.Incus.Fixture do
     request(provider.socket, "POST", "/provider/reads", envelope(), body)
   end
 
+  @doc "Asks what the projects use, as ExOS does, with `time` milliseconds until the deadline."
+  def usage(provider, overrides \\ %{}, time \\ 5_000) do
+    body = Map.merge(bound(), overrides)
+    request(provider.socket, "POST", "/provider/usage", envelope(deadline(time)), body)
+  end
+
   @doc "Plans, and returns what ExOS submits once it has admitted the plan."
   def admitted(provider, input \\ input(), overrides \\ %{}) do
     {200, _, plan} = plan(provider, input)

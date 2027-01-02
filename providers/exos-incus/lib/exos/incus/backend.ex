@@ -52,13 +52,15 @@ defmodule ExOS.Incus.Backend do
   @doc "Whether the certificate is restricted, and covers `project`, which is restricted too."
   @spec authorize(Incus.t(), term()) :: :ok | {:error, refusal()}
   def authorize(client, project) do
-    with {:ok, fingerprint} <- certificate_user(client.server.raw),
-         {:ok, certificate} <- read(client, "GetCertificate", %{"fingerprint" => fingerprint}),
-         :ok <- restricted_certificate(certificate),
+    with {:ok, certificate} <- certificate(client),
          :ok <- covered(certificate, project),
          {:ok, data} <- read(client, "GetProject", %{"name" => project}),
          do: restricted_project(data)
   end
+
+  @doc "Whether the certificate is restricted, whatever projects it covers."
+  @spec restricted(Incus.t()) :: :ok | {:error, refusal()}
+  def restricted(client), do: with({:ok, _} <- certificate(client), do: :ok)
 
   @doc """
   Reads from Incus. A refusal never repeats what Incus said, because that can hold a part
@@ -82,6 +84,13 @@ defmodule ExOS.Incus.Backend do
       error ->
         readable(error)
     end
+  end
+
+  defp certificate(client) do
+    with {:ok, fingerprint} <- certificate_user(client.server.raw),
+         {:ok, certificate} <- read(client, "GetCertificate", %{"fingerprint" => fingerprint}),
+         :ok <- restricted_certificate(certificate),
+         do: {:ok, certificate}
   end
 
   defp certificate_user(%{"auth_user_method" => "tls", "auth_user_name" => fingerprint})
