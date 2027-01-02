@@ -8,7 +8,7 @@ Defines how ExOS providers are built and packaged and how ExOS core talks to the
 
 ### Requirement: Provider projects and packaging
 
-Each provider SHALL be a separate Mix project with its own `mix.lock` under `providers/` in the ExOS repository, sharing the `exos_provider` SDK as a path dependency. ExOS core SHALL build and run without `:opsmaru_incus` or `:opsmaru_containers` in its dependency tree. Each provider SHALL be packaged as its own Nix output with its own version and SHALL NOT be published to Hex. A provider that serves a native protocol to clients through the router SHALL be named with a `-gateway` suffix (`exos-incus-gateway`, `exos-containers-gateway`), and a provider that ExOS core calls with its own operations SHALL be named without it (`exos-incus`, `exos-caddy`). `exos-incus` and `exos-incus-gateway` SHALL be separate releases run as separate systemd units under separate users.
+Each provider SHALL be a separate Mix project with its own `mix.lock` under `providers/` in the ExOS repository, sharing the provider kit, `exos_kit`, as a path dependency. ExOS core SHALL build and run without `:opsmaru_incus` or `:opsmaru_containers` in its dependency tree. Each provider SHALL be packaged as its own Nix output with its own version and SHALL NOT be published to Hex. A provider that serves a native protocol to clients through the router SHALL be named with a `-gateway` suffix (`exos-incus-gateway`, `exos-containers-gateway`), and a provider that ExOS core calls with its own operations SHALL be named without it (`exos-incus`, `exos-caddy`). `exos-incus` and `exos-incus-gateway` SHALL be separate releases run as separate systemd units under separate users.
 
 #### Scenario: Core builds without workload libraries
 
@@ -107,7 +107,7 @@ Providers SHALL report the outcome of every routed request and stream to ExOS co
 
 Core SHALL match an outcome by the sequence of its admission and SHALL accept it only from the provider that serves the admitted host. It SHALL store one outcome for each admission, or one opening, one closing and one part with each number of an upgraded connection. It SHALL acknowledge a repeated one without storing it. The provider's own record IDs SHALL NOT decide this. Core SHALL send the reader's public key, its key ID and the host ID on `/provider/observe` when it connects and after each change. If there is no reader key, core SHALL say so, and the provider SHALL forget any key it had.
 
-The provider SDK SHALL report exactly one outcome for each routed request that ends without an upgrade, whether or not the provider's handler ran. An outcome that it cannot store SHALL be counted in a gap instead. If the SDK refused the request or its body never ended, the outcome SHALL hold the status that was sent, or none, and no resource, `request` or `response`. If the handler ran and there was an answer, the outcome SHALL have a `response` with at least its length. A provider SHALL refuse a routed request without an admission sequence with `403 admission_required`. While it cannot store outcomes, it SHALL refuse with `503 storage_low` the requests that change something and, whatever the method, the upgrades that it refuses without a reader key. It SHALL serve the others and leave open connections open.
+The provider kit SHALL report exactly one outcome for each routed request that ends without an upgrade, whether or not the provider's handler ran. An outcome that it cannot store SHALL be counted in a gap instead. If the kit refused the request or its body never ended, the outcome SHALL hold the status that was sent, or none, and no resource, `request` or `response`. If the handler ran and there was an answer, the outcome SHALL have a `response` with at least its length. A provider SHALL refuse a routed request without an admission sequence with `403 admission_required`. While it cannot store outcomes, it SHALL refuse with `503 storage_low` the requests that change something and, whatever the method, the upgrades that it refuses without a reader key. It SHALL serve the others and leave open connections open.
 
 Core SHALL connect to every enabled provider that has a host label, whether or not its operations are active, and connect again when the connection ends. It SHALL send the reader key, or that there is none, before it reads a record. A record that breaks the protocol SHALL become a `routed_gap` with the reason `invalid_record`, without its contents, and SHALL be acknowledged, so that it does not hold back later ones. The provider SHALL keep at most 64 MiB of sealed content for core and leave out what exceeds it with `over_limit`.
 
@@ -146,7 +146,7 @@ Before an ordinary stop, the provider SHALL take no new requests and SHALL store
 
 #### Scenario: Refused body
 
-- **WHEN** the SDK refuses the body of an admitted `POST /images/load` with `403 body_integrity`
+- **WHEN** the kit refuses the body of an admitted `POST /images/load` with `403 body_integrity`
 - **THEN** core appends one `routed_outcome` with status 403 and without `request`, `response` or a resource, and the handler never started.
 
 #### Scenario: Interrupted upload

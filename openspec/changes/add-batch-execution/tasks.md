@@ -12,7 +12,7 @@ Start after upmaru/exos#10, #11, #5, #7 and #9 supply `POST /executions`, provid
 
 ## 2. Providers
 
-- [ ] 2.1 Carry batches as one plan with per-step receipts in `exos-provider/1`. Verification: SDK tests for receipt order and recovery after restart.
+- [ ] 2.1 Carry batches as one plan with per-step receipts in `exos-provider/1`. Verification: tests of the provider kit for receipt order and recovery after restart.
 - [ ] 2.2 Run batched `incus_instance_exec` in `exos-incus` without a WebSocket, with recorded and capped output. Verification: Incus fixture tests for truncation and a restart mid-batch yielding `ok`, `unknown`, `not_run`.
 
 ## 3. Acceptance

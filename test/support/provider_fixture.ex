@@ -168,8 +168,8 @@ defmodule ExOS.ProviderFixture do
   defp json(schema), do: %{"application/json" => %{"schema" => schema}}
 
   @doc """
-  Runs a provider for an entry. It answers its manifest like the SDK does, through `fun`,
-  which gets the honest manifest and may change it or return `{status, body}`.
+  Runs a provider for an entry. It answers its manifest like the provider kit does,
+  through `fun`, which gets the honest manifest and may change it or return `{status, body}`.
   """
   def run(entry, fun \\ & &1) do
     honest =

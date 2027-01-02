@@ -43,7 +43,7 @@ defmodule ExOS.Incus.Instances do
   end
 
   # The first instances in Incus's order, as many as `limit` and the size allow. If not
-  # even one fits, it is returned all the same, and the SDK refuses it as too large.
+  # even one fits, it is returned all the same, and the kit refuses it as too large.
   defp list(models, limit) do
     count = length(models)
     empty = %{"items" => [], "count" => count, "truncated" => false}

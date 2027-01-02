@@ -6,9 +6,9 @@ This is **fixture evidence**. The Incus and Docker backends are sockets that the
 
 ## What the test does
 
-[`listener_qualification_test.exs`](../../../../providers/sdk/test/listener_qualification_test.exs) starts the SDK's own `ExOS.SDK.Listener`, not a listener made for the test, on a socket in a temporary directory. It mounts the handlers that the libraries ship:
+[`listener_qualification_test.exs`](../../../../providers/kit/test/listener_qualification_test.exs) starts the provider kit's own `ExOS.Kit.Listener`, not a listener made for the test, on a socket in a temporary directory. It mounts the handlers that the libraries ship:
 
-- `/provider/...` goes to the SDK's Plug router;
+- `/provider/...` goes to the kit's Plug router;
 - every other path goes to `Opsmaru.Incus.Gateway.CowboyHandler`, whose fallback is `Opsmaru.Containers.Docker.CowboyHandler`.
 
 Both handlers are mounted together only to test them on one listener. The Incus and Docker gateways stay separate providers.
@@ -22,11 +22,11 @@ Both handlers are mounted together only to test them on one listener. The Incus 
 | The client ends its input: the backend sees the end, and its later output still arrives | passed | passed |
 | The backend ends its output: the client sees the end, and its later input still arrives | passed | passed |
 
-Versions, pinned in the SDK's `mix.lock`: Cowboy 2.21.0, Plug.Cowboy 2.9.0, Ranch 2.4.0, `opsmaru_incus` 0.2.12, `opsmaru_containers` 0.5.4.
+Versions, pinned in the kit's `mix.lock`: Cowboy 2.21.0, Plug.Cowboy 2.9.0, Ranch 2.4.0, `opsmaru_incus` 0.2.12, `opsmaru_containers` 0.5.4.
 
 ## What makes half-close work
 
-The Docker library keeps the write side open only when the listener's transport is `:ranch_tcp`. The SDK checks the peer's user ID in a Ranch protocol in front of Cowboy, so the transport stays `:ranch_tcp`. A listener that wraps the transport would have to be qualified again.
+The Docker library keeps the write side open only when the listener's transport is `:ranch_tcp`. The kit checks the peer's user ID in a Ranch protocol in front of Cowboy, so the transport stays `:ranch_tcp`. A listener that wraps the transport would have to be qualified again.
 
 ## A limit
 

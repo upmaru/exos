@@ -3,12 +3,12 @@ defmodule ExOS.Incus.Handler do
   Creates instances exactly as ExOS admitted them, and reads them for agents.
 
   A submission sends one create and returns as soon as Incus has accepted it. The
-  reference is then on disk, and the SDK follows the operation with `lookup/3`.
+  reference is then on disk, and the provider kit follows the operation with `lookup/3`.
   """
-  @behaviour ExOS.SDK.Handler
+  @behaviour ExOS.Kit.Handler
 
   alias ExOS.Incus.{Backend, Host, Instances, Preview}
-  alias ExOS.SDK.Context
+  alias ExOS.Kit.Context
   alias Opsmaru.Incus
   alias Opsmaru.Incus.Operations.{Composite, InstancePlan}
 

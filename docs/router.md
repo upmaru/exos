@@ -73,4 +73,4 @@ Host: localhost
 
 ## Checks
 
-The [VM test](../nix/tests/router.nix) runs the router with core and a test provider. It needs Linux with KVM: `nix build .#checks.x86_64-linux.router`. [Another](../nix/tests/uploads.nix) sends recorded uploads through it, and [a third](../nix/tests/upload-provider.nix) sends them to ExOS and a provider on the SDK.
+The [VM test](../nix/tests/router.nix) runs the router with core and a test provider. It needs Linux with KVM: `nix build .#checks.x86_64-linux.router`. [Another](../nix/tests/uploads.nix) sends recorded uploads through it, and [a third](../nix/tests/upload-provider.nix) sends them to ExOS and a provider on the [provider kit](provider-protocol.md).

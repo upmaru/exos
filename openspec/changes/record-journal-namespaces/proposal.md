@@ -34,5 +34,5 @@ What such a place is called differs. Incus has projects, and another provider ca
 
 - `ExOS.Journal`, its first migration, the projections of executions and approvals, the descriptor of a capability, the readers of the journal and the feed, and the pages for gateways.
 - The policy document, in ExOS and in every host that writes one. Both change together, because ExOS refuses a field that it does not know.
-- The contracts of `exos-incus` and the check of the provider SDK get one more line.
+- The contracts of `exos-incus` and the check of the provider kit get one more line.
 - **The input of the hash changes.** Whoever verifies the chain outside ExOS has to know the new field. No host has a journal to keep, because ExOS has not launched. So the migrations that make the two tables change, and there is no conversion.

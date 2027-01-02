@@ -16,7 +16,7 @@ defmodule ExOS.Incus.Application do
   """
   use Application
   alias ExOS.Incus.{Backend, Contracts, Handler}
-  alias ExOS.SDK.{Bundle, Server}
+  alias ExOS.Kit.{Bundle, Server}
 
   @identity [provider: "exos-incus", version: Mix.Project.config()[:version]]
 
@@ -34,7 +34,7 @@ defmodule ExOS.Incus.Application do
     manifest
   end
 
-  @doc "The options of `ExOS.SDK.Server`. Raises if a setting is missing or unusable."
+  @doc "The options of `ExOS.Kit.Server`. Raises if a setting is missing or unusable."
   @spec options(%{String.t() => String.t()}) :: keyword()
   def options(env) do
     credentials = setting(env, "CREDENTIALS_DIRECTORY")

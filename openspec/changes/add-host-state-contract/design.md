@@ -9,7 +9,7 @@
 | The signer reads the key from a file, as the 54-byte PKCS#8 form of Teals. It stops if the file is not valid, and never makes a key | `lib/exos/journal/signer.ex` |
 | The module hands ExOS that file with `LoadCredential=` | `nix/modules/exos.nix` |
 | Core applies its own missing migrations at every start | `lib/exos/repo.ex` |
-| The provider SDK gives each of its files a version and refuses any other | `providers/sdk/lib/exos/sdk/database.ex` |
+| The provider kit gives each of its files a version and refuses any other | `providers/kit/lib/exos/kit/database.ex` |
 | Before launch, a migration or a provider's schema is edited in place | `adopt-eventful-state-machines`, Migration |
 | The module defines a provider's user and group and refuses a second definition | `nix/modules/providers.nix` |
 
@@ -71,7 +71,7 @@ Core and each provider have a `state.json` beside their `mix.exs`. It has one li
 
 The highest number is the current version. The package reads it into `passthru.stateVersion`, so a Nix build has it without starting anything.
 
-**What the digest covers.** A test makes the databases from nothing, as a first start does, and hashes each table, index and trigger as SQLite reports it. For core it adds the numbers of the migrations, and for a provider the version in each file. The provider's test covers every database in its state directory, also those of the SDK. So a change in the SDK shows up in each provider.
+**What the digest covers.** A test makes the databases from nothing, as a first start does, and hashes each table, index and trigger as SQLite reports it. For core it adds the numbers of the migrations, and for a provider the version in each file. The provider's test covers every database in its state directory, also those of the kit. So a change in the kit shows up in each provider.
 
 **What happens on a change.** The test fails and names both ways on:
 

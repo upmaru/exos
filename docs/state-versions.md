@@ -21,7 +21,7 @@ A test makes the state from nothing, as a first start does, and compares its dig
 | After a release, and the current version is in that release | Leave its line as it is and add the next number. |
 | After a release, and the current version was added since then | Replace the digest of the current version. No release has it yet. |
 
-A change in the provider SDK changes the record of every provider that is built on it.
+A change in the provider kit changes the record of every provider that is built on it.
 
 **Some formats have no schema**, so the test cannot see a change in them:
 
@@ -45,7 +45,7 @@ elixir scripts/released_state.exs
 
 ## A new provider
 
-1. Add `state.json` beside its `mix.exs`, and a test that starts the provider on an empty directory, stops it and calls [`ExOS.StateVersion`](../providers/sdk/test/support/state_version.ex). [The one of `exos-incus`](../providers/exos-incus/test/state_version_test.exs) is an example.
+1. Add `state.json` beside its `mix.exs`, and a test that starts the provider on an empty directory, stops it and calls [`ExOS.StateVersion`](../providers/kit/test/support/state_version.ex). [The one of `exos-incus`](../providers/exos-incus/test/state_version_test.exs) is an example.
 2. State the version in its Nix package: `passthru.stateVersion = import ../nix/state-version.nix lib (lib.importJSON ./state.json);`, with the paths from that file.
 
 ## What a host reads

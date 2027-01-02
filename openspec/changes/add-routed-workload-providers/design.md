@@ -40,7 +40,7 @@ ExOS core ──HTTP+JSON──▶ /run/exos-providers/<id>/http.sock (plans, su
 exos/
   mix.exs                  ExOS core: Phoenix, Ecto, no Opsmaru dependencies
   providers/
-    sdk/                   exos_provider: protocol, manifest, cassette build, outcome reporting
+    kit/                   exos_kit: protocol, manifest, cassette build, outcome reporting
     exos-incus/            one project, two releases: exos_incus and exos_incus_gateway
     exos-containers-gateway/  release exos_containers_gateway
     exos-caddy/            ingress adapter (add-governed-incus-providers follow-on)
@@ -100,7 +100,7 @@ It does not check that the journal can append. A full disk therefore shows as re
 
 - The gateway streams request bodies without buffering, hashes them in flight and ends them with the signed end record defined by `gateway-assertions`.
 - The router forwards chunked bodies unchanged and flushes immediately (`flush_interval -1`).
-- Providers stage uploads (build contexts, image tarballs, `file push`, image imports) in their state directory, hash them as they arrive and commit only after the end record matches the received bytes. A mismatch, a truncated body or a missing record discards the staged bytes and the request fails with no effect. The provider SDK does this before the workload library starts, with the gateway's public key from core's admission answer (`gateway-assertions`, decision 6).
+- Providers stage uploads (build contexts, image tarballs, `file push`, image imports) in their state directory, hash them as they arrive and commit only after the end record matches the received bytes. A mismatch, a truncated body or a missing record discards the staged bytes and the request fails with no effect. The provider kit does this before the workload library starts, with the gateway's public key from core's admission answer (`gateway-assertions`, decision 6).
 - Responses stream back without buffering. Docker progress streams and Incus operation output pass through as they are produced.
 
 ### 6. `exos-incus-gateway`: native `/1.0`
@@ -173,15 +173,15 @@ The method does not say everything. An upgraded connection can open with `GET` a
 
 #### Who reports
 
-**The SDK reports, not the handler.** A Cowboy stream handler of the SDK stands in front of the workload library and sees every routed request, its verified body, the answer and the end. It keeps one outcome for each request that has an admission, or counts it in a gap if it cannot store it. So a refused body, an interrupted upload and a crashed handler cannot be forgotten, and no request is reported twice. The provider adds only what the SDK cannot know: the ID of the created resource, and what kind of connection an upgrade opens.
+**The kit reports, not the handler.** A Cowboy stream handler of the kit stands in front of the workload library and sees every routed request, its verified body, the answer and the end. It keeps one outcome for each request that has an admission, or counts it in a gap if it cannot store it. So a refused body, an interrupted upload and a crashed handler cannot be forgotten, and no request is reported twice. The provider adds only what the kit cannot know: the ID of the created resource, and what kind of connection an upgrade opens.
 
-- **A request that the SDK refuses**, or whose body never ends, has an outcome with the status that was sent, or none, and without a resource, `request` and `response`. This holds for `body_integrity` and `reader_key_unavailable`, and for `storage_low` if the outcome can be stored by then. Otherwise the gap counts it, and its status is lost.
-- **If the handler ran and there was an answer**, the outcome always has a `response`, if only `{"length": 0}`. History can therefore tell a refusal by the SDK from one by the backend.
+- **A request that the kit refuses**, or whose body never ends, has an outcome with the status that was sent, or none, and without a resource, `request` and `response`. This holds for `body_integrity` and `reader_key_unavailable`, and for `storage_low` if the outcome can be stored by then. Otherwise the gap counts it, and its status is lost.
+- **If the handler ran and there was an answer**, the outcome always has a `response`, if only `{"length": 0}`. History can therefore tell a refusal by the kit from one by the backend.
 - **A routed request without an admission sequence** is refused with `403 admission_required`. The router always sends the sequence, so only a request that went around it lacks one.
-- **On an ordinary stop**, such as an update or a restart of the service, the SDK takes no new requests, ends what is open and stores it before the provider exits: an outcome with the status that was sent, or none, and for each connection the open part and a closing with the reason `provider_stopped`. It has 5 seconds for this. What is not stored by then is missing, as after a crash.
+- **On an ordinary stop**, such as an update or a restart of the service, the kit takes no new requests, ends what is open and stores it before the provider exits: an outcome with the status that was sent, or none, and for each connection the open part and a closing with the reason `provider_stopped`. It has 5 seconds for this. What is not stored by then is missing, as after a crash.
 - **After a crash or a kill**, the requests and connections that were open have no outcome and no closing. A request whose head Cowboy cannot parse, or that never reached the provider, has none either. ExOS does not invent one.
 
-**History must not show these as still running.** Each time a provider starts, the SDK stores a `start` record with a random ID behind everything that is left from before. Core journals it once as `routed_start`. If an admission or an opening has no end and a later `routed_start` of its provider follows it, its end is unknown. Without such an entry the end is only not reported yet. History never says that a request or connection is running. An outcome that arrives later still counts, because a request can be admitted just before the start and reach the provider after it.
+**History must not show these as still running.** Each time a provider starts, the kit stores a `start` record with a random ID behind everything that is left from before. Core journals it once as `routed_start`. If an admission or an opening has no end and a later `routed_start` of its provider follows it, its end is unknown. Without such an entry the end is only not reported yet. History never says that a request or connection is running. An outcome that arrives later still counts, because a request can be admitted just before the start and reach the provider after it.
 
 **If outcomes cannot be written**, the provider refuses requests that change something with `503 storage_low` until a write succeeds again. Before each one it first writes the gap for the outcomes that it lost. It also refuses the upgrades that need a reader key, such as a terminal or SFTP, whatever their method. Other requests are served. Connections that are already open go on, because the owner may need such a terminal to make room. What cannot be stored of them is lost, and the closing or the gap counts it. Core is stricter: while its journal cannot append, it admits no routed request at all, not even a read.
 
@@ -198,23 +198,23 @@ The method does not say everything. An upgraded connection can open with `GET` a
 
 #### Upgraded connections
 
-**The SDK stands between the client and the workload library.** Cowboy hands an upgraded connection over with one command, which passes the SDK's stream handler. The SDK gives the library one end of a local socket pair and copies the bytes between the other end and the client. It then sees both directions of every kind of upgrade, and the libraries stay as they are. A trial with the [listener tests](../../../providers/sdk/test/listener_qualification_test.exs) relayed an Incus SFTP upgrade, a Docker attach and an Incus terminal over a WebSocket in both directions, the first two with a half-close.
+**The kit stands between the client and the workload library.** Cowboy hands an upgraded connection over with one command, which passes the kit's stream handler. The kit gives the library one end of a local socket pair and copies the bytes between the other end and the client. It then sees both directions of every kind of upgrade, and the libraries stay as they are. A trial with the [listener tests](../../../providers/kit/test/listener_qualification_test.exs) relayed an Incus SFTP upgrade, a Docker attach and an Incus terminal over a WebSocket in both directions, the first two with a half-close.
 
 - **An upgraded connection has an opening and a closing instead of an outcome.** The opening holds the request body as an outcome would, because Docker starts an exec with a `POST` and a body. An upgrade that the backend refuses has an ordinary outcome.
-- **An upgrade is a request with `connection: upgrade`.** The SDK ends a connection that a handler upgrades without it, and reports an outcome with the status `null`. So no upgrade gets past the checks below.
+- **An upgrade is a request with `connection: upgrade`.** The kit ends a connection that a handler upgrades without it, and reports an outcome with the status `null`. So no upgrade gets past the checks below.
 - **The provider names the kind** of each upgrade, and the opening holds it as `kind`: `reports`, `terminal` or `transfer`. Whether a request only reports is decided from the request, before the backend is called. Whether it is a terminal may need the backend, so the handler says that before it upgrades. Without a word from it, the connection is a transfer.
   - *reports only*, such as `GET /1.0/events`. It is served without a reader key.
   - *terminal*, a connection with a TTY: an interactive exec, an attach to a container with a TTY, an instance's console, and the second connection that Incus opens for the size and the signals of such a terminal.
   - *transfer*, everything else, such as SFTP, a block device, a BuildKit session, or an exec without a TTY. An upgrade that the provider does not know is a transfer.
 - **A transfer and a stream that only reports** are recorded by their size in each direction, with a SHA-256 above 64 KiB.
-- **The size of a WebSocket connection** is the payload of its data frames, text as well as binary, because Incus sends a window's size and signals as text. Pings, pongs, close frames and the frames' headers are in no size, digest or part. The SDK removes the client's offer to compress the payload.
+- **The size of a WebSocket connection** is the payload of its data frames, text as well as binary, because Incus sends a window's size and signals as text. Pings, pongs, close frames and the frames' headers are in no size, digest or part. The kit removes the client's offer to compress the payload.
 - **The closing says why**:
   - `client_closed` if the client ended first and the provider had nothing more for it after that, otherwise `backend_closed`. On a WebSocket a close frame counts as the end. This is a best guess: with `echo x | docker run -i`, the client ends its input first and the backend ends the connection later. A command that prints nothing after its input ended counts as ended by the client.
-  - `output_lost` if the client did not take all that the provider had for it, because it was gone or did not read the last bytes within 30 seconds. So a closing that says `client_closed` or `backend_closed` hides no loss that the SDK knows of.
+  - `output_lost` if the client did not take all that the provider had for it, because it was gone or did not read the last bytes within 30 seconds. So a closing that says `client_closed` or `backend_closed` hides no loss that the kit knows of.
   - `reader_key_withdrawn`, `provider_stopped`, or `failed`.
   - A reason that the provider gives when it closes a connection itself, for example because a certificate was revoked.
 
-**What a side wrote before it closed is still passed on.** A write to a side that is gone fails, while its last bytes can still wait to be read. The SDK reads them and gives them to the other side, for at most 30 seconds. Erlang's `:gen_tcp` closes a socket after a failed write and drops what waits in it, so the relay uses `:socket` for its own ends.
+**What a side wrote before it closed is still passed on.** A write to a side that is gone fails, while its last bytes can still wait to be read. The kit reads them and gives them to the other side, for at most 30 seconds. Erlang's `:gen_tcp` closes a socket after a failed write and drops what waits in it, so the relay uses `:socket` for its own ends.
 
 **A terminal is recorded in parts.** Each part is one `routed_stream` entry with the event `content`, its number and its sealed content. Core tells a repeated part from a new one by the admission and the number. A part ends at 64 KiB, or one minute after its first byte, or with the connection. Until then its bytes are only in the provider's memory. A quiet terminal adds nothing.
 

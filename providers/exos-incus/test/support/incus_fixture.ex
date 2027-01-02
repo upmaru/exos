@@ -1,8 +1,8 @@
 defmodule ExOS.Incus.Fixture do
   @moduledoc "The whole provider in front of a scripted Incus, called as ExOS calls it."
-  import ExOS.SDK.Fixture, only: [envelope: 0, envelope: 1, request: 5, uid: 0]
+  import ExOS.Kit.Fixture, only: [envelope: 0, envelope: 1, request: 5, uid: 0]
   alias ExOS.Incus.Application, as: Provider
-  alias ExOS.SDK.{Fixture, Receipts, Server}
+  alias ExOS.Kit.{Fixture, Receipts, Server}
 
   @receipt Receipts.id("exec-1", "step-1")
 
