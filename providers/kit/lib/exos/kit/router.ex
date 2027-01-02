@@ -42,6 +42,9 @@ defmodule ExOS.Kit.Router do
   defp route(conn, "POST", ["provider", "reads"], envelope, config),
     do: with_body(conn, envelope, &Operations.read(config, envelope, &1))
 
+  defp route(conn, "POST", ["provider", "usage"], envelope, config),
+    do: with_body(conn, envelope, &Operations.usage(config, envelope, &1))
+
   defp route(conn, "POST", ["provider", "submissions"], envelope, config),
     do: with_body(conn, envelope, &Operations.submit(config, envelope, &1))
 

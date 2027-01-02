@@ -74,6 +74,12 @@ defmodule ExOS.Kit.Fixture do
     request(provider.socket, "POST", "/provider/reads", envelope(headers), body)
   end
 
+  @doc "Asks for the usage, with any part of the body replaced."
+  def usage(provider, overrides \\ %{}, headers \\ []) do
+    body = plan_body() |> Map.delete("input") |> Map.merge(overrides)
+    request(provider.socket, "POST", "/provider/usage", envelope(headers), body)
+  end
+
   @doc "Plans over the socket. Returns the submission that core would make, and its digest."
   def admitted(provider, overrides \\ %{}) do
     {200, _, plan} = request(provider.socket, "POST", "/provider/plans", envelope(), plan_body())

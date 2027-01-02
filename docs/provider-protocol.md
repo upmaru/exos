@@ -21,6 +21,7 @@ Every request carries these headers. They are checked first, on every route.
 | `GET /provider/manifest` | Versions, operations, cassette digests, the binding and the current guard |
 | `POST /provider/plans` | Resolve an input to an exact plan. Changes nothing. |
 | `POST /provider/reads` | Run a read-only operation and return its result |
+| `POST /provider/usage` | What the namespaces of the target use, and what is free there. Changes nothing. Optional |
 | `POST /provider/submissions` | Submit an admitted plan, at most once |
 | `GET /provider/receipts/{id}` | What is known about a submitted step |
 | `/provider/observe` | WebSocket with receipt changes, routed outcomes and upgraded connections |
@@ -61,6 +62,37 @@ The contract marks the operation as read-only and declares its largest result:
 - **A caller that disconnects does not end a read.** It keeps its place until it finishes or its deadline passes.
 
 A provider implements the `read/3` callback of `ExOS.Kit.Handler`. One without read-only operations does not need it.
+
+## Usage
+
+ExOS can keep creates below [what the host can safely give](deployment-policy.md#what-the-host-can-safely-give). For that it asks the provider what is there, with the plan and once more before it admits the create. The question is for core alone. It is no operation, so the manifest does not have it and an agent cannot call it.
+
+The body names `provider`, `target`, `generation`, `operation_id` and `contract_version`, as for a plan, and nothing else. The operation has to be one that needs a plan. The answer is this object, with nothing around it:
+
+```json
+{
+  "namespaces": {"web": {"instances": 4, "running": 3, "cpu": 8, "memory_bytes": 4294967296,
+    "memory_running_bytes": 3221225472, "disk_bytes": 8589934592, "unlimited": 1}},
+  "free": {"memory_bytes": 1932735283, "disk_bytes": 21474836480}
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `namespaces` | Every [namespace](#the-namespace) that the provider can reach on the target. One without instances is there too, with zeros |
+| `instances`, `running` | All instances, whoever made them, and how many of them run |
+| `unlimited` | How many of the instances have no fixed limit for their CPUs, memory or disk. **They are in `instances` and `running`, and in none of the amounts** |
+| `cpu`, `memory_bytes`, `disk_bytes` | The sums of the limits of the others, also of stopped ones |
+| `memory_running_bytes` | The part of `memory_bytes` that belongs to running instances |
+| `free` | The memory and disk that the machine has left now, or `null` if the provider cannot say it. ExOS then asks a person |
+
+- **All fields are required and no others are allowed.** Each amount is a whole number from 0 to 2^53 - 1. Core uses nothing of an answer with a missing, repeated or unknown field, or with sums that no instances can have.
+- **Less than there is must never look like all of it.** A namespace that the provider lost while it counted is left out. If anything else cannot be counted, the provider refuses with `usage_refused` and a `refusal`, like `plan_refused`. ExOS admits no create then.
+- **The answer has at most 256 KiB.** The kit refuses a larger one with `result_too_large`.
+- **It is old after ten seconds**, counted from the moment at which core began to ask. Core asks once and does not repeat the question.
+- **A question counts as a [read](#reads)** for the limit on how much runs at once.
+
+A provider implements the `usage/2` callback of `ExOS.Kit.Handler`. One without it answers `404 not_found`, as one from before this route does, and everything else works as before. Only on a target with a `capacity` in the baseline does ExOS admit no create of such a provider.
 
 ## Receipts
 
@@ -362,7 +394,7 @@ A namespace is the part of the target that an operation acts in. For Incus it is
 
 A contract that breaks a rule, or declares nothing, cannot be packaged, and core does not activate its provider.
 
-Each request of core has a time limit, and its answer a size limit: 1 MiB for the manifest, the contract's own limit for a read, and 64 KiB for an error. Core never sends a request again by itself.
+Each request of core has a time limit, and its answer a size limit: 1 MiB for the manifest, the contract's own limit for a read, 256 KiB for the [usage](#usage), and 64 KiB for an error. Core never sends a request again by itself.
 
 ## Manifest and cassette
 
