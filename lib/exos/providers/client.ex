@@ -92,7 +92,11 @@ defmodule ExOS.Providers.Client do
     request(binding.socket, "POST", "/provider/plans", body, {@max_plan, timeout})
   end
 
-  @doc false
+  @doc """
+  Asks what the namespaces of the target use, for an operation that changes something. The
+  answer is as the provider sent it, and `ExOS.Providers.Usage` checks it.
+  """
+  @spec usage(Binding.t(), Contract.t(), pos_integer()) :: {:ok, map()} | {:error, failure()}
   def usage(%Binding{} = binding, %Contract{effects: :planned} = contract, timeout) do
     body = binding |> named(contract) |> Jason.encode!()
     request(binding.socket, "POST", "/provider/usage", body, {@max_usage, timeout})

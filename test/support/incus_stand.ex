@@ -12,6 +12,7 @@ defmodule ExOS.IncusStand do
 
   @build Path.expand("../../providers/exos-incus/_build/test/lib", __DIR__)
   @stand ExOS.Incus.Stand
+  @scripted ExOS.Incus.ScriptedIncus
   @application ExOS.Incus.Application
 
   @doc "Starts both and enables the provider for `target` in the directory `root`."
@@ -81,6 +82,11 @@ defmodule ExOS.IncusStand do
 
   def answer(stand, mode), do: call(stand.incus, @stand, :answer, [stand.script, mode])
   def creates(stand), do: call(stand.incus, @stand, :creates, [stand.script])
+
+  @doc "Changes the state of the scripted Incus under `path`, such as its `:instances`."
+  def change(stand, path, value),
+    do: call(stand.incus, @scripted, :change, [stand.script, path, value])
+
   def finish(stand, status), do: call(stand.incus, @stand, :finish, [stand.script, status])
 
   defp call(peer, module, fun, args), do: :peer.call(peer, module, fun, args, 15_000)

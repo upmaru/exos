@@ -89,6 +89,9 @@ defmodule ExOS.Kit.TestHandler do
   @impl true
   def read("thing_get", input, context), do: call(context, :read, [input, context])
 
+  @impl true
+  def usage("thing_create", context), do: call(context, :usage, [context])
+
   defp call(%{options: options} = context, name, args) do
     send(options.observer, {name, args})
     callback = Map.get(options, name, &default(name, &1, &2))
@@ -105,4 +108,5 @@ defmodule ExOS.Kit.TestHandler do
 
   defp default(:lookup, _, _), do: :unavailable
   defp default(:read, _, _), do: {:ok, %{"data" => "stored"}}
+  defp default(:usage, _, _), do: {:ok, %{namespaces: %{"one" => %{"instances" => 2}}, free: nil}}
 end

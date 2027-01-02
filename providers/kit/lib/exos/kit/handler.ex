@@ -71,6 +71,21 @@ defmodule ExOS.Kit.Handler do
   @callback read(operation(), input :: map(), Context.t()) ::
               {:ok, result :: map()} | {:error, refusal()}
 
-  # Only a provider with read-only operations needs it.
-  @optional_callbacks read: 3
+  @doc """
+  What the namespaces of the target use, with read requests only.
+
+  ExOS asks before it admits an operation that needs a plan, and counts on the answer. So
+  count everything that is there, whoever made it. What has no fixed limit counts in
+  `unlimited` and in no amount. If something cannot be counted, refuse: an answer that says
+  less than there is would let too much in. `free` is `nil` if the provider cannot say it.
+
+  `docs/provider-protocol.md` has the whole form.
+  """
+  @callback usage(operation(), Context.t()) ::
+              {:ok, %{namespaces: %{String.t() => map()}, free: map() | nil}}
+              | {:error, refusal()}
+
+  # Only a provider with read-only operations needs the one, and only one whose targets can
+  # have a capacity the other.
+  @optional_callbacks read: 3, usage: 2
 end

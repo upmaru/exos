@@ -6,9 +6,12 @@ defmodule ExOS.Kit.Operations do
 
   # The body of a plan request and of a read.
   @request ~w(contract_version generation input operation_id provider target)
+  # The body of a question about the usage, which has no input.
+  @usage @request -- ["input"]
   @submission ~w(contract_version execution_id generation guard operation_id plan policy provider restricted step_id target)
   @max_restricted 256
   @max_result 524_288
+  @max_usage 262_144
   # The longest that a lookup without a caller may take. Its connection can stall just when
   # the work ends. Incus forgets the end after five seconds, so the next lookup, which
   # follows after a pause of one second, has to start before that.
@@ -26,13 +29,16 @@ defmodule ExOS.Kit.Operations do
 
   defp run_read(config, envelope, operation, body) do
     context = context(config, envelope)
+
+    only_reads(config, envelope, fn ->
+      read_answer(operation, config.handler.read(body["operation_id"], body["input"], context))
+    end)
+  end
+
+  defp only_reads(config, envelope, fun) do
     left = Envelope.remaining(envelope)
 
-    read = fn ->
-      read_answer(operation, config.handler.read(body["operation_id"], body["input"], context))
-    end
-
-    case Work.run(config.reads, left, fn -> Work.within(left, read) end) do
+    case Work.run(config.reads, left, fn -> Work.within(left, fun) end) do
       {:ok, {:ok, answer}} -> answer
       {:ok, {:error, :timeout}} -> {:error, :deadline_exceeded}
       {:error, :busy} -> {:error, :busy}
@@ -51,14 +57,47 @@ defmodule ExOS.Kit.Operations do
     end
   end
 
-  defp read_answer(_, {:error, refusal}) do
+  defp read_answer(_, {:error, refusal}), do: refused(:read_refused, refusal)
+  defp read_answer(_, _), do: {:error, :provider_failed}
+
+  defp refused(kind, refusal) do
     case refusal(refusal) do
       nil -> {:error, :provider_failed}
-      refusal -> {:error, :read_refused, %{"refusal" => refusal}}
+      refusal -> {:error, kind, %{"refusal" => refusal}}
     end
   end
 
-  defp read_answer(_, _), do: {:error, :provider_failed}
+  # It only reads, so it has the limit of the reads and cannot keep out submissions.
+  def usage(config, envelope, body) do
+    with :ok <- shape(body, @usage, []),
+         :ok <- binding(config, body),
+         {:ok, operation} <- operation(config, body),
+         :ok <- planned(operation),
+         :ok <- counts(config.handler) do
+      context = context(config, envelope)
+      count = fn -> usage_answer(config.handler.usage(body["operation_id"], context)) end
+      only_reads(config, envelope, count)
+    end
+  end
+
+  # A provider without the callback answers as one from before this route.
+  defp counts(handler) do
+    if Code.ensure_loaded?(handler) and function_exported?(handler, :usage, 2),
+      do: :ok,
+      else: {:error, :not_found}
+  end
+
+  # Core checks the counts themselves, and uses none of them if one does not fit.
+  defp usage_answer({:ok, usage}) do
+    case json(usage, @max_usage) do
+      {:ok, %{"namespaces" => %{}, "free" => _} = usage} when map_size(usage) == 2 -> {:ok, usage}
+      {:error, :result_too_large} -> {:error, :result_too_large}
+      _ -> {:error, :provider_failed}
+    end
+  end
+
+  defp usage_answer({:error, refusal}), do: refused(:usage_refused, refusal)
+  defp usage_answer(_), do: {:error, :provider_failed}
 
   # The operation of a plan request or a read, if `kind` allows it on that route.
   defp requested(config, body, kind) do

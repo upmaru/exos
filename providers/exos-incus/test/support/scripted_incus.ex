@@ -15,6 +15,16 @@ defmodule ExOS.Incus.ScriptedIncus do
   (`cmd/incusd/instances_get.go`). To wait for an operation there is refused with 403 too
   (`operationWaitGet` in `cmd/incusd/operations.go`), as long as Incus knows the operation.
   That is checked when the request arrives, so one that waits already gets its answer.
+
+  The names of the projects and the instances of all projects are only those that the
+  certificate covers (`projectsGet` in `cmd/incusd/api_project.go` and `instancesGet`). The
+  resources of the machine and of a storage pool are open to a restricted certificate too
+  (`cmd/incusd/resources.go` and `EntitlementCanViewResources` in `driver_tls.go`), and
+  ignore the project. The list of the pools leaves out those that the project of the request
+  may not use, and that is `default` if it names none (`storagePoolsGet` in
+  `cmd/incusd/storage_pools.go` and `StoragePoolAllowed` in
+  `internal/server/project/project.go`). These are read in the source of Incus 7.0.1 and
+  7.5.1 and not tried. `:pool_lists` has other answers to that list, by the project.
   """
   @behaviour Plug
   import Plug.Conn
@@ -187,6 +197,9 @@ defmodule ExOS.Incus.ScriptedIncus do
       },
       operations: %{@operation => 103},
       instances: [instance("web"), instance("db", %{"type" => "virtual-machine"})],
+      resources: %{"memory" => %{"total" => 16_000, "used" => 6_000}},
+      pools: %{"default" => %{"space" => %{"total" => 900_000, "used" => 100_000}}},
+      pool_lists: %{},
       instance_state: %{"status" => "Running", "status_code" => 103, "pid" => 4711},
       create: fn _ -> accepted() end,
       before: fn _ -> :ok end
@@ -223,7 +236,7 @@ defmodule ExOS.Incus.ScriptedIncus do
 
   # The answer if the certificate is restricted and lacks the project of the request.
   defp not_covered(method, path, query, %{certificates: certificates} = state) do
-    project = project(method, path, query, state)
+    project = if query["all-projects"] != "true", do: project(method, path, query, state)
 
     with true <- is_binary(project),
          %{"restricted" => true, "projects" => projects} <- certificates["provider"],
@@ -281,18 +294,24 @@ defmodule ExOS.Incus.ScriptedIncus do
 
   defp answer("GET", [], _, _, state) do
     sync(
-      Map.merge(state.server, %{
-        "api_version" => "1.0",
-        "api_status" => "stable",
-        "auth" => "trusted",
-        "api_extensions" => ["projects"],
-        "environment" => %{"server" => "incus"}
-      })
+      Map.merge(
+        %{
+          "api_version" => "1.0",
+          "api_status" => "stable",
+          "auth" => "trusted",
+          "api_extensions" => ~w(projects instance_all_projects resources storage),
+          "environment" => %{"server" => "incus", "server_clustered" => false}
+        },
+        state.server
+      )
     )
   end
 
   defp answer("GET", ["certificates", id], _, _, state),
     do: found(state.certificates[id], %{"name" => id, "fingerprint" => id})
+
+  defp answer("GET", ["projects"], _, _, state),
+    do: sync(for name <- covered(state), do: "/1.0/projects/#{name}")
 
   defp answer("GET", ["projects", name], _, _, state),
     do: found(state.projects[name], %{"name" => name})
@@ -312,6 +331,26 @@ defmodule ExOS.Incus.ScriptedIncus do
       "profiles" => ["default"],
       "properties" => %{}
     })
+  end
+
+  defp answer("GET", ["resources"], _, _, state), do: found(state.resources, %{})
+
+  defp answer("GET", ["storage-pools"], query, _, state) do
+    project = query["project"] || "default"
+    config = state.projects[project]["config"] || %{}
+
+    state.pool_lists[project] ||
+      sync(for {name, _} <- state.pools, pool?(config, name), do: "/1.0/storage-pools/#{name}")
+  end
+
+  defp answer("GET", ["storage-pools", name, "resources"], _, _, state),
+    do: found(state.pools[name], %{})
+
+  defp answer("GET", ["instances"], %{"all-projects" => "true"} = query, _, state)
+       when is_list(state.instances) do
+    if is_map_key(query, "project"),
+      do: refusal(400, "Cannot specify a project when requesting all projects"),
+      else: sync(Enum.filter(state.instances, &(&1["project"] in [nil | covered(state)])))
   end
 
   defp answer("GET", ["instances"], query, _, %{instances: instances}) when is_list(instances) do
@@ -348,6 +387,21 @@ defmodule ExOS.Incus.ScriptedIncus do
 
   defp answer("POST", ["instances"], _, body, state), do: state.create.(body)
   defp answer(_, _, _, _, _), do: refusal(404, "not found")
+
+  defp pool?(config, name) do
+    access = config["restricted.storage-pools.access"] || ""
+
+    config["limits.disk.pool." <> name] != "0" and
+      (config["restricted"] != "true" or access == "" or name in String.split(access, ","))
+  end
+
+  defp covered(%{certificates: %{"provider" => certificate}, projects: projects}) do
+    names = Map.keys(projects)
+
+    if certificate["restricted"],
+      do: Enum.filter(names, &(&1 in certificate["projects"])),
+      else: names
+  end
 
   defp found(nil, _), do: refusal(404, "not found")
   defp found({_, _} = answer, _), do: answer

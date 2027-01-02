@@ -2,7 +2,7 @@
 
 `exos-incus` creates instances on Incus as ExOS admitted them, and reads instances for agents. It is a Mix project of its own in [`providers/exos-incus`](../providers/exos-incus), built on the [provider kit](provider-protocol.md). [`opsmaru_incus`](https://hex.pm/packages/opsmaru_incus) makes the plans and talks to Incus.
 
-**Status.** It has the operations `incus_instance_create`, `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`, tested against a scripted Incus. The NixOS test of `exos-incus-access` also runs creates and lists with a real one. It is packaged for NixOS, and [`exos-incus-access`](incus-access.md) gives it its certificate. No host uses it yet. Core sends it approved creates, tested with this provider in front of the scripted Incus, and reads, tested with a scripted provider only.
+**Status.** It has the operations `incus_instance_create`, `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`, tested against a scripted Incus. The NixOS test of `exos-incus-access` also runs creates and lists with a real one. It also tells ExOS [what its projects use](#what-the-projects-use), tested against the scripted Incus only. It is packaged for NixOS, and [`exos-incus-access`](incus-access.md) gives it its certificate. No host uses it yet. Core sends it approved creates, tested with this provider in front of the scripted Incus, and reads, tested with a scripted provider only.
 
 ## Authority
 
@@ -13,6 +13,8 @@ Before every plan, every create and every read, it asks Incus and refuses unless
 - Incus knows the provider by its certificate, and the certificate is in the trust store as a `client` certificate with `restricted: true`.
 - The certificate's `projects` include the project. A create without a project means `default`. A read without one is refused with `project_required`, before Incus is asked.
 - The project itself has `restricted=true`.
+
+Before it counts [what the projects use](#what-the-projects-use), it checks only the first of these. That question names no project.
 
 A refusal at this point has changed nothing on Incus. An admitted step that is refused is spent. It needs a new plan after the setup is repaired.
 
@@ -74,6 +76,32 @@ A list has up to `limit` instances (100 unless the input says otherwise, at most
 Incus sends the whole list of a project, whatever the `limit` is. If that is larger than 8 MiB, the read is refused with `native_too_large`. That takes about 1,000 instances with 8 KiB each.
 
 A read that Incus refuses gives `not_found` or `native` with the status. The message of Incus is not passed on, because it can quote a value.
+
+## What the projects use
+
+ExOS core asks with [`POST /provider/usage`](provider-protocol.md#usage) before it has a create approved, and again before it admits it. No agent can ask this.
+
+**The provider counts every instance in every project of its certificate**, whoever made it, running or not. The amounts are the limits after the profiles, as [for a create](#the-size-of-the-disk). An instance without a known limit for its CPUs, memory or disk counts in `unlimited`, and in none of the amounts.
+
+- **Everything but `Stopped` counts as running.** A frozen instance keeps its memory. In the status `Error` Incus could not find out.
+- **A project that was closed or opened while the provider counted is not in the answer.** Incus shows an empty list for a closed one, and that must not look like an empty project.
+- **If Incus refuses, is late or sends something else, there is no answer.** The same holds for a list of instances above 8 MiB and for more than 64 projects. ExOS then admits no create on a target with a `capacity`.
+- **The answer has no names of instances and none of their settings.**
+
+`free` is the memory and the disk that Incus reports for the machine at this moment. Incus counts caches as free memory. `free` is `null`, and ExOS asks a person, if Incus does not say one of them, and in two more cases:
+
+- **There are several storage pools.** The question does not say which one the next instance uses. The provider counts the pools that the projects in the answer may use, and those on which there are instances. Whether the `default` project may use them does not matter.
+- **Incus is a cluster.** It reports one machine and not all of them.
+
+The provider only reads. It sends at most seven requests and one more for each project, so 71 for 64 projects:
+
+| Requests | What for |
+| --- | --- |
+| 5 | `/1.0`, its own trust entry, and the names of its projects before and after the one list of all instances |
+| 1 for each project | The storage pools that the project may use. It stops at the second pool, or if Incus refuses one of these lists |
+| 2 | `/1.0/resources` and the resources of the one pool, if there is only one |
+
+If the time runs out during the last two rows, `free` is `null` and the sums are still in the answer. By the source of Incus 7.0.1 and 7.5.1 a restricted certificate may read all of them, and gets only its own projects and instances. This was read and not tried with a real Incus yet.
 
 ## Outcome of a create
 

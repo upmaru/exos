@@ -30,6 +30,7 @@ defmodule ExOS.Kit.Error do
     invalid_input: {422, "the input does not match the operation's contract"},
     plan_refused: {422, "the provider could not prepare a plan"},
     read_refused: {422, "the provider refused the read"},
+    usage_refused: {422, "the provider could not say what its namespaces use"},
     result_too_large: {422, "the result is larger than the operation declares"},
     busy: {503, "the provider runs as much work as it may"},
     guard_unavailable: {503, "the replay guard cannot record a receipt"},

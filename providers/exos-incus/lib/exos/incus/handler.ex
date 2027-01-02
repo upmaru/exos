@@ -7,7 +7,7 @@ defmodule ExOS.Incus.Handler do
   """
   @behaviour ExOS.Kit.Handler
 
-  alias ExOS.Incus.{Backend, Host, Instances, Preview}
+  alias ExOS.Incus.{Backend, Host, Instances, Preview, Usage}
   alias ExOS.Kit.Context
   alias Opsmaru.Incus
   alias Opsmaru.Incus.Operations.{Composite, InstancePlan}
@@ -102,6 +102,13 @@ defmodule ExOS.Incus.Handler do
 
   def read(_, _, _),
     do: {:error, %{kind: "project_required", message: "a read names its project"}}
+
+  @impl true
+  def usage(_operation, context) do
+    with {:ok, client} <- Backend.connect(context),
+         :ok <- Backend.restricted(client),
+         do: Usage.read(client)
+  end
 
   defp authorized(context, project) do
     with {:ok, client} <- Backend.connect(context),
