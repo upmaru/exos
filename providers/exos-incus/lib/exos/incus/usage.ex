@@ -8,8 +8,9 @@ defmodule ExOS.Incus.Usage do
   counts in `unlimited` and in none of the amounts. If Incus cannot be asked or an answer
   cannot be read, there is no answer at all.
 
-  One request lists the instances of all projects, so their number does not matter. Nothing
-  of an instance leaves this module but its part of the sums.
+  One request lists the instances of all projects. Only for what is free does each project
+  cost one more, because Incus may hide a storage pool from one project and show it to
+  another. Nothing of an instance leaves this module but its part of the sums.
   """
   alias ExOS.Incus.Backend
   alias Opsmaru.Incus
@@ -42,7 +43,7 @@ defmodule ExOS.Incus.Usage do
          {:ok, instances} <- instances(client),
          {:ok, now} <- projects(client) do
       names = Enum.filter(before, &(&1 in now))
-      {:ok, %{namespaces: count(names, instances), free: free(client, instances)}}
+      {:ok, %{namespaces: count(names, instances), free: free(client, names, instances)}}
     end
   end
 
@@ -95,12 +96,13 @@ defmodule ExOS.Incus.Usage do
 
   # One number for the machine. It is not known if there are several pools, because the
   # question does not say on which one the next instance goes, or several machines.
-  defp free(client, instances) do
+  defp free(_, [], _), do: nil
+
+  defp free(client, names, instances) do
     with %{"environment" => %{"server_clustered" => false}} <- client.server.raw,
+         {:ok, pool} <- only_pool(client, names, Enum.uniq(pools(instances))),
          {:ok, %{data: %{"memory" => memory}}} <- Backend.get(client, "GetServerResources", %{}),
          {:ok, memory} <- left(memory),
-         {:ok, names} <- Backend.get(client, "GetStoragePoolNames", %{}),
-         [pool] <- Enum.uniq(names ++ pools(instances)),
          {:ok, %{data: %{"space" => space}}} <-
            Backend.get(client, "GetStoragePoolResources", %{"name" => pool}),
          {:ok, disk} <- left(space) do
@@ -110,7 +112,19 @@ defmodule ExOS.Incus.Usage do
     end
   end
 
-  # Incus leaves a pool out of its list if the default project may not use it.
+  # The one pool that the instances have and the projects may use. Without a project Incus
+  # would answer for `default`, from which a pool of the agents can be hidden. A second pool
+  # settles it, so no further project is asked then.
+  defp only_pool(_, _, [_, _ | _]), do: :several
+  defp only_pool(_, [], [pool]), do: {:ok, pool}
+  defp only_pool(_, [], []), do: :none
+
+  defp only_pool(client, [name | names], known) do
+    with {:ok, pools} <- Backend.get(Incus.project(client, name), "GetStoragePoolNames", %{}),
+         do: only_pool(client, names, Enum.uniq(known ++ pools))
+  end
+
+  # An instance can still be on a pool that its project may no longer use.
   defp pools(instances) do
     for %{"expanded_devices" => %{} = devices} <- instances,
         {_, %{"pool" => <<_, _::binary>> = pool}} <- devices,

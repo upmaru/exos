@@ -90,10 +90,18 @@ ExOS core asks with [`POST /provider/usage`](provider-protocol.md#usage) before 
 
 `free` is the memory and the disk that Incus reports for the machine at this moment. Incus counts caches as free memory. `free` is `null`, and ExOS asks a person, if Incus does not say one of them, and in two more cases:
 
-- **There are several storage pools.** The question does not say which one the next instance uses.
+- **There are several storage pools.** The question does not say which one the next instance uses. The provider counts the pools that the projects in the answer may use, and those on which there are instances. Whether the `default` project may use them does not matter.
 - **Incus is a cluster.** It reports one machine and not all of them.
 
-The provider sends eight read requests, whatever the number of projects. It reads `/1.0`, its own trust entry, the names of its projects before and after the one list of all instances, `/1.0/resources`, and the storage pool with its resources. By the source of Incus 7.0.1 and 7.5.1 a restricted certificate may read all of them, and gets only its own projects and instances. This was read and not tried with a real Incus yet.
+The provider only reads. It sends at most seven requests and one more for each project, so 71 for 64 projects:
+
+| Requests | What for |
+| --- | --- |
+| 5 | `/1.0`, its own trust entry, and the names of its projects before and after the one list of all instances |
+| 1 for each project | The storage pools that the project may use. It stops at the second pool, or if Incus refuses one of these lists |
+| 2 | `/1.0/resources` and the resources of the one pool, if there is only one |
+
+If the time runs out during the last two rows, `free` is `null` and the sums are still in the answer. By the source of Incus 7.0.1 and 7.5.1 a restricted certificate may read all of them, and gets only its own projects and instances. This was read and not tried with a real Incus yet.
 
 ## Outcome of a create
 

@@ -140,7 +140,7 @@ defmodule ExOS.Incus.UsageTest do
     end
   end
 
-  test "64 projects take as many requests as one, and fit into the answer" do
+  test "64 projects fit into the answer, and each costs one request" do
     names = for n <- 1..64, do: String.pad_trailing("project-#{n}-", 63, "x")
     instances = for name <- names, n <- 1..3, do: instance("i#{n}", %{"project" => name})
     asked = fn incus -> length(Incus.requests(incus)) end
@@ -153,7 +153,7 @@ defmodule ExOS.Incus.UsageTest do
 
     one = with_projects(["agents"], [])
     namespaces!(one)
-    assert {asked.(one), asked.(many)} == {8, 8}
+    assert {asked.(one), asked.(many)} == {7 + 1, 7 + 64}
 
     # More than the answer may have is not cut off.
     more = with_projects(["one-more" | names], [])
@@ -278,11 +278,111 @@ defmodule ExOS.Incus.UsageTest do
     end
 
     test "is not known if there are several pools, also if Incus lists only one" do
-      pool = Incus.default([:pools, "default"])
-      assert free(%{pools: %{"default" => pool, "second" => pool}}) == nil
+      assert free(%{pools: pools(~w(default second))}) == nil
 
       assert free(%{}, [instance("web")]) == %{"memory_bytes" => 10_000, "disk_bytes" => 800_000}
       assert free(%{}, [instance("web", sized(%{}, %{"pool" => "hidden"}))]) == nil
+    end
+
+    defp pools(names), do: Map.new(names, &{&1, Incus.default([:pools, "default"])})
+
+    # The `free` of an Incus with the pools `first` and `second` and these projects, of which
+    # the certificate has all but `default`. Each project has its part of the configuration.
+    defp free_with(configs, changes \\ %{}) do
+      projects =
+        Map.new(configs, fn {name, config} ->
+          {name, %{"config" => Map.put(config, "restricted", "true")}}
+        end)
+
+      incus =
+        %{
+          instances: [],
+          pools: pools(~w(first second)),
+          projects: projects,
+          certificates: %{"provider" => trusted(Map.keys(projects) -- ["default"])}
+        }
+        |> Map.merge(changes)
+        |> Incus.start()
+
+      assert {200, _, %{"free" => free}} = usage(provider(incus))
+      {free, for({_, "/1.0/storage-pools", query, _} <- Incus.requests(incus), do: query)}
+    end
+
+    # Both ways in which a project can be kept from a pool.
+    defp without(pool, "a limit of 0"), do: %{"limits.disk.pool.#{pool}" => "0"}
+
+    defp without(pool, "a list of others"),
+      do: %{"restricted.storage-pools.access" => hd(~w(first second) -- [pool])}
+
+    defp without(pool), do: without(pool, "a limit of 0")
+
+    for way <- ["a limit of 0", "a list of others"] do
+      test "does not depend on a pool that #{way} hides from the default project" do
+        without = &without(&1, unquote(way))
+
+        # An agent can still use both, although nothing is on the second one.
+        assert {nil, _} = free_with(%{"default" => without.("second"), "agents" => %{}})
+
+        # The only pool of the agents is the hidden one.
+        pools = Map.put(pools(["first"]), "second", space(50, 20))
+        configs = %{"default" => without.("second"), "agents" => without.("first")}
+        assert {free, [%{"project" => "agents"}]} = free_with(configs, %{pools: pools})
+        assert free == %{"memory_bytes" => 10_000, "disk_bytes" => 30}
+      end
+    end
+
+    defp space(total, used), do: %{"space" => %{"total" => total, "used" => used}}
+
+    test "is not known if each project has another pool" do
+      configs = %{"a" => without("first"), "b" => without("second")}
+      assert {nil, [%{"project" => "a"}, %{"project" => "b"}]} = free_with(configs)
+    end
+
+    test "is not known if Incus refuses the pools of one project" do
+      configs = Map.new(~w(a b c), &{&1, without("second")})
+      assert {%{}, [_, _, _]} = free_with(configs)
+
+      for name <- ~w(a b c), status <- [403, 500] do
+        lists = %{name => Incus.refusal(status)}
+        assert {nil, _} = free_with(configs, %{pool_lists: lists})
+      end
+    end
+
+    test "is not known without a project, also if an instance names a pool" do
+      incus = with_projects(["agents"], [instance("web")])
+
+      # Closed after the list, so that the instance is in it.
+      Incus.change(incus, [:before], fn {_, path, _, _} ->
+        if path == "/1.0/projects" and Enum.any?(Incus.requests(incus), &listed?/1),
+          do: Incus.change(incus, [:certificates, "provider"], trusted([]))
+      end)
+
+      assert {200, _, %{"namespaces" => none, "free" => nil}} = usage(provider(incus))
+      assert none == %{}
+    end
+
+    defp listed?({_, path, _, _}), do: path == "/1.0/instances"
+
+    test "takes no further question once there are two pools" do
+      configs = Map.new(1..64, &{"p#{&1}", %{}})
+      assert {nil, [_]} = free_with(configs)
+
+      # Two pools on which there are instances need no question at all.
+      on = &instance(&1, Map.put(sized(%{}, %{"pool" => &1}), "project", "p1"))
+      two = Enum.map(~w(first second), on)
+      assert {nil, []} = free_with(configs, %{instances: two})
+    end
+
+    test "is not known if the time is over, and the sums are still there" do
+      incus = with_projects(~w(agents other), [instance("web")])
+
+      Incus.change(incus, [:before], fn
+        {_, "/1.0/storage-pools", %{"project" => "other"}, _} -> Process.sleep(4_000)
+        _ -> :ok
+      end)
+
+      assert {200, _, answer} = usage(provider(incus), %{}, 3_000)
+      assert %{"namespaces" => %{"agents" => %{"instances" => 1}}, "free" => nil} = answer
     end
 
     test "is not known for a cluster, where Incus answers for one machine" do

@@ -19,8 +19,12 @@ defmodule ExOS.Incus.ScriptedIncus do
   The names of the projects and the instances of all projects are only those that the
   certificate covers (`projectsGet` in `cmd/incusd/api_project.go` and `instancesGet`). The
   resources of the machine and of a storage pool are open to a restricted certificate too
-  (`cmd/incusd/resources.go` and `EntitlementCanViewResources` in `driver_tls.go`). These
-  are read in the source of Incus 7.0.1 and 7.5.1 and not tried.
+  (`cmd/incusd/resources.go` and `EntitlementCanViewResources` in `driver_tls.go`), and
+  ignore the project. The list of the pools leaves out those that the project of the request
+  may not use, and that is `default` if it names none (`storagePoolsGet` in
+  `cmd/incusd/storage_pools.go` and `StoragePoolAllowed` in
+  `internal/server/project/project.go`). These are read in the source of Incus 7.0.1 and
+  7.5.1 and not tried. `:pool_lists` has other answers to that list, by the project.
   """
   @behaviour Plug
   import Plug.Conn
@@ -195,6 +199,7 @@ defmodule ExOS.Incus.ScriptedIncus do
       instances: [instance("web"), instance("db", %{"type" => "virtual-machine"})],
       resources: %{"memory" => %{"total" => 16_000, "used" => 6_000}},
       pools: %{"default" => %{"space" => %{"total" => 900_000, "used" => 100_000}}},
+      pool_lists: %{},
       instance_state: %{"status" => "Running", "status_code" => 103, "pid" => 4711},
       create: fn _ -> accepted() end,
       before: fn _ -> :ok end
@@ -330,8 +335,13 @@ defmodule ExOS.Incus.ScriptedIncus do
 
   defp answer("GET", ["resources"], _, _, state), do: found(state.resources, %{})
 
-  defp answer("GET", ["storage-pools"], _, _, state),
-    do: sync(for {name, _} <- state.pools, do: "/1.0/storage-pools/#{name}")
+  defp answer("GET", ["storage-pools"], query, _, state) do
+    project = query["project"] || "default"
+    config = state.projects[project]["config"] || %{}
+
+    state.pool_lists[project] ||
+      sync(for {name, _} <- state.pools, pool?(config, name), do: "/1.0/storage-pools/#{name}")
+  end
 
   defp answer("GET", ["storage-pools", name, "resources"], _, _, state),
     do: found(state.pools[name], %{})
@@ -377,6 +387,13 @@ defmodule ExOS.Incus.ScriptedIncus do
 
   defp answer("POST", ["instances"], _, body, state), do: state.create.(body)
   defp answer(_, _, _, _, _), do: refusal(404, "not found")
+
+  defp pool?(config, name) do
+    access = config["restricted.storage-pools.access"] || ""
+
+    config["limits.disk.pool." <> name] != "0" and
+      (config["restricted"] != "true" or access == "" or name in String.split(access, ","))
+  end
 
   defp covered(%{certificates: %{"provider" => certificate}, projects: projects}) do
     names = Map.keys(projects)
