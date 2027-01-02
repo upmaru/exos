@@ -57,7 +57,12 @@ defmodule ExOS.Incus.PreviewTest do
              "networks" => ["agents0"],
              "config" => %{"limits.cpu" => "2", "limits.memory" => "1GiB"},
              "devices" => %{
-               "root" => %{"type" => "disk", "path" => "/", "pool" => "default"},
+               "root" => %{
+                 "type" => "disk",
+                 "path" => "/",
+                 "pool" => "default",
+                 "size" => "10GiB"
+               },
                "eth0" => @nic
              },
              "restricted" => %{"config" => [], "devices" => []},

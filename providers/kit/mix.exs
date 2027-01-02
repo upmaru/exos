@@ -28,7 +28,7 @@ defmodule ExOS.Kit.MixProject do
       {:tama_dex, "~> 0.3.0"},
       # The listener is qualified against the handlers that providers mount. Only a
       # provider that needs one of these depends on it at run time.
-      {:opsmaru_incus, "~> 0.2.12", only: :test},
+      {:opsmaru_incus, "~> 0.2.15", only: :test},
       {:opsmaru_containers, "~> 0.5.4", only: :test},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
     ]

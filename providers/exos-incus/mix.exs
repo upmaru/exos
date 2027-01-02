@@ -27,7 +27,7 @@ defmodule ExOS.Incus.MixProject do
   defp deps do
     [
       {:exos_kit, path: "../kit"},
-      {:opsmaru_incus, "~> 0.2.13"},
+      {:opsmaru_incus, "~> 0.2.15"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
     ]
   end

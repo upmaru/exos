@@ -37,7 +37,7 @@ defmodule ExOS.IncusAccess.MixProject do
     [
       {:cowboy, "~> 2.21"},
       {:jason, "~> 1.4"},
-      {:opsmaru_incus, "~> 0.2.13"},
+      {:opsmaru_incus, "~> 0.2.15"},
       {:teals, "~> 0.3.0"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
     ]

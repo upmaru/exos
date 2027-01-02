@@ -22,7 +22,7 @@ Both handlers are mounted together only to test them on one listener. The Incus 
 | The client ends its input: the backend sees the end, and its later output still arrives | passed | passed |
 | The backend ends its output: the client sees the end, and its later input still arrives | passed | passed |
 
-Versions, pinned in the kit's `mix.lock`: Cowboy 2.21.0, Plug.Cowboy 2.9.0, Ranch 2.4.0, `opsmaru_incus` 0.2.12, `opsmaru_containers` 0.5.4.
+Versions in the kit's `mix.lock` at the time: Cowboy 2.21.0, Plug.Cowboy 2.9.0, Ranch 2.4.0, `opsmaru_incus` 0.2.12, `opsmaru_containers` 0.5.4. The test passes with `opsmaru_incus` 0.2.15 too.
 
 ## What makes half-close work
 
