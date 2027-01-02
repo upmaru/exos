@@ -26,7 +26,7 @@ Only images in the host's own store can be used. Image remotes are not supported
 
 The plan tells ExOS how much disk the instance may take, as `disk_bytes` beside its CPUs and memory. It is the `size` of the root disk, from a profile or from the create itself. A disk in the create replaces that of the profile whole, also its size.
 
-**Without a stated size the amount is not known, and ExOS refuses the create.** The provider never fills in a default of Incus or of the storage pool. So give the root disk of the profile a size, for example `incus profile device set default root size=10GiB --project agents`. Every [grant](deployment-policy.md#grants) for creates needs a limit for `disk_bytes` too. Without one it refuses them all.
+**Without a stated size the amount is not known, and ExOS refuses the create.** The provider never fills in a default of Incus or of the storage pool. So give the root disk of the profile a size, for example `incus profile device set default root size=10GiB --project agents`. Incus applies a new size in a profile to the instances that already use it, too. Every [grant](deployment-policy.md#grants) for creates needs a limit for `disk_bytes` too. Without one it refuses them all.
 
 - **A virtual machine** has a second volume for its state. Its amount is `size` and `size.state` together, and is not known if one of them is missing. The approver sees `size`, and `size.state` only as a name in `omitted`.
 - **Attached volumes, `tmpfs:` mounts and paths on the host are not counted.** The approver sees them under `devices`.
