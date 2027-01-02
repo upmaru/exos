@@ -6,7 +6,7 @@ defmodule ExOS.TestProvider.MixProject do
       app: :exos_test,
       version: "0.1.0",
       elixir: "~> 1.19",
-      deps: [{:exos_provider, path: "../../../providers/sdk"}],
+      deps: [{:exos_kit, path: "../../../providers/kit"}],
       releases: [exos_test: [include_executables_for: [:unix]]]
     ]
   end

@@ -7,9 +7,9 @@ beamPackages.mixRelease rec {
   src = lib.fileset.toSource {
     root = ../../..;
     fileset = lib.fileset.unions [
-      ../../../providers/sdk/mix.exs
-      ../../../providers/sdk/config
-      ../../../providers/sdk/lib
+      ../../../providers/kit/mix.exs
+      ../../../providers/kit/config
+      ../../../providers/kit/lib
       ./mix.exs
       ./mix.lock
       ./config

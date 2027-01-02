@@ -1,6 +1,6 @@
 # Incus provider
 
-`exos-incus` creates instances on Incus as ExOS admitted them, and reads instances for agents. It is a Mix project of its own in [`providers/exos-incus`](../providers/exos-incus), built on the SDK of the [provider protocol](provider-protocol.md). [`opsmaru_incus`](https://hex.pm/packages/opsmaru_incus) makes the plans and talks to Incus.
+`exos-incus` creates instances on Incus as ExOS admitted them, and reads instances for agents. It is a Mix project of its own in [`providers/exos-incus`](../providers/exos-incus), built on the kit of the [provider protocol](provider-protocol.md). [`opsmaru_incus`](https://hex.pm/packages/opsmaru_incus) makes the plans and talks to Incus.
 
 **Status.** It has the operations `incus_instance_create`, `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`, tested against a scripted Incus. The NixOS test of `exos-incus-access` also runs creates and lists with a real one. It is packaged for NixOS, and [`exos-incus-access`](incus-access.md) gives it its certificate. No host uses it yet. Core sends it approved creates, tested with this provider in front of the scripted Incus, and reads, tested with a scripted provider only.
 

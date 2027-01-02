@@ -1,6 +1,6 @@
 defmodule ExOS.ScriptedProvider do
   @moduledoc """
-  A provider with a create, as a script. It keeps receipts like the SDK does and creates
+  A provider with a create, as a script. It keeps receipts like the kit does and creates
   nothing. Each contact arrives at the test as `{:planned, body}`,
   `{:submitted, body, headers}`, `{:asked, receipt_id}`, `{:usage, body}` or `{:read, body}`.
   """

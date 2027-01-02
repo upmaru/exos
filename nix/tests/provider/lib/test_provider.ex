@@ -1,14 +1,14 @@
 defmodule ExOS.TestProvider do
   @moduledoc """
-  The smallest provider on `providers/sdk`, for the VM test of `services.exos.providers`.
+  The smallest provider on `providers/kit`, for the VM test of `services.exos.providers`.
 
   It has one operation and no backend. It proves that it got its credentials by writing
   their SHA-256 to its state directory.
   """
   use Application
-  @behaviour ExOS.SDK.Handler
+  @behaviour ExOS.Kit.Handler
 
-  alias ExOS.SDK.{Bundle, Digest, Server}
+  alias ExOS.Kit.{Bundle, Digest, Server}
 
   @version Mix.Project.config()[:version]
 

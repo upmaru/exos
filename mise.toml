@@ -8,7 +8,7 @@ node = "26.10.0"
 description = "Fetch dependencies"
 run = [
   "mix deps.get",
-  "cd providers/sdk && mix deps.get",
+  "cd providers/kit && mix deps.get",
   "cd providers/exos-incus && mix deps.get",
   "cd providers/exos-incus-access && mix deps.get",
 ]
@@ -17,9 +17,9 @@ run = [
 description = "Validate all OpenSpec artifacts strictly"
 run = "openspec validate --all --strict --no-interactive"
 
-[tasks."check:sdk"]
-description = "The same Elixir checks for the provider SDK, a Mix project of its own"
-dir = "providers/sdk"
+[tasks."check:kit"]
+description = "The same Elixir checks for the provider kit, a Mix project of its own"
+dir = "providers/kit"
 run = [
   "mix format --check-formatted",
   "mix compile --warnings-as-errors",
@@ -60,7 +60,7 @@ run = [
   "mix credo --strict",
   "MIX_ENV=test mix do compile --warnings-as-errors + test --warnings-as-errors",
   "elixir scripts/released_state.exs",
-  { task = "check:sdk" },
+  { task = "check:kit" },
   { task = "check:create" },
   { task = "check:incus-access" },
   "openspec validate --all --strict --no-interactive",

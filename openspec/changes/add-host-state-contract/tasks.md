@@ -12,7 +12,7 @@ Tests make their own keys in temporary directories.
 
 ## 2. State versions and user IDs
 
-- [x] 2.1 Add `state.json` and its test to core and to `exos-incus`, and the version of the key file. Comes after the open pull requests that change schemas, or takes over what they have changed. Verification: the test fails for an added migration, one edited in place, a changed SDK schema and a changed SDK file version. Each of these is made once on purpose and then undone. A second check in CI compares each `state.json` with the one in the tag of the latest release. In a repository made for the test it passes without a tag and with an added number, and fails for a changed and for a missing line of the release.
+- [x] 2.1 Add `state.json` and its test to core and to `exos-incus`, and the version of the key file. Comes after the open pull requests that change schemas, or takes over what they have changed. Verification: the test fails for an added migration, one edited in place, a changed kit schema and a changed kit file version. Each of these is made once on purpose and then undone. A second check in CI compares each `state.json` with the one in the tag of the latest release. In a repository made for the test it passes without a tag and with an added number, and fails for a changed and for a missing line of the release.
 - [x] 2.2 Put the version into `passthru.stateVersion` of each package, and add `services.exos.providers.<id>.uid` and `services.exos.state`. Requires 2.1. `exos-incus` has no Nix package yet, so its package gets the version when it is added. Verification: the evaluation gives the list for no provider, one and two, refuses a number used twice, has null for a package without a version and for a user ID that is not set, and gives the same units as before without the new options. The NixOS provider test checks the numbers of the user, the group and the files.
 - [x] 2.3 Write down when to raise a state version: before launch, after it, and for formats that have no schema.
 
@@ -24,5 +24,5 @@ Tests make their own keys in temporary directories.
 
 These are listed so that they are not forgotten. They are not part of this change.
 
-- Convert the files of the provider SDK from a released version to the next, in one transaction. For the first release that changes such a file while real state exists.
+- Convert the files of the provider kit from a released version to the next, in one transaction. For the first release that changes such a file while real state exists.
 - Keep staged uploads apart from receipts and outcomes, with a limit of their own. Before Docker sends large uploads through ExOS.

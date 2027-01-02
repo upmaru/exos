@@ -6,7 +6,7 @@ defmodule ExOS.Incus.Backend do
   only if that is restricted too. The provider refuses to work without both, so a
   mistake in the setup cannot give agents more than the operator intended.
   """
-  alias ExOS.SDK.Context
+  alias ExOS.Kit.Context
   alias Opsmaru.Incus
   alias Opsmaru.Incus.{Connection, Error, RequestContext}
 

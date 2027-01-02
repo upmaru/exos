@@ -144,7 +144,7 @@ defmodule ExOS.Journal.RoutedTest do
       assert {:ok, _} = Journal.verify_chain()
     end
 
-    # What the provider SDK will report when it refuses a body, or when the body never ends.
+    # What the provider kit will report when it refuses a body, or when the body never ends.
     test "can name an upload whose body was not taken", context do
       for status <- [403, 503, nil] do
         sequence = upload(context)

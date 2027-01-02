@@ -18,15 +18,15 @@ defmodule ExOS.Incus.MixProject do
       if(Mix.env() == :prod, do: [mod: {ExOS.Incus.Application, []}], else: [])
   end
 
-  # The SDK's raw protocol client serves these tests too.
+  # The kit's raw protocol client serves these tests too.
   defp elixirc_paths(:test),
-    do: ["lib", "test/support", Path.expand("../sdk/test/support", __DIR__)]
+    do: ["lib", "test/support", Path.expand("../kit/test/support", __DIR__)]
 
   defp elixirc_paths(_), do: ["lib"]
 
   defp deps do
     [
-      {:exos_provider, path: "../sdk"},
+      {:exos_kit, path: "../kit"},
       {:opsmaru_incus, "~> 0.2.13"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
     ]

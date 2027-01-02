@@ -27,7 +27,7 @@ defmodule ExOS.IncusAccess.MixProject do
 
   # The check of the state version is the same for core and for each provider.
   defp elixirc_paths(:test) do
-    version = Path.expand("../sdk/test/support/state_version.ex", __DIR__)
+    version = Path.expand("../kit/test/support/state_version.ex", __DIR__)
     ["lib", "test/support", version | @core]
   end
 

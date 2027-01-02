@@ -1,7 +1,7 @@
 { pkgs, nixpkgsRevision }:
 
 # Macus's recorded uploads through the packaged router, ExOS itself and a provider on
-# `providers/sdk`. ./uploads.nix covers more invalid uploads, with a program in place of
+# `providers/kit`. ./uploads.nix covers more invalid uploads, with a program in place of
 # ExOS and of the provider.
 let
   inherit (pkgs) lib;

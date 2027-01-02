@@ -24,7 +24,7 @@ defmodule ExOS.MixProject do
 
   # The check of the state version is the same for core and for each provider.
   defp elixirc_paths(:test),
-    do: ["lib", "test/support", "providers/sdk/test/support/state_version.ex"]
+    do: ["lib", "test/support", "providers/kit/test/support/state_version.ex"]
 
   defp elixirc_paths(_), do: ["lib"]
 

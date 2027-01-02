@@ -38,6 +38,6 @@ The host still sets the limit with `TimeoutStopSec`. `TimeoutStopFailureMode=kil
 
 ### 4. What a stop can lose
 
-Nothing that was committed. ExOS and the SDK write through SQLite, and a start that is cut off anywhere, also in a migration, continues at the next start. The state is as safe as after a crash.
+Nothing that was committed. ExOS and the kit write through SQLite, and a start that is cut off anywhere, also in a migration, continues at the next start. The state is as safe as after a crash.
 
 On macOS, the first start of ExOS was stopped at 24 moments, before, during and after its 14 migrations. Each database passed SQLite's integrity check, and the next start completed it. The NixOS test compares the journal and a receipt before and after 32 early stops.

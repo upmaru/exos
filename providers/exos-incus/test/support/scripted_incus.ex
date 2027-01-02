@@ -18,7 +18,7 @@ defmodule ExOS.Incus.ScriptedIncus do
   """
   @behaviour Plug
   import Plug.Conn
-  alias ExOS.SDK.Fixture
+  alias ExOS.Kit.Fixture
 
   @operation "01234567-89ab-cdef-0123-456789abcdef"
   @image String.duplicate("a", 63) <> "1"

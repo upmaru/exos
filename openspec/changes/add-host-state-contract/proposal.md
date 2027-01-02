@@ -40,4 +40,4 @@ None in main specs.
 - `nix/modules/exos.nix` and `nix/modules/providers.nix` get options, and the packages get a state version.
 - A new module in core makes and checks the key. `ExOS.Journal.Signer` does not change.
 - `ExOS.Repo.migrate/3` refuses one more case.
-- Open pull requests change the provider SDK, the journal and the provider module. The version test is added after them, or takes over whatever they have changed.
+- Open pull requests change the provider kit, the journal and the provider module. The version test is added after them, or takes over whatever they have changed.

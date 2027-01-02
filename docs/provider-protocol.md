@@ -1,6 +1,6 @@
 # Provider protocol
 
-ExOS core talks to a provider, such as [`exos-incus`](incus-provider.md), with HTTP/1.1 and JSON over the provider's private Unix socket. The Mix project in [`providers/sdk`](../providers/sdk) (`exos_provider`) implements the provider's side. Each provider is a Mix project of its own that uses it.
+ExOS core talks to a provider, such as [`exos-incus`](incus-provider.md), with HTTP/1.1 and JSON over the provider's private Unix socket. The Mix project in [`providers/kit`](../providers/kit) (`exos_kit`) implements the provider's side. Each provider is a Mix project of its own that uses it.
 
 Core checks which providers are there and [activates their operations](#activation-in-core). It runs their [reads](execution-intake.md#reads-of-a-provider), and has their [governed writes](execution-intake.md#what-the-provider-gets) planned, approved and submitted once. The requirements are in the [provider protocol spec](../openspec/changes/add-routed-workload-providers/specs/provider-protocol/spec.md).
 
@@ -60,7 +60,7 @@ The contract marks the operation as read-only and declares its largest result:
 - **Reads have a limit of their own**, 32 at once by default (`:read_concurrency`). More are refused as `busy`. Plans, submissions and receipt lookups share the other limit, so neither kind can keep out the other.
 - **A caller that disconnects does not end a read.** It keeps its place until it finishes or its deadline passes.
 
-A provider implements the `read/3` callback of `ExOS.SDK.Handler`. One without read-only operations does not need it.
+A provider implements the `read/3` callback of `ExOS.Kit.Handler`. One without read-only operations does not need it.
 
 ## Receipts
 
@@ -87,11 +87,11 @@ Each change of a receipt is also sent on `/provider/observe`, to whoever is conn
 
 ## Outcomes of routed requests
 
-**The SDK reports one outcome for every routed request**, so the handler of a native protocol reports nothing. The exception is a [connection that is upgraded](#upgraded-connections), which has an opening and a closing instead.
+**The kit reports one outcome for every routed request**, so the handler of a native protocol reports nothing. The exception is a [connection that is upgraded](#upgraded-connections), which has an opening and a closing instead.
 
 | How the request ended | Outcome |
 | --- | --- |
-| The SDK refused it | The status that was sent |
+| The kit refused it | The status that was sent |
 | Its body never ended | The status `null` |
 | The handler ran | The status, the `response`, the `request` if it had a body, and the resource that it made |
 | The handler crashed | The same, with the 500 that was sent. If its answer had begun, the status and the part of the body that were sent |
@@ -100,25 +100,25 @@ Each change of a receipt is also sent on `/provider/observe`, to whoever is conn
 | The handler upgraded a connection whose request had no `connection: upgrade` | The status `null` and no `response`. The connection closes without a `101` |
 | The provider was killed | None. A later `routed_start` shows that its end is unknown |
 
-An outcome of a handler that answered always has a `response`, if only `{"length": 0}`. So a 403 from the backend differs from one of the SDK.
+An outcome of a handler that answered always has a `response`, if only `{"length": 0}`. So a 403 from the backend differs from one of the kit.
 
 **Only the handler knows what a request made.** It says so before it answers, with the `:cowboy_req` or the `Plug.Conn` of the request:
 
 ```elixir
-:ok = ExOS.SDK.Routed.created(conn, container_id)
+:ok = ExOS.Kit.Routed.created(conn, container_id)
 ```
 
 An ID has 1 to 256 letters, digits and `. _ : -`. Another one is logged and left out, and the outcome stays. It does not raise, because the backend may already have accepted the request.
 
 **Outcomes wait on the disk** until core sends `{"type": "acknowledge", "id": ...}` on `/provider/observe`. At most 10,000 records are kept, also counting those of upgraded connections. Later ones are counted in a `gap` record with the range of sequences and the count. One batch has at most 1 MiB, and the next one follows after the acknowledgement.
 
-If an outcome cannot be written, for example because the disk is full, it is counted in memory. Its gap is written before the next record, or within seconds once writing works again. If the provider stops before that, the count is lost. Meanwhile the provider [refuses changes](#requests-that-the-sdk-refuses).
+If an outcome cannot be written, for example because the disk is full, it is counted in memory. Its gap is written before the next record, or within seconds once writing works again. If the provider stops before that, the count is lost. Meanwhile the provider [refuses changes](#requests-that-the-kit-refuses).
 
 **An ordinary stop** ends the requests and upgraded connections that are open and stores their outcomes and closings, which takes less than 5 seconds. What is not stored by then is missing, as after a kill. The connections close without an answer.
 
 ### Upgraded connections
 
-The SDK stands between the client and the workload library on every upgraded connection, such as a WebSocket, a Docker attach or an Incus SFTP session. It gives the library one end of a local socket pair and copies the bytes, so the library needs no change.
+The kit stands between the client and the workload library on every upgraded connection, such as a WebSocket, a Docker attach or an Incus SFTP session. It gives the library one end of a local socket pair and copies the bytes, so the library needs no change.
 
 | Record | What it has |
 | --- | --- |
@@ -132,13 +132,13 @@ None of them names a resource, so `Routed.created/2` has no effect on a request 
 
 | Kind | Which connections | How the provider names it | What is recorded |
 | --- | --- | --- | --- |
-| `reports` | The client can only listen, as on `GET /1.0/events` of Incus | The option `:reports_only`, a function of the request. The SDK asks it before the handler runs | The size of each direction, with a SHA-256 above 64 KiB |
-| `terminal` | It has a TTY, or belongs to one, such as the second connection of an interactive `incus exec` | `ExOS.SDK.Routed.terminal(conn)`, before the handler upgrades the connection | The size, and the parts |
+| `reports` | The client can only listen, as on `GET /1.0/events` of Incus | The option `:reports_only`, a function of the request. The kit asks it before the handler runs | The size of each direction, with a SHA-256 above 64 KiB |
+| `terminal` | It has a TTY, or belongs to one, such as the second connection of an interactive `incus exec` | `ExOS.Kit.Routed.terminal(conn)`, before the handler upgrades the connection | The size, and the parts |
 | `transfer` | Everything else, such as SFTP, a block device or an exec without a TTY | Nothing | As for `reports` |
 
 What someone types at a password prompt is part of a terminal, and therefore in its parts.
 
-**The size of a WebSocket** is the payload of all its data frames. Text messages count too, because Incus sends the size of the window and signals as text. Only pings, pongs, close frames and the headers of the frames are left out. The parts and digests are of the same bytes. The SDK removes the client's offer to compress messages.
+**The size of a WebSocket** is the payload of all its data frames. Text messages count too, because Incus sends the size of the window and signals as text. Only pings, pongs, close frames and the headers of the frames are left out. The parts and digests are of the same bytes. The kit removes the client's offer to compress messages.
 
 **The reason** of a closing is one of these:
 
@@ -150,11 +150,11 @@ What someone types at a password prompt is part of a terminal, and therefore in 
 | `reader_key_withdrawn` | The reader key was withdrawn. A connection that only reports stays open |
 | `provider_stopped` | The provider was stopped |
 | `failed` | The library's process crashed |
-| Another one | The provider closed it with `ExOS.SDK.Server.close(name, sequence, "certificate_revoked")` |
+| Another one | The provider closed it with `ExOS.Kit.Server.close(name, sequence, "certificate_revoked")` |
 
 **`client_closed` and `backend_closed` are a best guess.** A client can end its input and still wait for output. With `echo x | docker run -i`, the client ends its input first, and the container answers and ends later, so the reason is `backend_closed`. If the command prints nothing after its input ended, the reason is `client_closed`, although nobody left. On a WebSocket a close frame counts as the end.
 
-**What a side wrote before it closed still reaches the other side**, also if the other side sends something meanwhile. For this the connection stays open for up to 30 seconds (`:flush_ms`) after one side is gone. If the client has not taken everything by then, or is gone itself, the reason is `output_lost`. `sent` then counts the last bytes that could not be delivered, but not what the SDK had not read yet. Nobody can see whether a client that took the bytes also used them.
+**What a side wrote before it closed still reaches the other side**, also if the other side sends something meanwhile. For this the connection stays open for up to 30 seconds (`:flush_ms`) after one side is gone. If the client has not taken everything by then, or is gone itself, the reason is `output_lost`. `sent` then counts the last bytes that could not be delivered, but not what the kit had not read yet. Nobody can see whether a client that took the bytes also used them.
 
 **A part ends** at 64 KiB, one minute after its first byte (`:part_ms`), or with the connection. Until then its bytes are only in the provider's memory, so a kill loses up to a minute. Opened, it is a list of pieces, each with 1 byte for the direction (0 from the client, 1 to the client), the Unix time in milliseconds as 8 bytes, the length as 4 bytes, both big-endian, and the bytes. Bytes of one direction within a second are one piece.
 
@@ -191,7 +191,7 @@ A body is sealed when the request ends, to the key of that moment. The seal's co
 
 `"reader": null` says that there is none, and the provider forgets the one it had. The key is only in its memory, so after a start it has none until core connects. A message that has no valid key ends the connection with the status 1008 and changes nothing.
 
-### Requests that the SDK refuses
+### Requests that the kit refuses
 
 These come before the body is read, and again before the handler starts. The handler does not run. All have the form of core's own errors.
 
@@ -233,18 +233,18 @@ Core can match a record only while its journal has the admission. [Entries leave
 
 ## Bodies of routed requests
 
-The assertion of a routed request [binds its body](../openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). `ExOS.SDK.Upload` in the SDK checks the body before the routed handler starts, so a handler has nothing to verify.
+The assertion of a routed request [binds its body](../openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). `ExOS.Kit.Upload` in the kit checks the body before the routed handler starts, so a handler has nothing to verify.
 
 **A body of at most 4 MiB** must have the length and the SHA-256 in the assertion. It waits in memory and is never written to disk in plain form.
 
 **A larger body, or one of unknown length**, is streamed and ends with a signed record:
 
-- The SDK writes the body to the provider's state directory, once it is larger than 64 KiB, and compares its length and SHA-256 with the record. It verifies the record and the assertion with the gateway's public key, which core sends with each such request in `exos-gateway-key`.
+- The kit writes the body to the provider's state directory, once it is larger than 64 KiB, and compares its length and SHA-256 with the record. It verifies the record and the assertion with the gateway's public key, which core sends with each such request in `exos-gateway-key`.
 - The handler then gets a request with a `content-length` and without the record, and reads it with `:cowboy_req.read_body` or `Plug.Conn.read_body`.
 
 Anything else is refused with `403 body_integrity`, also a body without an assertion. An upload that cannot be stored is refused with `503 storage_low`. Both have the form of core's own errors. The handler does not run.
 
-**Streamed bodies are refused by default**, by core and by the SDK. The operator turns them on for one provider:
+**Streamed bodies are refused by default**, by core and by the kit. The operator turns them on for one provider:
 
 ```nix
 services.exos.providers.exos-example.uploadMiB = 20480;
@@ -252,9 +252,9 @@ services.exos.providers.exos-example.uploadMiB = 20480;
 
 This is the most that all uploads together may have in the state directory, so it is also the largest upload. The receipts and outcomes are in the same directory, and the outcomes can have [64 MiB of sealed bodies](#sealed-bodies) and parts of terminals. Choose a value that leaves the disk room for them, because nothing reserves it. A body of at most 64 KiB waits in memory and does not count. An upload counts until its handler has read it to the end, or until its request ends.
 
-The provider reads the limit from `EXOS_PROVIDER_UPLOAD_MIB` and passes it to the SDK in bytes, with the option `:streamed_bodies`. Its package says so with `passthru.exosUploads = true`. NixOS refuses `uploadMiB` for an enabled provider with any other package, because core would then admit uploads that the provider refuses. The Incus provider does not take uploads yet.
+The provider reads the limit from `EXOS_PROVIDER_UPLOAD_MIB` and passes it to the kit in bytes, with the option `:streamed_bodies`. Its package says so with `passthru.exosUploads = true`. NixOS refuses `uploadMiB` for an enabled provider with any other package, because core would then admit uploads that the provider refuses. The Incus provider does not take uploads yet.
 
-Core admits streamed bodies as soon as one enabled provider has a limit, and a provider without one refuses them itself. Turn them on only for a provider that has passed a check like [the one for the SDK](#checks), with uploads that the gateway wrote.
+Core admits streamed bodies as soon as one enabled provider has a limit, and a provider without one refuses them itself. Turn them on only for a provider that has passed a check like [the one for the kit](#checks), with uploads that the gateway wrote.
 
 Core's own requests under `/provider/` have no assertion. Their body needs a `content-length` and is not checked.
 
@@ -262,7 +262,7 @@ Core's own requests under `/provider/` have no assertion. Their body needs a `co
 
 The socket's directory and its mode, `0660`, decide which users can connect. The provider also asks the kernel for the peer's user ID and refuses one that is not listed, before it reads a byte. It logs the user ID and nothing else. A connection that the kernel refused never reaches the provider, so only the system's own audit can record it.
 
-A provider's list can name both core and the router. The SDK does not yet stop the router's user from calling `/provider/...`. The [router](router.md) refuses those paths, and core refuses to admit them.
+A provider's list can name both core and the router. The kit does not yet stop the router's user from calling `/provider/...`. The [router](router.md) refuses those paths, and core refuses to admit them.
 
 ## Install a provider on NixOS
 
@@ -306,7 +306,7 @@ The unit runs `<package>/bin/exos_example start` with this environment:
 | `EXOS_PROVIDER_UPLOAD_MIB` | [`uploadMiB`](#bodies-of-routed-requests). Not set without a limit. |
 | `STATE_DIRECTORY`, `CREDENTIALS_DIRECTORY` | Set by systemd |
 
-The [test provider](../nix/tests/provider/lib/test_provider.ex) shows how to pass these to the SDK.
+The [test provider](../nix/tests/provider/lib/test_provider.ex) shows how to pass these to the kit.
 
 ## Activation in core
 
@@ -366,11 +366,11 @@ Each request of core has a time limit, and its answer a size limit: 1 MiB for th
 
 ## Manifest and cassette
 
-A provider keeps its operation contracts in code as one Tama operations profile document, with `x-exos-contract-version` and [`x-exos-namespace`](#the-namespace) on each operation. `ExOS.SDK.Bundle.build/3` writes the cassette and `manifest.json` when the provider is packaged. The cassette is named after the provider unless `:cassette` names it. At start, `load!/3` stops the provider if the packaged files do not match the contracts in the code.
+A provider keeps its operation contracts in code as one Tama operations profile document, with `x-exos-contract-version` and [`x-exos-namespace`](#the-namespace) on each operation. `ExOS.Kit.Bundle.build/3` writes the cassette and `manifest.json` when the provider is packaged. The cassette is named after the provider unless `:cassette` names it. At start, `load!/3` stops the provider if the packaged files do not match the contracts in the code.
 
 ## Checks
 
-`mise run check` covers the SDK too. `mise run check:sdk` runs only its part. The tests use temporary sockets and scripted backends.
+`mise run check` covers the kit too. `mise run check:kit` runs only its part. The tests use temporary sockets and scripted backends.
 
 The [VM test](../nix/tests/providers.nix) starts two providers on NixOS and checks from other users that they cannot connect. It also runs [activation](#activation-in-core) with the real core and test provider: a provider that hangs, stops, starts late or runs with another binding, two providers in conflict, disable and upgrade. It needs Linux with KVM: `nix build .#checks.x86_64-linux.providers`.
 
