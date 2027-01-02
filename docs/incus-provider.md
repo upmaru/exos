@@ -22,6 +22,16 @@ A plan holds the full fingerprint of the image and the contents of the profiles.
 
 Only images in the host's own store can be used. Image remotes are not supported yet.
 
+### The size of the disk
+
+The plan tells ExOS how much disk the instance may take, as `disk_bytes` beside its CPUs and memory. It is the `size` of the root disk, from a profile or from the create itself. A disk in the create replaces that of the profile whole, also its size.
+
+**Without a stated size the amount is not known, and ExOS refuses the create.** The provider never fills in a default of Incus or of the storage pool. So give the root disk of the profile a size, for example `incus profile device set default root size=10GiB --project agents`. Every [grant](deployment-policy.md#grants) for creates needs a limit for `disk_bytes` too. Without one it refuses them all.
+
+- **A virtual machine** has a second volume for its state. Its amount is `size` and `size.state` together, and is not known if one of them is missing. The approver sees `size`, and `size.state` only as a name in `omitted`.
+- **Attached volumes, `tmpfs:` mounts and paths on the host are not counted.** The approver sees them under `devices`.
+- **It is the size that was asked for.** Snapshots can need more, and not every storage pool keeps a container to its size. For a `dir` pool this depends on its file system.
+
 ## What the approver sees
 
 With the plan of a create, the provider returns a `preview`. ExOS core seals it for the [person who approves](execution-intake.md#decide-a-governed-write). It describes the instance as Incus would get it, with the settings of its profiles.
@@ -33,7 +43,7 @@ With the plan of a create, the provider returns a `preview`. ExOS core seals it 
   "image": {"remote": "local", "fingerprint": "…"},
   "profiles": ["default"], "networks": ["agents0"],
   "config": {"limits.cpu": "2", "limits.memory": "1GiB"},
-  "devices": {"root": {"type": "disk", "path": "/", "pool": "default"}},
+  "devices": {"root": {"type": "disk", "path": "/", "pool": "default", "size": "10GiB"}},
   "restricted": {"config": [], "devices": []},
   "omitted": {"config": ["environment.DB_PASSWORD"], "devices": {}}
 }

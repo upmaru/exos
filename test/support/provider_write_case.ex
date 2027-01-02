@@ -43,7 +43,10 @@ defmodule ExOS.ProviderWriteCase do
     Application.put_env(:exos, Governance, entries)
   end
 
-  @doc "Activates policy documents that let `agent:claude` create in `agents`."
+  @doc """
+  Activates policy documents that let `agent:claude` create in `agents`. Only a baseline gets
+  the `capacity` among `documents`.
+  """
   def grant(changes \\ %{}, documents \\ %{}) do
     grant =
       PolicyFixtures.grant(
@@ -65,7 +68,7 @@ defmodule ExOS.ProviderWriteCase do
 
     fields = Map.merge(%{"grants" => [grant], "approvers" => [approver]}, documents)
     if Store.mode() == :baseline, do: baseline(fields)
-    grants(fields)
+    grants(Map.delete(fields, "capacity"))
   end
 
   @doc "The time that a submission has, in milliseconds."

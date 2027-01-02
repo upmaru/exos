@@ -224,15 +224,17 @@ defmodule ExOS.Kit.ListenerQualificationTest do
     assert read(client, rest, 9) == IO.iodata_to_binary(first)
 
     passed =
-      for size <- [2, 60_000, 300_000] do
+      for size <- [2, 300_000, 60_000] do
         input = :crypto.strong_rand_bytes(size)
         :ok = :gen_tcp.send(client, masked(0x82, input))
         assert {0x82, ^input} = frame(backend)
         output = :crypto.strong_rand_bytes(size)
         :ok = :gen_tcp.send(backend, unmasked(0x82, output))
-        assert {0x82, ^output} = frame(client)
+        assert {0x82, ^output} = message(client)
         {input, output}
       end
+
+    assert_received {:pinged, "keepalive"}
 
     # The window's size goes as text on such a connection.
     resize = ~s({"command":"window-resize","args":{"width":"80","height":"24"}})
@@ -245,12 +247,26 @@ defmodule ExOS.Kit.ListenerQualificationTest do
     assert read_to_end(client) == ""
     :gen_tcp.close(client)
 
-    # The payload only, of binary and text messages.
+    # The payload only, of binary and text messages. Neither the pings nor their answers.
     {inputs, outputs} = Enum.unzip(passed)
     {_, closed} = records(context)
     assert closed["reason"] == "backend_closed"
     assert closed["received"] == size(IO.iodata_to_binary([inputs, resize]))
     assert closed["sent"] == size(IO.iodata_to_binary(["prompt$", outputs]))
+  end
+
+  # The next message, as a WebSocket client reads it. The library pings its clients, also
+  # between large messages, and closes the connection of one that stops answering.
+  defp message(client) do
+    case frame(client) do
+      {0x89, payload} ->
+        send(self(), {:pinged, payload})
+        :ok = :gen_tcp.send(client, masked(0x8A, payload))
+        message(client)
+
+      message ->
+        message
+    end
   end
 
   # A client and a backend after the handshake, in which the client offers compression.

@@ -26,7 +26,7 @@ beamPackages.mixRelease (teals // rec {
   mixFodDeps = beamPackages.fetchMixDeps {
     pname = "${pname}-mix-deps";
     inherit src version elixir sourceRoot;
-    hash = "sha256-3eRd2pOO1TNAlLXN3MeWBuAwJjIV6K6RM+lsxchsqQM=";
+    hash = "sha256-Ku3bXcGqQ6GoEKIaXAtRN4qgZCYsCk1yAISScVDC0fA=";
   };
 
   passthru.stateVersion = import ./state-version.nix lib

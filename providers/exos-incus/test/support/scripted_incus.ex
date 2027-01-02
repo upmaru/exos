@@ -175,7 +175,12 @@ defmodule ExOS.Incus.ScriptedIncus do
         "default" => %{
           "config" => %{"limits.memory" => "1GiB"},
           "devices" => %{
-            "root" => %{"type" => "disk", "path" => "/", "pool" => "default"},
+            "root" => %{
+              "type" => "disk",
+              "path" => "/",
+              "pool" => "default",
+              "size" => "10GiB"
+            },
             "eth0" => %{"type" => "nic", "network" => "agents0"}
           }
         }

@@ -13,7 +13,11 @@ defmodule ExOS.Web.IncusCreateTest do
   alias ExOS.Capability.Approval
   alias ExOS.Executions.{Execution, Pending}
   alias ExOS.{IncusStand, Repo}
-  alias ExOS.Journal.Replay
+  alias ExOS.Journal.{Entry, Replay}
+
+  # The size that the profile on the scripted Incus gives the root disk.
+  @disk 10_737_418_240
+  @limits %{"cpu" => 4, "memory_bytes" => 8_589_934_592, "disk_bytes" => @disk}
 
   @input %{
     "project" => "agents",
@@ -24,10 +28,15 @@ defmodule ExOS.Web.IncusCreateTest do
   }
 
   setup do
+    allow()
     stand = IncusStand.start(host_id())
     enable(stand.root)
     {:ok, stand: stand}
   end
+
+  # The provider states the size of the disk, so every grant needs a limit for it.
+  defp allow(changes \\ %{}, documents \\ %{}),
+    do: grant(Map.merge(%{"limits" => @limits}, changes), documents)
 
   defp waits(key, input \\ @input) do
     receipt = json_response(submit(key, create(input)), 202)
@@ -280,6 +289,72 @@ defmodule ExOS.Web.IncusCreateTest do
     assert {:ok, _} = Replay.verify()
   end
 
+  describe "the size of the disk" do
+    test "reaches the policy, the person who approves and the reservation", ctx do
+      %{key: key, stand: stand} = ctx
+      id = waits(key)
+      request = Repo.get!(Entry, Repo.get!(Approval, id).request_sequence)
+      preview = Jason.decode!(open_content(request))["preview"]
+      assert preview["devices"]["root"]["size"] == "10GiB"
+      approve(key, id)
+      reaches(id, "running", native())
+
+      assert [%{"reservation" => reservation}] = entries("capability_intent")
+      assert reservation == %{"cpu" => 2, "memory_bytes" => 1_073_741_824, "disk_bytes" => @disk}
+      assert IncusStand.creates(stand) == 1
+    end
+
+    test "above the limit or not known: the create is refused", %{key: key, stand: stand} do
+      allow(%{"limits" => %{@limits | "disk_bytes" => @disk - 1}})
+      not_permitted(key, @input)
+
+      # However high the limit is, a size that nobody stated is not within it.
+      allow(%{"limits" => %{@limits | "disk_bytes" => 1_000 * @disk}})
+      root = %{"type" => "disk", "path" => "/", "pool" => "default"}
+      with_root = &Map.put(@input, "devices", %{"root" => &1})
+      not_permitted(key, with_root.(root))
+      assert entries("approval_requested") == []
+      assert waits(key, with_root.(Map.put(root, "size", "20GiB")))
+
+      # A grant without a limit for the disk does not cover the size.
+      allow(%{"limits" => Map.delete(@limits, "disk_bytes")})
+      not_permitted(key, @input)
+      assert IncusStand.creates(stand) == 0
+    end
+
+    test "is compared with what the host can give", %{key: key, stand: stand} do
+      allow(%{}, %{"capacity" => [room(@disk - 1)]})
+      receipt = json_response(submit(key, create(@input)), 202)
+      assert %{"stage" => "not_submitted", "reason" => "capacity_exceeded"} = receipt
+      assert [%{"capacity" => exceeded}] = entries("capability_denied")
+      assert exceeded == %{"disk_bytes" => %{"requested" => @disk, "limit" => @disk - 1}}
+
+      # It fits, but the provider does not report yet what the instances use.
+      allow(%{}, %{"capacity" => [room(@disk)]})
+      id = waits(key)
+      approve(key, id)
+      ends(key, id, "not_submitted", "provider_unavailable")
+      assert IncusStand.creates(stand) == 0
+    end
+  end
+
+  defp not_permitted(key, input) do
+    receipt = json_response(submit(key, create(input)), 202)
+    assert %{"stage" => "not_submitted", "reason" => "not_permitted"} = receipt
+    denial = %{"policy_layer" => "baseline", "policy_reason" => "not_granted"}
+    assert Map.take(List.last(entries("capability_denied")), Map.keys(denial)) == denial
+  end
+
+  defp room(disk) do
+    %{
+      "target" => host_id(),
+      "memory_bytes" => 8_589_934_592,
+      "disk_bytes" => disk,
+      "keep_free_memory_bytes" => 1,
+      "keep_free_disk_bytes" => 1
+    }
+  end
+
   # Approves the write. Returns its state after that, and how many creates came to Incus.
   defp decide_and_count(stand, key, id) do
     before = IncusStand.creates(stand)
@@ -311,8 +386,8 @@ defmodule ExOS.Web.IncusCreateTest do
     end
 
     for {name, change} <- [
-          {"a changed policy", quote(do: grant(%{"instance_types" => ["virtual-machine"]}))},
-          {"a withdrawn grant", quote(do: grant(%{}, %{"grants" => []}))}
+          {"a changed policy", quote(do: allow(%{"instance_types" => ["virtual-machine"]}))},
+          {"a withdrawn grant", quote(do: allow(%{}, %{"grants" => []}))}
         ] do
       test "after #{name}, before the decision or after it", %{key: key, stand: stand} do
         [early, late] = for _ <- 1..2, do: waits(key)
