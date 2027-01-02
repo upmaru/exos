@@ -216,6 +216,8 @@ defmodule ExOS.IncusAccess.ControlTest do
       assert {own(m), File.ls!(m.options.directory), handover(m)} == before
 
       stop_supervised!(:program)
+      # Erlang can close the socket a moment after its owner has ended.
+      wait_for(fn -> not Control.served?(m.options.control) end)
       assert Removal.run(m.options) == :ok
       assert own(m) == nil
     end
