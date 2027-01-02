@@ -17,6 +17,7 @@ defmodule ExOS.Web.IncusCreateTest do
 
   # The size that the profile on the scripted Incus gives the root disk.
   @disk 10_737_418_240
+  @gib 1_073_741_824
   @limits %{"cpu" => 4, "memory_bytes" => 8_589_934_592, "disk_bytes" => @disk}
 
   @input %{
@@ -327,15 +328,109 @@ defmodule ExOS.Web.IncusCreateTest do
       receipt = json_response(submit(key, create(@input)), 202)
       assert %{"stage" => "not_submitted", "reason" => "capacity_exceeded"} = receipt
       assert [%{"capacity" => exceeded}] = entries("capability_denied")
-      assert exceeded == %{"disk_bytes" => %{"requested" => @disk, "limit" => @disk - 1}}
 
-      # It fits, but the provider does not report yet what the instances use.
-      allow(%{}, %{"capacity" => [room(@disk)]})
-      id = waits(key)
-      approve(key, id)
-      ends(key, id, "not_submitted", "provider_unavailable")
+      assert exceeded == %{
+               "disk_bytes" => %{
+                 "requested" => @disk,
+                 "limit" => @disk - 1,
+                 "used" => 0,
+                 "reserved" => 0,
+                 "left" => @disk - 1
+               }
+             }
+
       assert IncusStand.creates(stand) == 0
     end
+  end
+
+  # The provider counts the instances on the scripted Incus, and ExOS compares the sums.
+  describe "on a target with a capacity" do
+    setup %{stand: stand} do
+      allow(%{}, %{"capacity" => [room(3 * @disk)]})
+      # Two of the owner. The stopped one counts with its disk only, and nobody knows the
+      # size of the other.
+      unlimited = %{instance("unlimited", 103) | "expanded_config" => %{}}
+      :ok = IncusStand.change(stand, [:instances], [instance("stopped", 102), unlimited])
+    end
+
+    test "a create that fits runs after the approval", %{key: key, stand: stand} do
+      id = waits(key)
+      request = Repo.get!(Entry, Repo.get!(Approval, id).request_sequence)
+      comparison = Jason.decode!(open_content(request))["comparison"]
+
+      assert comparison["use"] ==
+               %{"instances" => 2, "cpu" => 1, "memory_bytes" => @gib, "disk_bytes" => @disk}
+
+      # The scripted machine has little room, and no normal is set.
+      assert comparison["asks_because"] == ~w(no_normal unlimited_instance low_memory low_disk)
+
+      approve(key, id)
+      reaches(id, "running", native())
+      :ok = IncusStand.finish(stand, 200)
+      ends(key, id, "succeeded")
+      assert IncusStand.creates(stand) == 1
+    end
+
+    test "one above it is refused, and nobody is asked", %{key: key, stand: stand} do
+      full = for name <- ~w(a b c), do: instance(name, 102)
+      :ok = IncusStand.change(stand, [:instances], full)
+      receipt = json_response(submit(key, create(@input)), 202)
+      assert %{"stage" => "not_submitted", "reason" => "capacity_exceeded"} = receipt
+      assert entries("approval_requested") == []
+
+      # The room for the memory is not the reason, because all of them are stopped.
+      assert [%{"capacity" => %{"disk_bytes" => disk} = exceeded}] = entries("capability_denied")
+      assert map_size(exceeded) == 1
+      assert %{"used" => used, "requested" => @disk, "left" => 0} = disk
+      assert used == 3 * @disk
+
+      # Running ones take the memory. This one has all but half of a GiB.
+      large = put_in(instance("large", 103), ["expanded_config", "limits.memory"], "7680MiB")
+      :ok = IncusStand.change(stand, [:instances], [large])
+      receipt = json_response(submit(key, create(@input)), 202)
+      assert %{"stage" => "not_submitted", "reason" => "capacity_exceeded"} = receipt
+      assert %{"capacity" => exceeded} = List.last(entries("capability_denied"))
+      assert %{"memory_bytes" => %{"left" => left}} = exceeded
+      assert {map_size(exceeded), left} == {1, div(@gib, 2)}
+      assert IncusStand.creates(stand) == 0
+    end
+
+    test "one whose room is gone when it is approved is refused", %{key: key, stand: stand} do
+      id = waits(key)
+      :ok = IncusStand.change(stand, [:instances], for(n <- 1..3, do: instance("i#{n}", 103)))
+      approve(key, id)
+      ends(key, id, "not_submitted", "capacity_exceeded")
+      assert IncusStand.creates(stand) == 0
+    end
+
+    for {name, path, value} <- [
+          {"that Incus refuses", [:instances], quote(do: {500, %{"type" => "error"}})},
+          {"with an instance of no project", [:instances],
+           quote(do: [Map.delete(instance("lost", 103), "project")])},
+          {"without the project, which was closed", [:certificates, "provider", "projects"], []}
+        ] do
+      test "an answer #{name} admits nothing", %{key: key, stand: stand} do
+        id = waits(key)
+        :ok = IncusStand.change(stand, unquote(path), unquote(value))
+        approve(key, id)
+        ends(key, id, "not_submitted", "provider_unavailable")
+        assert IncusStand.creates(stand) == 0
+      end
+    end
+  end
+
+  # An instance as Incus lists it, with 1 CPU, 1 GiB of memory and the disk of the create.
+  defp instance(name, status) do
+    %{
+      "name" => name,
+      "project" => "agents",
+      "type" => "container",
+      "status_code" => status,
+      "expanded_config" => %{"limits.cpu" => "1", "limits.memory" => "1GiB"},
+      "expanded_devices" => %{
+        "root" => %{"type" => "disk", "path" => "/", "pool" => "default", "size" => "10GiB"}
+      }
+    }
   end
 
   defp not_permitted(key, input) do
