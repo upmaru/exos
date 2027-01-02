@@ -48,7 +48,7 @@ The contract of an operation does, once and before any call.
 | A capability of ExOS core | `namespace_field` in its descriptor: a name, or `nil` |
 | An operation of a provider | `"x-exos-namespace": "project"` beside `x-exos-effects`, or `null` |
 
-**Rules for both:** the declaration is required. The field is a property of type string at the top level of the input. It is also in `resource_fields`. A contract that breaks a rule is not registered, and the packager of the kit refuses it.
+**Rules for both:** the declaration is required. The field is a property of type string at the top level of the input. It is also in `resource_fields`. A contract that breaks a rule is not registered, and the packager of the provider kit refuses it.
 
 **Why not `resource_fields` itself:** it has another meaning. It names **every** input that selects something protected, and the approvals of core bind all of them. `git.clone` has three: `profile`, `workspace` and `source`. Nothing says which one of them would be the namespace. A list with one item, as the Incus operations have, would work only by chance.
 

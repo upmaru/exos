@@ -89,7 +89,7 @@ ExOS core, the checkpoint key file and each provider package of ExOS SHALL state
 
 #### Scenario: Provider kit changes a file
 
-- **WHEN** the kit changes the schema or version of one of its files
+- **WHEN** the provider kit changes the schema or version of one of its files
 - **THEN** the check of each provider built on it fails.
 
 #### Scenario: Package without a state version

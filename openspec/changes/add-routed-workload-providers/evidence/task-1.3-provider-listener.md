@@ -6,7 +6,7 @@ This is **fixture evidence**. The Incus and Docker backends are sockets that the
 
 ## What the test does
 
-[`listener_qualification_test.exs`](../../../../providers/kit/test/listener_qualification_test.exs) starts the kit's own `ExOS.Kit.Listener`, not a listener made for the test, on a socket in a temporary directory. It mounts the handlers that the libraries ship:
+[`listener_qualification_test.exs`](../../../../providers/kit/test/listener_qualification_test.exs) starts the provider kit's own `ExOS.Kit.Listener`, not a listener made for the test, on a socket in a temporary directory. It mounts the handlers that the libraries ship:
 
 - `/provider/...` goes to the kit's Plug router;
 - every other path goes to `Opsmaru.Incus.Gateway.CowboyHandler`, whose fallback is `Opsmaru.Containers.Docker.CowboyHandler`.

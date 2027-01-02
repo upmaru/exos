@@ -18,7 +18,7 @@ defmodule ExOS.Incus.MixProject do
       if(Mix.env() == :prod, do: [mod: {ExOS.Incus.Application, []}], else: [])
   end
 
-  # The kit's raw protocol client serves these tests too.
+  # The provider kit's raw protocol client serves these tests too.
   defp elixirc_paths(:test),
     do: ["lib", "test/support", Path.expand("../kit/test/support", __DIR__)]
 

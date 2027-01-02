@@ -1,7 +1,7 @@
 defmodule ExOS.ScriptedProvider do
   @moduledoc """
-  A provider with a create, as a script. It keeps receipts like the kit does and creates
-  nothing. Each contact arrives at the test as `{:planned, body}`,
+  A provider with a create, as a script. It keeps receipts like the provider kit does and
+  creates nothing. Each contact arrives at the test as `{:planned, body}`,
   `{:submitted, body, headers}`, `{:asked, receipt_id}`, `{:usage, body}` or `{:read, body}`.
   """
   import ExOS.DataCase, only: [between_queries: 1]

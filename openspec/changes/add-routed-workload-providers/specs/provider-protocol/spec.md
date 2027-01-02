@@ -8,7 +8,7 @@ Defines how ExOS providers are built and packaged and how ExOS core talks to the
 
 ### Requirement: Provider projects and packaging
 
-Each provider SHALL be a separate Mix project with its own `mix.lock` under `providers/` in the ExOS repository, sharing the `exos_kit` kit as a path dependency. ExOS core SHALL build and run without `:opsmaru_incus` or `:opsmaru_containers` in its dependency tree. Each provider SHALL be packaged as its own Nix output with its own version and SHALL NOT be published to Hex. A provider that serves a native protocol to clients through the router SHALL be named with a `-gateway` suffix (`exos-incus-gateway`, `exos-containers-gateway`), and a provider that ExOS core calls with its own operations SHALL be named without it (`exos-incus`, `exos-caddy`). `exos-incus` and `exos-incus-gateway` SHALL be separate releases run as separate systemd units under separate users.
+Each provider SHALL be a separate Mix project with its own `mix.lock` under `providers/` in the ExOS repository, sharing the provider kit, `exos_kit`, as a path dependency. ExOS core SHALL build and run without `:opsmaru_incus` or `:opsmaru_containers` in its dependency tree. Each provider SHALL be packaged as its own Nix output with its own version and SHALL NOT be published to Hex. A provider that serves a native protocol to clients through the router SHALL be named with a `-gateway` suffix (`exos-incus-gateway`, `exos-containers-gateway`), and a provider that ExOS core calls with its own operations SHALL be named without it (`exos-incus`, `exos-caddy`). `exos-incus` and `exos-incus-gateway` SHALL be separate releases run as separate systemd units under separate users.
 
 #### Scenario: Core builds without workload libraries
 

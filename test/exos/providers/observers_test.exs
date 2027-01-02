@@ -54,7 +54,7 @@ defmodule ExOS.Providers.ObserversTest do
     {socket, head}
   end
 
-  # Accepts core's connection and answers its handshake as the kit does.
+  # Accepts core's connection and answers its handshake as the provider kit does.
   defp shake_hands(listener, change \\ & &1) do
     {:ok, socket} = :gen_tcp.accept(listener, 2_000)
     head = read_head(socket, "")

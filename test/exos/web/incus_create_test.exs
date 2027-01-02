@@ -1,7 +1,7 @@
 defmodule ExOS.Web.IncusCreateTest do
   @moduledoc """
   A governed create from the gateway to a scripted Incus, through the packaged provider and
-  its kit. The tests count the creates that arrive at Incus: at most one for each write.
+  the provider kit. The tests count the creates that arrive at Incus: at most one for each write.
 
   They need the compiled provider, so `mix test` leaves them out. Run them with
   `mise run check:create`.

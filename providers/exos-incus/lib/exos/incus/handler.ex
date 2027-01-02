@@ -3,7 +3,7 @@ defmodule ExOS.Incus.Handler do
   Creates instances exactly as ExOS admitted them, and reads them for agents.
 
   A submission sends one create and returns as soon as Incus has accepted it. The
-  reference is then on disk, and the kit follows the operation with `lookup/3`.
+  reference is then on disk, and the provider kit follows the operation with `lookup/3`.
   """
   @behaviour ExOS.Kit.Handler
 
